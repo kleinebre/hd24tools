@@ -2867,7 +2867,7 @@ for (int i=0;i<65;i++) {
 	projname[i]=0;
 }
 hd24project* newproj=currenthd24->createproject(
-(const char*)strncpy(projname,ui_newproject->projectname,64)
+(const char*)memcpy(projname,ui_newproject->projectname,64)
 );
 if (!newproj)
 {
@@ -2933,7 +2933,7 @@ for (int i=0;i<65;i++) {
 	songname[i]=0;
 }
 hd24song* newsong=currproj->createsong(
-(const char*)strncpy(songname,ui_newsong->songname,64),ui_newsong->trackcount,ui_newsong->samplerate
+(const char*)memcpy(songname,ui_newsong->songname,64),ui_newsong->trackcount,ui_newsong->samplerate
 );
 
 
