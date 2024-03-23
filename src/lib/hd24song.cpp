@@ -1244,13 +1244,6 @@ __uint32 hd24song::songlength_in_wamples(__uint32 newlen,bool silencenew,char* s
 	//   set. Return value may differ from newlen if not enough drive
 	//   space was available or if allocating ran into problems
 	//   otherwise.
-	if (this==NULL)
-	{
-#if (SONGDEBUG==1)
-	cout << "Song object is NULL! Cannot lengthen song." << endl;
-#endif
-		return 0;
-	}
 	__uint32 oldlen=songlength_in_wamples();
 	if (savemessage!=NULL)
 	{

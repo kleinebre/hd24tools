@@ -200,10 +200,6 @@ signed long hd24project::lastsongid()
 
 __uint32 hd24project::songcount()
 {
-	if (this==NULL)
-	{
-		return 0;
-	}
 	if (myprojectid == -1)
 	{
 		return 0;

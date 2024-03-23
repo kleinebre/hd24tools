@@ -456,8 +456,7 @@ if (isinvalidhandle(handle))
 	cout << "Handle is OK" << endl;
 #endif
 }
-if (this!=NULL)
-{
+
 	if (handle==this->smartimagehandle)
 	{
 		if (this->smartimage!=NULL)
@@ -466,7 +465,7 @@ if (this!=NULL)
 			return this->smartimage->getcontentlastsectornum();
 		}
 	}
-}
+
 #if defined(LINUX) || defined(DARWIN)
 	__uint64 curroff=lseek64(handle,0,SEEK_CUR);
 	// >>9 equals /512
@@ -1104,11 +1103,8 @@ void hd24fs::hd24closedevice(FSHANDLE handle,const char* source)
 #if (HD24FSDEBUG==1)
 	cout << "hd24fs::closedevice(" << handle <<","<<source<<")" << endl;
 #endif
-	if (this!=NULL)
-	{
-		foundlastsectornum=0;
-		gotlastsectornum=false;
-	}
+	foundlastsectornum=0;
+	gotlastsectornum=false;
 #if defined(LINUX) || defined(DARWIN)
 	close(handle);
 #endif
@@ -1388,32 +1384,26 @@ long hd24fs::writesectors(FSHANDLE devhd24,unsigned long sectornum,unsigned char
 #if (HD24FSDEBUG==1)
 		cout << "   writesectors sectornum " << sectornum << ", sectorcount=" << sectors << endl;
 #endif
-	if (this!=NULL)
+	if (this->writeprotected)
 	{
-		if (this->writeprotected)
-		{
 #if (HD24FSDEBUG==1)
-			cout << "Write protected- not writing. " << endl;
+		cout << "Write protected- not writing. " << endl;
 #endif
-			return 0;
-		}
+		return 0;
 	}
 	FSHANDLE currdevice=devhd24;
 	FSHANDLE mysmartimagehandle=devhd24;
-	if (this!=NULL)
+	__uint32 lastsec=sectornum+(sectors-1);
+	if (lastsec<=0x10c76)
 	{
-		__uint32 lastsec=sectornum+(sectors-1);
-		if (lastsec<=0x10c76)
+		// 0x10c76 is normally last sector of song/project
+		// are (not counting the undo buffer).
+		// TODO: calculate based on superblock info.
+		// if current sector is inside song/project area,
+		// remember it to speed up commits.
+		if (lastsec>highestFSsectorwritten)
 		{
-			// 0x10c76 is normally last sector of song/project
-			// are (not counting the undo buffer).
-			// TODO: calculate based on superblock info.
-			// if current sector is inside song/project area,
-			// remember it to speed up commits.
-			if (lastsec>highestFSsectorwritten)
-			{
-				highestFSsectorwritten=lastsec;
-			}
+			highestFSsectorwritten=lastsec;
 		}
 	}
 	//////
@@ -1423,23 +1413,19 @@ long hd24fs::writesectors(FSHANDLE devhd24,unsigned long sectornum,unsigned char
 #endif
 	int WRITESIZE=SECTORSIZE*sectors; // allows searching across sector boundaries
 	int setheader=0;
-	if (this!=NULL)
+	mysmartimagehandle=this->smartimagehandle;
+	if ((this->headersectors)!=0)
 	{
-		mysmartimagehandle=this->smartimagehandle;
-		if ((this->headersectors)!=0)
+		// Header mode is active. Only allow writing over header area.
+		if (sectornum<this->headersectors)
 		{
-			// Header mode is active. Only allow writing over header area.
-			if (sectornum<this->headersectors)
-			{
-				currdevice=hd24header;
-				setheader=1;
-			} else {
-				// headermode is active yet caller is trying to write over drive
-				// data area. We cannot allow this (for safety reasons).
-				return 0;
-
-			}
+			currdevice=hd24header;
+			setheader=1;
 		} else {
+			// headermode is active yet caller is trying to write over drive
+			// data area. We cannot allow this (for safety reasons).
+			return 0;
+
 		}
 	}
 	if (setheader==0)
@@ -1456,10 +1442,7 @@ long hd24fs::writesectors(FSHANDLE devhd24,unsigned long sectornum,unsigned char
 	}
 
 	hd24seek(currdevice,(__uint64)sectornum*512);
-	if (this!=NULL)
-	{
-		this->needcommit=true;
-	}
+  this->needcommit=true;
 #if defined(LINUX) || defined(DARWIN) || defined(__APPLE__)
        long bytes=pwrite64(currdevice,buffer,WRITESIZE,(__uint64)sectornum*512); //1,devhd24);
 #endif
@@ -1483,31 +1466,27 @@ long hd24fs::readsectors(FSHANDLE devhd24,unsigned long sectornum,unsigned char 
 	FSHANDLE currdevice=devhd24;
 	FSHANDLE mysmartimagehandle=devhd24;
 	int setheader=0;
-	if (this!=NULL) {
-		if ((this->headersectors)!=0)
+	if ((this->headersectors)!=0)
+	{
+		if (sectornum<this->headersectors)
 		{
-			if (sectornum<this->headersectors)
-			{
-				currdevice=hd24header;
-				setheader=1;
-			}
+			currdevice=hd24header;
+			setheader=1;
 		}
-		mysmartimagehandle=this->smartimagehandle;
-  	}
+	}
+	mysmartimagehandle=this->smartimagehandle;
 	if (setheader==0)
 	{
-		if (this!=NULL) {
-			if (smartimage!=NULL)
-			{
-	//			cout << "Reading "<<sectorcount<<" sectors from smartimage content." << endl;
-				FSHANDLE oldhandle=smartimage->handle();
-				smartimage->handle(mysmartimagehandle);
-				__uint32 intresult=512*(
-				smartimage->content_readsectors(sectornum,buffer,sectorcount));
+		if (smartimage!=NULL)
+		{
+//			cout << "Reading "<<sectorcount<<" sectors from smartimage content." << endl;
+			FSHANDLE oldhandle=smartimage->handle();
+			smartimage->handle(mysmartimagehandle);
+			__uint32 intresult=512*(
+			smartimage->content_readsectors(sectornum,buffer,sectorcount));
 
-				smartimage->handle(oldhandle);
-				return intresult;
-			}
+			smartimage->handle(oldhandle);
+			return intresult;
 		}
 	}
 	// without "this" defined, we can only read from the actual handle given.
@@ -1532,19 +1511,6 @@ long hd24fs::readsectors_noheader(hd24fs* currhd24,unsigned long sectornum,unsig
 	return readsectors_noheader(currhd24->devhd24,sectornum,bootblock,count);
 }
 
-/*long hd24fs::readsector_noheader(FSHANDLE devhd24,unsigned long sectornum,unsigned char * bootblock)
-{
-	if (this==NULL) {
-		readsectors(devhd24,sectornum,bootblock,1);
-	}
-	unsigned long headersecs=this->headersectors;
-
-	this->headersectors=0; // disable header processing, if applies
-	long number_read=readsectors(devhd24,sectornum,bootblock,1);
-	this->headersectors=headersecs; // re-enable header processing
-	return number_read;
-}
-*/
 long hd24fs::readsectors_noheader(FSHANDLE devhd24,unsigned long sectornum,unsigned char * bootblock,__uint32 count)
 {
 	unsigned long headersecs=this->headersectors;

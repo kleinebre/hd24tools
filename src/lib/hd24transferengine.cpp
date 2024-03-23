@@ -10,11 +10,11 @@
 #define TRACKACTION_ERASE 0
 #define TRACKACTION_SMPTE 1
 #define TRACKACTION_MONO 2
-/* 
+/*
 	Note: prior to working on this code, it's recommended to read
 	document samplerates.txt in the doc directory as some of the
 	high samplerate issues are counter-intuitive.
-	The document will help you straighten out your mind so 
+	The document will help you straighten out your mind so
 	things are simpler to understand.
 */
 hd24transferjob::hd24transferjob()
@@ -30,7 +30,7 @@ hd24transferjob::~hd24transferjob()
 #if (HD24TRANSFERDEBUG==1)
 	cout << "hd24transferjob::~hd24transferjob();" << endl;
 #endif
-	if (trackselected!=NULL) 
+	if (trackselected!=NULL)
 	{
 		memutils::myfree("trackselected",trackselected);
 		trackselected=NULL;
@@ -57,9 +57,9 @@ hd24transferjob::~hd24transferjob()
 	if (m_filenameformat!=NULL)
 	{
 		delete m_filenameformat;
-		m_filenameformat=NULL;		
+		m_filenameformat=NULL;
 	}
-	
+
 	if (filehandle!=NULL)
 	{
 		memutils::myfree("filehandle",filehandle);
@@ -77,15 +77,15 @@ void hd24transferjob::init_vars()
 #if (HD24TRANSFERDEBUG==1)
 	cout << "hd24transferjob::init_vars()" << endl;
 #endif
-	
+
 	trackselected=(int*)memutils::mymalloc("trackselected",MAXPHYSICALCHANNELS,sizeof(int));
-	for (int i=0;i<MAXPHYSICALCHANNELS;i++) 
+	for (int i=0;i<MAXPHYSICALCHANNELS;i++)
 	{
 		trackselected[i]=0;
 	}
 	filepath=NULL;
 	filehandle=NULL;
-	m_projectdir=NULL;	
+	m_projectdir=NULL;
 	llsizelimit=1024*1024*1024;
 	mixleft=0;
 	mixright=0;
@@ -95,14 +95,14 @@ void hd24transferjob::init_vars()
 	wantsplit=1;
 
 	m_reeloffset=0;
-	
+
 	jobsourcesong=NULL;
 	jobtargetsong=NULL;
-	jobsourcefs=NULL;	
+	jobsourcefs=NULL;
 	jobtargetfs=NULL;
 	have_smpte=false;
 	m_filenameformat=NULL;
-	
+
 	m_startoffset=0;
 	m_endoffset=0;
 	filepath=(char**)memutils::mymalloc("filepath",MAXPHYSICALCHANNELS,sizeof(char*));
@@ -132,7 +132,7 @@ int hd24transferjob::trackaction(int base1tracknum)
 	cout << "returning hd24transferjob::trackaction(base1track="
 	     << base1tracknum << ")=" << m_trackaction[base1tracknum-1]
 	     << endl;
-#endif	
+#endif
 	return m_trackaction[base1tracknum-1];
 }
 
@@ -178,9 +178,9 @@ void hd24transferjob::sourcefilename(int base1tracknum,const char* filename)
 	{
 		return;
 	}
-	filepath[base1tracknum-1]=(char*)memutils::mymalloc("filepath",n+1,1);	
+	filepath[base1tracknum-1]=(char*)memutils::mymalloc("filepath",n+1,1);
 	strncpy(filepath[base1tracknum-1],filename,n+1);
-        
+
 	return;
 }
 
@@ -314,7 +314,7 @@ string* hd24transferengine::filenameformat()
 
 void hd24transferjob::projectdir(const char* projdir)
 {
-#if (HD24TRANSFERDEBUG==1) 
+#if (HD24TRANSFERDEBUG==1)
 	cout << "hd24transferjob::projectdir("<<projdir<< ")"<<endl;
 #endif
 	if (m_projectdir!=NULL)
@@ -328,7 +328,7 @@ void hd24transferjob::projectdir(const char* projdir)
 
 const char* hd24transferjob::projectdir()
 {
-#if (HD24TRANSFERDEBUG==1) 
+#if (HD24TRANSFERDEBUG==1)
 	cout << "returning hd24transferjob::projectdir()=";
 	if (m_projectdir==NULL)
 	{
@@ -363,7 +363,7 @@ int hd24transferengine::format_outputchannels(int format)
 
 const char* hd24transferengine::projectdir()
 {
-#if (HD24TRANSFERDEBUG==1) 
+#if (HD24TRANSFERDEBUG==1)
 	cout << "returning hd24transferengine::projectdir()"<<endl;
 #endif
 	return job->projectdir();
@@ -371,7 +371,7 @@ const char* hd24transferengine::projectdir()
 
 void hd24transferengine::projectdir(const char* projdir)
 {
-#if (HD24TRANSFERDEBUG==1) 
+#if (HD24TRANSFERDEBUG==1)
 	cout << "hd24transferengine::projectdir("<<projdir<< ")"<<endl;
 #endif
 	job->projectdir(projdir);
@@ -380,7 +380,7 @@ void hd24transferengine::projectdir(const char* projdir)
 
 hd24transferengine::hd24transferengine()
 {
-#if (HD24TRANSFERDEBUG==1) 
+#if (HD24TRANSFERDEBUG==1)
 	cout <<"hd24transferengine::hd24transferengine()" << endl;
 #endif
 	init_vars();
@@ -388,7 +388,7 @@ hd24transferengine::hd24transferengine()
 
 hd24transferengine::~hd24transferengine()
 {
-#if (HD24TRANSFERDEBUG==1) 
+#if (HD24TRANSFERDEBUG==1)
 	cout <<"hd24transferengine::~hd24transferengine()" << endl;
 #endif
 	if (m_lasterror!=NULL)
@@ -426,7 +426,7 @@ void hd24transferengine::init_vars()
 	totbytestotransfer=0;
 	totbytestransferred=0;
 	prefix=0;
-	
+
 	trackspergroup=0;
 	transfermixer=NULL;
 	job=NULL;
@@ -436,7 +436,7 @@ void hd24transferengine::init_vars()
 	setstatusfunction=NULL;
 	soundfile=NULL;
 	strdatetime=NULL;
-#if (HD24TRANSFERDEBUG==1) 
+#if (HD24TRANSFERDEBUG==1)
 	cout << "hd24transferengine::init_vars() - job="<<job<<endl;
 #endif
 	m_format_outputextension=new vector<string>;
@@ -446,13 +446,13 @@ void hd24transferengine::init_vars()
 
 void hd24transferengine::populate_formatlist()
 {
-#if (HD24TRANSFERDEBUG==1) 
+#if (HD24TRANSFERDEBUG==1)
 	cout << "hd24transferengine::populate_formatlist()" << endl;
 #endif
 /* Set up transfer format list */
 	formatcount=0;
 	m_format_shortdesc->push_back("WAV (24 bit), mono");
-	m_format_outputformat[formatcount]=SF_FORMAT_WAV|SF_FORMAT_PCM_24|SF_ENDIAN_LITTLE; 
+	m_format_outputformat[formatcount]=SF_FORMAT_WAV|SF_FORMAT_PCM_24|SF_ENDIAN_LITTLE;
 	m_format_outputchannels[formatcount]=1; // mono
 	m_format_bitdepth[formatcount]=24;
 	m_format_sndfile[formatcount]=false; // false=do not use libsndfile for this file format.
@@ -461,7 +461,7 @@ void hd24transferengine::populate_formatlist()
 	formatcount++;
 
 	m_format_shortdesc->push_back("WAV (24 bit), stereo");
-	m_format_outputformat[formatcount]=SF_FORMAT_WAV|SF_FORMAT_PCM_24|SF_ENDIAN_LITTLE; 
+	m_format_outputformat[formatcount]=SF_FORMAT_WAV|SF_FORMAT_PCM_24|SF_ENDIAN_LITTLE;
 	m_format_outputchannels[formatcount]=2; // stereo
 	m_format_bitdepth[formatcount]=24;
 	m_format_sndfile[formatcount]=true;
@@ -469,7 +469,7 @@ void hd24transferengine::populate_formatlist()
 	formatcount++;
 
 	m_format_shortdesc->push_back("WAV (24 bit), multi");
-	m_format_outputformat[formatcount]=SF_FORMAT_WAV|SF_FORMAT_PCM_24|SF_ENDIAN_LITTLE; 
+	m_format_outputformat[formatcount]=SF_FORMAT_WAV|SF_FORMAT_PCM_24|SF_ENDIAN_LITTLE;
 	m_format_outputchannels[formatcount]=0; // multi
 	m_format_bitdepth[formatcount]=24;
 	m_format_sndfile[formatcount]=true;
@@ -477,7 +477,7 @@ void hd24transferengine::populate_formatlist()
 	formatcount++;
 
 	m_format_shortdesc->push_back("AIF (24 bit), mono");
-	m_format_outputformat[formatcount]=SF_FORMAT_AIFF|SF_FORMAT_PCM_24; 
+	m_format_outputformat[formatcount]=SF_FORMAT_AIFF|SF_FORMAT_PCM_24;
 	m_format_outputchannels[formatcount]=1; // mono
 	m_format_bitdepth[formatcount]=24;
 	m_format_sndfile[formatcount]=false;
@@ -485,7 +485,7 @@ void hd24transferengine::populate_formatlist()
 	formatcount++;
 
 	m_format_shortdesc->push_back("AIF (24 bit), stereo");
-	m_format_outputformat[formatcount]=SF_FORMAT_AIFF|SF_FORMAT_PCM_24; 
+	m_format_outputformat[formatcount]=SF_FORMAT_AIFF|SF_FORMAT_PCM_24;
 	m_format_outputchannels[formatcount]=2; // stereo
 	m_format_bitdepth[formatcount]=24;
 	m_format_sndfile[formatcount]=true;
@@ -493,7 +493,7 @@ void hd24transferengine::populate_formatlist()
 	formatcount++;
 
 	m_format_shortdesc->push_back("AIF (24 bit), multi");
-	m_format_outputformat[formatcount]=SF_FORMAT_AIFF|SF_FORMAT_PCM_24; 
+	m_format_outputformat[formatcount]=SF_FORMAT_AIFF|SF_FORMAT_PCM_24;
 	m_format_outputchannels[formatcount]=0; // stereo
 	m_format_bitdepth[formatcount]=24;
 	m_format_sndfile[formatcount]=true;
@@ -539,11 +539,11 @@ void hd24transferengine::openbuffers(unsigned char** audiobuf,
                                      unsigned int channels,
 				     unsigned int bufsize)
 {
-#if (HD24TRANSFERDEBUG==1) 
-	cout << "hd24transferengine::openbuffers" << endl; 
+#if (HD24TRANSFERDEBUG==1)
+	cout << "hd24transferengine::openbuffers" << endl;
 #endif
 
-	for (unsigned int handle=0;handle<channels;handle++) 
+	for (unsigned int handle=0;handle<channels;handle++)
 	{
 		audiobuf[handle]=NULL;
 		if (!trackselected(handle)) {
@@ -554,17 +554,17 @@ void hd24transferengine::openbuffers(unsigned char** audiobuf,
 			(unsigned char *)memutils::mymalloc("openbuffers",
 							     bufsize,1);
 	}
-	#if (HD24TRANSFERDEBUG==1) 
-	cout << "opened buffers" << endl; 
+	#if (HD24TRANSFERDEBUG==1)
+	cout << "opened buffers" << endl;
 	#endif
 }
 
 void hd24transferengine::closebuffers(unsigned char** audiobuf,unsigned int channels)
 {
-#if (HD24TRANSFERDEBUG==1) 
-	cout << "hd24transferengine::closebuffers" << endl; 
+#if (HD24TRANSFERDEBUG==1)
+	cout << "hd24transferengine::closebuffers" << endl;
 #endif
-	for (__uint32 handle=0;handle<channels;handle++) 
+	for (__uint32 handle=0;handle<channels;handle++)
 	{
 		if (!trackselected(handle)) {
 			// channel not selected for export
@@ -590,9 +590,9 @@ bool hd24transferengine::openinputfiles(SNDFILE** filehandle,SF_INFO* sfinfoin,u
 		lasterror("No job found, transfer aborted.");
 		return false;
 	}
-	
+
 	int trackcount=0;
-	for (unsigned int handle=0;handle<channels;handle++) 
+	for (unsigned int handle=0;handle<channels;handle++)
 	{
 #if (HD24TRANSFERDEBUG!=0)
 		cout << "Openinputfiles - handle=" << handle << endl;
@@ -603,7 +603,7 @@ bool hd24transferengine::openinputfiles(SNDFILE** filehandle,SF_INFO* sfinfoin,u
 		cout << "Channel "
 		     << (handle+1)
 		     << " not selected for transfer, skipping" << endl;
-#endif				
+#endif
 			continue;
 		}
 		__uint32 filelen=strlen(currsourcefilename);
@@ -612,12 +612,12 @@ bool hd24transferengine::openinputfiles(SNDFILE** filehandle,SF_INFO* sfinfoin,u
 		cout << "Channel "
 		     << (handle+1)
 		     << "not selected for transfer, skipping" << endl;
-#endif				
+#endif
 			continue;
-		}		
+		}
 		trackcount++;
-		
-		
+
+
 #if (HD24TRANSFERDEBUG!=0)
 		cout << "Channel "
 		     << (handle+1)
@@ -628,10 +628,10 @@ bool hd24transferengine::openinputfiles(SNDFILE** filehandle,SF_INFO* sfinfoin,u
 		     << "soundfile=" << soundfile << endl
 		     << "sourcefilename=" << currsourcefilename
 		     << endl;
-#endif						
-		
+#endif
+
 		job->filehandle[handle]=soundfile->sf_open(currsourcefilename,SFM_READ,&sfinfoin[handle]);
-		if (!(job->filehandle[handle])) 
+		if (!(job->filehandle[handle]))
 		{
 			cannotopen=1;
 			continue;
@@ -651,7 +651,7 @@ bool hd24transferengine::openoutputfiles(hd24sndfile** filehandle,unsigned int c
 	int chcount=0;
 	if (m_format_outputchannels[selectedformat()]==0) {
 		// count channels
-		for (unsigned int handle=0;handle<channels;handle++) 
+		for (unsigned int handle=0;handle<channels;handle++)
 		{
 			if (job->trackselected[handle]!=0) {
 				chcount++;
@@ -674,13 +674,13 @@ bool hd24transferengine::openoutputfiles(hd24sndfile** filehandle,unsigned int c
 	int trackcount=0;
 	int cannotopen=0;
 	chcount=0;
-		
-	for (unsigned int handle=0;handle<channels;handle++) 
+
+	for (unsigned int handle=0;handle<channels;handle++)
 	{
 
 		islastchanofgroup[handle]=false;
 		isfirstchanofgroup[handle]=false;
-	
+
 		if (job->trackselected[handle]==0) {
 			// channel not selected for export
 			continue;
@@ -704,7 +704,7 @@ bool hd24transferengine::openoutputfiles(hd24sndfile** filehandle,unsigned int c
 			lasterror("Could not create directory for files.");
 			return false;
 		}
-		
+
 		if (chcount==0) {
 			isfirstchanofgroup[handle]=true;
 			if (uselibsndfile)
@@ -717,13 +717,13 @@ bool hd24transferengine::openoutputfiles(hd24sndfile** filehandle,unsigned int c
 				{
 					cannotopen=1;
 				}
-			} 
-			else 
+			}
+			else
 			{
-				filehandle[handle]->open(fname->c_str(),(int)SFM_WRITE,&sfinfoout);		
+				filehandle[handle]->open(fname->c_str(),(int)SFM_WRITE,&sfinfoout);
 			}
 			lasthandle=handle;
-		} else {		
+		} else {
 			// copy handle of previously opened file to current track
 			filehandle[handle]->handle(filehandle[lasthandle]->handle(),filehandle[lasthandle]->handletype());
 			if (!(filehandle[handle]->handle()))
@@ -732,7 +732,7 @@ bool hd24transferengine::openoutputfiles(hd24sndfile** filehandle,unsigned int c
 			}
 		}
 		chcount++;
-		if ((sfinfoout.channels)!=0) 
+		if (sfinfoout.channels)
 		{
 			// sfinfoout.channels=0 means full multitrack file
 			// so only a single file will be opened.
@@ -747,7 +747,7 @@ bool hd24transferengine::openoutputfiles(hd24sndfile** filehandle,unsigned int c
 
 		delete fname;
 	}
-	if (lasttrack>=0) 
+	if (lasttrack>=0)
 	{
 		if (trackspergroup==0) {
 			trackspergroup=trackcount;
@@ -761,7 +761,7 @@ bool hd24transferengine::openoutputfiles(hd24sndfile** filehandle,unsigned int c
 void hd24transferengine::closeinputfiles(SNDFILE** filehandle,unsigned int channels)
 {
 	SNDFILE* lasthandle=NULL;
-	for (unsigned int handle=0;handle<channels;handle++) 
+	for (unsigned int handle=0;handle<channels;handle++)
 	{
 		if (job->trackselected[handle]==0) continue;
 		if (filehandle[handle]!=lasthandle) {
@@ -776,7 +776,7 @@ void hd24transferengine::closeoutputfiles(hd24sndfile** filehandle,unsigned int 
 {
 	void* lasthandle=NULL;
 
-	for (unsigned int handle=0;handle<channels;handle++) 
+	for (unsigned int handle=0;handle<channels;handle++)
 	{
 		if (job->trackselected[handle]==0) continue;
 		if (filehandle[handle]->handle()!=lasthandle) {
@@ -795,25 +795,25 @@ bool hd24transferengine::confirmfileoverwrite()
 		lasterror("Output files already exist, transfer aborted.");
 		return false;
 	}
-	
+
 	return uiconfirmfunction(ui,"One or more output files already exist. "
-				 "Do you want to overwrite them?");	
-}	
+				 "Do you want to overwrite them?");
+}
 
 bool hd24transferengine::overwritegivesproblems(hd24song* thesong,int partnum)
 {
-	/* this function will return TRUE if overwriting 
-	  existing files causes a problem, FALSE otherwise. 
-	  
+	/* this function will return TRUE if overwriting
+	  existing files causes a problem, FALSE otherwise.
+
 	  Overwriting files does NOT cause problems if
 	  - no files are going to be overwritten
 	  or
 	  - Files are going to be overwritten but the user
 	    permits us to do so.
-	    
+
 	  */
 
-	if (anyfilesexist(thesong)) 
+	if (anyfilesexist(thesong))
 	{
 		return (!(confirmfileoverwrite()));
 	}
@@ -822,44 +822,43 @@ bool hd24transferengine::overwritegivesproblems(hd24song* thesong,int partnum)
 
 bool hd24transferengine::dontopenoutputfiles(hd24sndfile** filehandle,unsigned int channels,unsigned int partnum,int prefix)
 {
-	// HACK 
+	// HACK
 	trackspergroup=0;
 
-	SF_INFO sfinfoout;
+	//SF_INFO sfinfoout;
 	//bool uselibsndfile=m_format_sndfile[selectedformat()];
-	sfinfoout.format=m_format_outputformat[selectedformat()];
+	//sfinfoout.format=m_format_outputformat[selectedformat()];
 	int chcount=0;
 	if (m_format_outputchannels[selectedformat()]==0) {
 		// count channels
-		for (unsigned int handle=0;handle<channels;handle++) 
+		for (unsigned int handle=0;handle<channels;handle++)
 		{
 			if (job->trackselected[handle]!=0) {
 				chcount++;
 			}
 		}
-		sfinfoout.channels=chcount;
+		//sfinfoout.channels=chcount;
 	} else {
-		sfinfoout.channels=m_format_outputchannels[selectedformat()];
+		//sfinfoout.channels=m_format_outputchannels[selectedformat()];
 	}
 	if (job->usecustomrate==1) {
-		long samrate=job->stamprate;
-		sfinfoout.samplerate=samrate;
+		//long samrate=job->stamprate;
+		//sfinfoout.samplerate=samrate;
 	} else {
-		sfinfoout.samplerate=job->sourcesong()->samplerate();
+		//sfinfoout.samplerate=job->sourcesong()->samplerate();
 	}
 	// chcount and lasthandle are intended to allow
 	// support for writing multichannel files.
-	int lasthandle=0;
 	int lasttrack=-1;
 	int trackcount=0;
 	int cannotopen=0;
 	chcount=0;
-	for (unsigned int handle=0;handle<channels;handle++) 
+	for (unsigned int handle=0;handle<channels;handle++)
 	{
 
 		islastchanofgroup[handle]=false;
 		isfirstchanofgroup[handle]=false;
-	
+
 		if (job->trackselected[handle]==0) {
 			// channel not selected for export
 			continue;
@@ -870,53 +869,18 @@ bool hd24transferengine::dontopenoutputfiles(hd24sndfile** filehandle,unsigned i
 		string* fname=generate_filename(handle,partnum,prefix);
 		if (fname==NULL)
 		{
-			// Cannot generate filename. No song set?			
+			// Cannot generate filename. No song set?
 			return false; // problem (not) opening files.
 		}
 		if (chcount==0) {
 			isfirstchanofgroup[handle]=true;
-	//		if (uselibsndfile)
-	//		{
-	//			filehandle[handle]->sndfilehandle=NULL;
-	//			if (soundfile->sf_open) {
-	//				filehandle[handle]->open(fname->c_str(),(int)SFM_WRITE,&sfinfoout,soundfile);
-	//			}
-	//			if (!(filehandle[handle]->handle()))
-	//			{
-	//				cannotopen=1;
-	//			}
-	//		} 
-	//		else 
-	//		{
-	//			filehandle[handle]->open(fname->c_str(),(int)SFM_WRITE,&sfinfoout);		
-	//		}
-			lasthandle=handle;
-		} else {		
-			// copy handle of previously opened file to current track
-	//		filehandle[handle]->handle(filehandle[lasthandle]->handle(),filehandle[lasthandle]->handletype());
-	//		if (!(filehandle[handle]->handle()))
-	//		{
-	//			cannotopen=1;
-	//		}
 		}
 		chcount++;
-	//	if ((sfinfoout.channels)!=0) 
-	//	{
-	//		// sfinfoout.channels=0 means full multitrack file
-	//		// so only a single file will be opened.
-	//		chcount=chcount%(sfinfoout.channels);
-	//		if (chcount==0) {
-	//			islastchanofgroup[handle]=true;
-	//			if (trackspergroup==0) {
-	//				trackspergroup=trackcount;
-	//			}
-	//		}
-	//	}
 
 		delete fname;
 	}
 
-	if (lasttrack>=0) 
+	if (lasttrack>=0)
 	{
 		if (trackspergroup==0) {
 			trackspergroup=trackcount;
@@ -928,17 +892,17 @@ bool hd24transferengine::dontopenoutputfiles(hd24sndfile** filehandle,unsigned i
 }
 void hd24transferengine::flushbuffer(hd24sndfile** filehandle,unsigned char** buffer,__uint32 flushbytes,unsigned int channels)
 {
-	#if (HD24TRANSFERDEBUG==1) 
-	cout << "Flushbuffer " << flushbytes << " bytes" <<endl; 
+	#if (HD24TRANSFERDEBUG==1)
+	cout << "Flushbuffer " << flushbytes << " bytes" <<endl;
 	#endif
-	for (unsigned int handle=0;handle<channels;handle++) 
+	for (unsigned int handle=0;handle<channels;handle++)
 	{
 		if (job->trackselected[handle]==0) continue;
 
 		writerawbuf(&(*filehandle)[handle],buffer[handle],flushbytes);
 	}
-	#if (HD24TRANSFERDEBUG==1) 
-	 cout << "Flushed" << endl; 
+	#if (HD24TRANSFERDEBUG==1)
+	 cout << "Flushed" << endl;
 	#endif
 }
 
@@ -948,12 +912,12 @@ void hd24transferengine::prepare_transfer_to_pc(__uint32 songnum,
 			int p_wantsplit,__uint32 prefix)
 {
 	// set properties as needed
-#if (HD24TRANSFERDEBUG==1) 
+#if (HD24TRANSFERDEBUG==1)
 	cout << "prepare transfer to pc:" << endl
 	 << "song "<< songnum<< "/" << totsongs << ", "
 	 << totbytestotransfer << " total bytes to transfer" << endl
 	 << totbytestransferred << " transferred so far" << endl
-	 << "wantsplit=" << p_wantsplit 
+	 << "wantsplit=" << p_wantsplit
 	 << ", prefix=" << prefix << endl;
 #endif
 	this->totbytestotransfer=totbytestotransfer;
@@ -1001,9 +965,9 @@ void hd24transferengine::generatetimestamp()
 	time (&jobtimestamp);
 	struct tm timestamp;
 	char timebuf[80];
-			
+
 	timestamp = *localtime(&jobtimestamp);
-	
+
 	strftime(timebuf,sizeof(timebuf),"%Y-%m-%d_%H:%M:%S", &timestamp);
 	if (strdatetime!=NULL)
 	{
@@ -1018,19 +982,16 @@ __sint64 hd24transferengine::transfer_to_pc()
 {
 	// function returns bytes transferred for the transfer of only the current file.
 
-	__sint64 totsamcount;  /* Total number of samples exported */
-	__sint64 partsamcount; /* When splitting up the song into multiple parts, 
+	__sint64 partsamcount; /* When splitting up the song into multiple parts,
 		                   number of samples exported to current part */
-	__sint64 blockcount;	/* Allows us to keep a write buffer as cache for
-		                   better export performance */
-	if (job->sourcesong()==NULL) 
+	if (job->sourcesong()==NULL)
 	{
 		lasterror("No source song defined, transfer aborted.");
 		return 0;
 	}
 	if (ui!=NULL)
 	{
-		if (((HD24UserInterface*)ui)->transfer_cancel==1) 
+		if (((HD24UserInterface*)ui)->transfer_cancel==1)
 		{
 			lasterror("Cancel hit, transfer aborted.");
 			return 0;
@@ -1040,7 +1001,7 @@ __sint64 hd24transferengine::transfer_to_pc()
 	// limit which tracks need to be actually read from HD24 disk
 	for (__uint32 i=1;i<=MAXPHYSICALCHANNELS;i++)
 	{
-		if (job->trackselected[i-1]==1) 
+		if (job->trackselected[i-1]==1)
 		{
 			job->sourcesong()->readenabletrack(i,true);
 		} else {
@@ -1062,8 +1023,8 @@ __sint64 hd24transferengine::transfer_to_pc()
 		mustmixdown=false;
 	}
 	generatetimestamp();
-	#if (HD24TRANSFERDEBUG==1) 
-	    cout << "start export 1" << endl; 
+	#if (HD24TRANSFERDEBUG==1)
+	    cout << "start export 1" << endl;
 	#endif
 	__uint32 lastremain=0xffffffff; //a
 	__uint32 songlen_wam=job->sourcesong()->songlength_in_wamples();
@@ -1080,19 +1041,19 @@ __sint64 hd24transferengine::transfer_to_pc()
 		}
 	}
 
-	#if (HD24TRANSFERDEBUG==1)    
+	#if (HD24TRANSFERDEBUG==1)
 	 cout << "Log.Channels="<<logical_channels << endl
-	  << "Songlen="<<songlen_wam << endl; 
+	  << "Songlen="<<songlen_wam << endl;
 	#endif
 	double oldpct=0;
-	#if (HD24TRANSFERDEBUG==1) 
-	  cout << "start export 2" << endl; 
+	#if (HD24TRANSFERDEBUG==1)
+	  cout << "start export 2" << endl;
 	#endif
 
 	//SNDFILE* filehandle[channels];
 	hd24sndfile* filehandle[MAXPHYSICALCHANNELS];
 
-	for (int i=0;i<MAXPHYSICALCHANNELS;i++) 
+	for (int i=0;i<MAXPHYSICALCHANNELS;i++)
 	{
 		filehandle[i]=new hd24sndfile(m_format_outputformat[selectedformat()],soundfile);
 	}
@@ -1101,7 +1062,7 @@ __sint64 hd24transferengine::transfer_to_pc()
 	__uint64 MAXBYTES=job->sizelimit();
 
 	/*
-		if total number of samples is likely to overflow 
+		if total number of samples is likely to overflow
 		max allowable length, ask if user wants to split up
 		the files.
 	*/
@@ -1113,38 +1074,36 @@ __sint64 hd24transferengine::transfer_to_pc()
 		} else {
 			// no splitting needed
 			partnum=0;
-		}		
+		}
 	} else {
 		partnum=0; // do not count part numbers in filename
 		MAXBYTES=songlen_wam*bytespersam*chanmult; // allow the full song length in a single file
 	}
 
-	/* Start location 0 is absolute, all other offsets 
-	   are relative to the start offset. The only difference 
+	/* Start location 0 is absolute, all other offsets
+	   are relative to the start offset. The only difference
 	   is in the timecode.
 	   Because of this, if startoffset>0 is given, we
 	   can ignore this. */
 	__uint64 translen;
 	__uint64 tottranslen=0; // for percentage calc in multi-song exports
-	signed int stepsize;
-	if (job->startoffset()>job->endoffset()) 
+	if (job->startoffset()>job->endoffset())
 	{
 		__uint32 tempoffset=job->startoffset();
 		job->startoffset(job->endoffset());
 		job->endoffset(tempoffset);
 	}
-	
+
 	translen=(job->endoffset()-job->startoffset())*(job->sourcesong()->physical_channels()/job->sourcesong()->logical_channels());
 #if (HD24TRANSFERDEBUG==1)
 	cout << "startoffset=" << job->startoffset() << endl
 	 << "endoffset=" << job->endoffset() << endl;
 #endif
-	
+
 	if (translen==0)
 	{
 		lasterror("Start offset equals end offset- nothing to do!");
 	}
-	stepsize=1;
 
 	bool canopen=true;
 	MixerChannelControl* mixerchannel[24];
@@ -1152,12 +1111,12 @@ __sint64 hd24transferengine::transfer_to_pc()
 	{
 		mixerchannel[tracknum]=NULL;
 	}
-	
+
 	if (mustmixdown)
-	{	
-		for (unsigned int tracknum=0;tracknum<MAXPHYSICALCHANNELS;tracknum++) 
+	{
+		for (unsigned int tracknum=0;tracknum<MAXPHYSICALCHANNELS;tracknum++)
 		{
-			mixerchannel[tracknum]=transfermixer->parentui()->mixerchannel[tracknum]->control;	
+			mixerchannel[tracknum]=transfermixer->parentui()->mixerchannel[tracknum]->control;
 		}
 		// HACK
 		canopen=dontopenoutputfiles(
@@ -1172,11 +1131,11 @@ __sint64 hd24transferengine::transfer_to_pc()
 			partnum,
 			prefix); // partnum is for splitting large files
 	}
-	
-	if (!canopen) 
+
+	if (!canopen)
 	{
-	#if (HD24TRANSFERDEBUG==1) 
-	  cout << "error opening output files" << endl; 
+	#if (HD24TRANSFERDEBUG==1)
+	  cout << "error opening output files" << endl;
 	#endif
 		lasterror("Error opening output files, transfer aborted.");
 		if (ui!=NULL)
@@ -1190,21 +1149,21 @@ __sint64 hd24transferengine::transfer_to_pc()
 			((HD24UserInterface*)ui)->transfer_cancel=0;
 		}
 	}
-	
+
 	this->transfer_in_progress(true);
 	time (&transferstarttime);
-		
-	partsamcount=0; totsamcount=0;
+
+	partsamcount=0;
 	int trackwithingroup=0;
-	#if (HD24TRANSFERDEBUG==1) 
-	cout << "songlen in samples=" << songlen_wam << endl; 
+	#if (HD24TRANSFERDEBUG==1)
+	cout << "songlen in samples=" << songlen_wam << endl;
 	#endif
-	blockcount=0; // for buffered writing.
+
 	hd24fs* currenthd24=job->sourcefs();
 	if (currenthd24==NULL)
 	{
 #if (HD24TRANSFERDEBUG==1)
-		cout << "Critical error- current FS not defined." << endl; 
+		cout << "Critical error- current FS not defined." << endl;
 #endif
 	}
 	int blocksize=currenthd24->getbytesperaudioblock();
@@ -1212,10 +1171,10 @@ __sint64 hd24transferengine::transfer_to_pc()
 	unsigned char* audiodata=(unsigned char*)memutils::mymalloc("ftransfer_to_pc",blocksize,1);
 
 	// for high-samplerate block deinterlacing:
-	unsigned char* deinterlacedata=(unsigned char*)memutils::mymalloc("ftransfer_to_pc",blocksize,1); 
+	unsigned char* deinterlacedata=(unsigned char*)memutils::mymalloc("ftransfer_to_pc",blocksize,1);
 
 	// for interlacing multi-track data:
-	unsigned char* interlacedata=(unsigned char*)memutils::mymalloc("ftransfer_to_pc",blocksize,1); 
+	unsigned char* interlacedata=(unsigned char*)memutils::mymalloc("ftransfer_to_pc",blocksize,1);
 
 
 	__uint32 samplesperlogicalchannel=(blocksize/logical_channels)/bytespersam;
@@ -1230,7 +1189,7 @@ __sint64 hd24transferengine::transfer_to_pc()
 		infoblock.channels=2;
 		infoblock.samplerate=job->sourcesong()->samplerate();
 		infoblock.format=SF_FORMAT_WAV|SF_FORMAT_PCM_32|SF_FORMAT_FLOAT;
-	
+
 		int mixdownfilenum=0;
 		int fileopensuccess=0;
 		do {
@@ -1239,10 +1198,10 @@ __sint64 hd24transferengine::transfer_to_pc()
 			string* currsongname=job->sourcesong()->songname();
 			*mixdownfilename+=*currsongname;
 			delete currsongname;
-			*mixdownfilename+="_mixdown";		
+			*mixdownfilename+="_mixdown";
 			if (mixdownfilenum>0)
 			{
-				*mixdownfilename+="_";	
+				*mixdownfilename+="_";
 				string* mixnumstr=Convert::int2str(mixdownfilenum);
 				*mixdownfilename+=*mixnumstr;
 				delete mixnumstr;
@@ -1267,17 +1226,17 @@ __sint64 hd24transferengine::transfer_to_pc()
 			samplesinfirstblock=samplesperlogicalchannel-(job->startoffset());
 		}
 	}
-	#if (HD24TRANSFERDEBUG==1) 
+	#if (HD24TRANSFERDEBUG==1)
 	cout << "go to startoffset " << job->startoffset() << endl;
 	#endif
 	job->sourcesong()->golocatepos(job->startoffset());
-#if (HD24TRANSFERDEBUG==1) 
+#if (HD24TRANSFERDEBUG==1)
 	cout << "got to startoffset " << job->startoffset() << endl
 	 << "translen= " << translen << endl;
 #endif
 	__uint32 bytesperlogicalchannel=samplesperlogicalchannel*bytespersam;
 	__uint32 samsincurrblock=samplesinfirstblock;
-	if (translen<samplesperlogicalchannel) 
+	if (translen<samplesperlogicalchannel)
 	{
 		samplesinfirstblock=translen;
 	}
@@ -1292,61 +1251,61 @@ __sint64 hd24transferengine::transfer_to_pc()
 	{
 		if (ui!=NULL)
 		{
-			if (((HD24UserInterface*)ui)->transfer_cancel==1) 
+			if (((HD24UserInterface*)ui)->transfer_cancel==1)
 			{
 				break;
 			}
 		}
-		__uint32 subblockbytes=bytesperlogicalchannel;	
-		if (translen==samplesinfirstblock) 
+		__uint32 subblockbytes=bytesperlogicalchannel;
+		if (translen==samplesinfirstblock)
 		{
-	#if (HD24TRANSFERDEBUG==1) 
+	#if (HD24TRANSFERDEBUG==1)
 	cout << "translen==samplesinfirstblock" << endl;
 			subblockbytes=translen*bytespersam;
-			samsincurrblock=samplesinfirstblock;		
-	#endif	
+			samsincurrblock=samplesinfirstblock;
+	#endif
 		} else {
 			if (samplenum==0) {
 				samsincurrblock=samplesinfirstblock;
-			} 
-			else 
+			}
+			else
 			{
 				samsincurrblock=samplesperlogicalchannel;
 			}
-		
-			if (samplenum+samsincurrblock>=translen) 
+
+			if (samplenum+samsincurrblock>=translen)
 			{
 				subblockbytes=((translen-samplesinfirstblock) % samplesperlogicalchannel ) *bytespersam;
-			} else {	
-				if (samsincurrblock!=samplesperlogicalchannel) 
+			} else {
+				if (samsincurrblock!=samplesperlogicalchannel)
 				{
 					subblockbytes=samsincurrblock*bytespersam;
 				}
-			}		
+			}
 		}
 
-	#if (HD24TRANSFERDEBUG==1) 
-	  cout << "samplenum=" << samplenum << ", sams in block=" << samsincurrblock << endl; 
-	#endif	
-		
-		int skipsams=job->sourcesong()->getmtrackaudiodata(samplenum+job->startoffset(),samsincurrblock,&audiodata[0],hd24song::READMODE_COPY);	
+	#if (HD24TRANSFERDEBUG==1)
+	  cout << "samplenum=" << samplenum << ", sams in block=" << samsincurrblock << endl;
+	#endif
+
+		int skipsams=job->sourcesong()->getmtrackaudiodata(samplenum+job->startoffset(),samsincurrblock,&audiodata[0],hd24song::READMODE_COPY);
 		unsigned char* whattowrite=&audiodata[0];
-		if (mustdeinterlace==1) 
+		if (mustdeinterlace==1)
 		{
 			job->sourcesong()->deinterlaceblock(&audiodata[0],&deinterlacedata[0]);
 			whattowrite=&deinterlacedata[0];
 		}
-	
-	#if (HD24TRANSFERDEBUG==1) 
+
+	#if (HD24TRANSFERDEBUG==1)
 	 cout << "check for split" << endl;
-	#endif	
-		if (job->wantsplit==1) 
-		{	
+	#endif
+		if (job->wantsplit==1)
+		{
 			__uint64 filesize=partsamcount;
 			filesize+=samsincurrblock;
 			filesize*=bytespersam;
 			if (filesize>MAXBYTES) /// total filesize reached for current part
-			{ 
+			{
 				closeoutputfiles((hd24sndfile**)&filehandle[0],logical_channels);
 				partnum++;
 				openoutputfiles((hd24sndfile**)&filehandle[0],logical_channels,partnum,prefix); // partnum is for splitting large files
@@ -1357,11 +1316,11 @@ __sint64 hd24transferengine::transfer_to_pc()
 		// check if we need to save a mixdown
 		if (mustmixdown)
 		{
-#if (HD24TRANSFERDEBUG==1) 
+#if (HD24TRANSFERDEBUG==1)
 			cout << "Mixing " << endl;
-#endif									
-			
-			for (__uint32 tracknum=0;tracknum<logical_channels;tracknum++) 
+#endif
+
+			for (__uint32 tracknum=0;tracknum<logical_channels;tracknum++)
 			{
 				unsigned char* currsam=&whattowrite[tracknum*bytesperlogicalchannel
 						 +((mustdeinterlace+1)*skipsams*bytespersam)];
@@ -1370,55 +1329,55 @@ __sint64 hd24transferengine::transfer_to_pc()
 					float subsamval=currsam[samnum+0]
 						  +(currsam[samnum+1]<<8)
 						  +(currsam[samnum+2]<<16);
-					
+
 					if (subsamval>=(1<<23)) {
 						subsamval-=(1<<24);
 					}
-					subsamval=(subsamval/(double)0x800000);				
+					subsamval=(subsamval/(double)0x800000);
 					mixerchannel[tracknum]->sample(samnum/3,subsamval);
 				}
 			}
 			transfermixer->mix(subblockbytes/3);
-	
-			if (outputBuffer!=NULL) 
-			{		
+
+			if (outputBuffer!=NULL)
+			{
 				// if stereo output, interlace (TODO: check if this is what we want)
-				for (__uint32 i=0;i<(subblockbytes/3);i++) 
+				for (__uint32 i=0;i<(subblockbytes/3);i++)
 				{
-					((float*)outputBuffer)[i*2] = transfermixer->masterout(0,i); // left 
-					((float*)outputBuffer)[i*2+1] = transfermixer->masterout(1,i); // right	
+					((float*)outputBuffer)[i*2] = transfermixer->masterout(0,i); // left
+					((float*)outputBuffer)[i*2+1] = transfermixer->masterout(1,i); // right
 				}
 				mixdownfile->write_float(outputBuffer,(subblockbytes/3)*infoblock.channels);
-			}		
+			}
 		}
 		// when mixing down, let's not export raw files as well.
-					
-		for (__uint32 tracknum=0;tracknum<logical_channels;tracknum++) 
-		{	
-			if (job->trackselected[tracknum]==0) 
+
+		for (__uint32 tracknum=0;tracknum<logical_channels;tracknum++)
+		{
+			if (job->trackselected[tracknum]==0)
 			{
 				// track not selected for export
-#if (HD24TRANSFERDEBUG==1) 
+#if (HD24TRANSFERDEBUG==1)
 				cout << "Track " << tracknum+1 << " not selected for export " << endl;
-#endif					
-				continue; 
+#endif
+				continue;
 			}
 
 			if (ui!=NULL)
 			{
 				if (((HD24UserInterface*)ui)->transfer_cancel==1)
 				{
-#if (HD24TRANSFERDEBUG==1) 
+#if (HD24TRANSFERDEBUG==1)
 					cout << "Transfer cancelled by user. " << endl;
-#endif									
+#endif
 					break;
 				}
 			}
-		
+
 			// Mono files or multiple tracks?
 			if (
-				(isfirstchanofgroup[tracknum]) 
-				&&(islastchanofgroup[tracknum]) 
+				(isfirstchanofgroup[tracknum])
+				&&(islastchanofgroup[tracknum])
 			) {
 				// file is mono
 				if (!mustmixdown) {
@@ -1429,46 +1388,45 @@ __sint64 hd24transferengine::transfer_to_pc()
 				if (isfirstchanofgroup[tracknum]) {
 				// first channel of group, clear interlace buffer
 					trackwithingroup=0;
-#if (HD24TRANSFERDEBUG==1) 
+#if (HD24TRANSFERDEBUG==1)
 	 cout << "first track " << samplenum << endl;
-#endif				
+#endif
 				} else {
 					trackwithingroup++;
-	#if (HD24TRANSFERDEBUG==1) 
+	#if (HD24TRANSFERDEBUG==1)
 	 cout << "nonfirst track " << samplenum << endl;
-	#endif							
+	#endif
 				}
 				// interlace channel onto multi channel file buffer
 				if (!mustmixdown) {
 					hd24utils::interlacetobuffer(&whattowrite[tracknum*bytesperlogicalchannel+((mustdeinterlace+1)*skipsams*bytespersam)],&interlacedata[0],subblockbytes,bytespersam,trackwithingroup,trackspergroup);
 				}
-		
+
 				if (islastchanofgroup[tracknum]) {
 					// last channel of group, write interlace buffer to file
-	#if (HD24TRANSFERDEBUG==1) 
+	#if (HD24TRANSFERDEBUG==1)
 	 cout << "write track " << samplenum << endl;
-	#endif							
-					//soundfile->sf_write_raw(filehandle[tracknum],&interlacedata[0],subblockbytes*trackspergroup); 
+	#endif
+					//soundfile->sf_write_raw(filehandle[tracknum],&interlacedata[0],subblockbytes*trackspergroup);
 					if (!mustmixdown) {
-						writerawbuf(filehandle[tracknum],&interlacedata[0],subblockbytes*trackspergroup); 
+						writerawbuf(filehandle[tracknum],&interlacedata[0],subblockbytes*trackspergroup);
 					}
 					currbytestransferred+=subblockbytes*trackspergroup;
 				}
 			}
 		}
 		partsamcount+=(subblockbytes/bytespersam);
-	//	totsamcount+=subblockbytes;
-	
+
 		__uint32 pct; // to use for display percentage
 		double dblpct; // to use for ETA calculation
-	#if (HD24TRANSFERDEBUG==1) 
+	#if (HD24TRANSFERDEBUG==1)
 	 cout << "about to calc pct" << endl
 	  << "totbytestransferred=" << totbytestransferred
 	  << ", currbytestransferred=" << currbytestransferred
 	  << ", totbytestotransfer=" << totbytestotransfer
 	  << endl;
-	#endif	
-	
+	#endif
+
 	/* following two calculations give the same mathematical result
 	   but help keep the required word length narrow for large numbers
 	   and reduce floating point rounding errors for small numbers.
@@ -1485,7 +1443,7 @@ __sint64 hd24transferengine::transfer_to_pc()
 			    )
 			/
 		            (double)totbytestotransfer
-			);	
+			);
 	}
 	else
 	{
@@ -1500,37 +1458,37 @@ __sint64 hd24transferengine::transfer_to_pc()
 				(double)totbytestotransfer
 				/
 				(double)100
-			    )			    
-			);		
+			    )
+			);
 	}
 	pct=(__uint32)(dblpct);
-	
-	#if (HD24TRANSFERDEBUG==1) 
+
+	#if (HD24TRANSFERDEBUG==1)
 	 cout << "about to calc pct2" << endl;
-	#endif	
-	
-	
-	#if (HD24TRANSFERDEBUG==1) 
+	#endif
+
+
+	#if (HD24TRANSFERDEBUG==1)
 	 cout << "computed pct " << samplenum << endl;
 	#endif
-	
-	
-	
-	
+
+
+
+
 		time (&endtime);
 		olddifseconds=difseconds;
 		difseconds=(long long int)difftime(endtime,transferstarttime);
-	#if (HD24TRANSFERDEBUG==1) 
+	#if (HD24TRANSFERDEBUG==1)
 		cout << "difseconds=" << difseconds << endl
 		 << "olddifseconds=" << olddifseconds << endl;
-	#endif	
-		if ( 
+	#endif
+		if (
 	   	    ((dblpct-oldpct)>=1)  ||
 		    ((difseconds-olddifseconds)>=1)
 		)
-		{			
+		{
 			/* update on percentage change, and also every
-			   so many samples (to allow frequent enough 
+			   so many samples (to allow frequent enough
 		           screen updates with large audio files) */
 			oldpct=dblpct;
 
@@ -1539,27 +1497,27 @@ __sint64 hd24transferengine::transfer_to_pc()
 			{
 				*pctmsg+="Song ";
 				string* cursongnum=Convert::int2str(songnum);
-				*pctmsg+=*cursongnum+"/";			
+				*pctmsg+=*cursongnum+"/";
 				delete cursongnum;
 				string* totsongnum=Convert::int2str(totsongs);
-				*pctmsg+=*totsongnum+", ";			
+				*pctmsg+=*totsongnum+", ";
 				delete totsongnum;
 			}
 			string* strpct=Convert::int2str(pct);
 			*pctmsg+=*strpct+"%";
-			
+
 			if (pct>0)
 			{
-				long long int tdifseconds=(long long int)difftime(endtime,transferstarttime);		
+				long long int tdifseconds=(long long int)difftime(endtime,transferstarttime);
 				__uint32 estimated_seconds=(__uint32)((tdifseconds*100)/dblpct);
 				__uint32 remaining_seconds=estimated_seconds-tdifseconds;
 
 				lastremain=remaining_seconds;
-				
+
 				__uint32 seconds=(lastremain%60);
 				__uint32 minutes=(lastremain-seconds)/60;
 				__uint32 hours=0;
-				
+
 				*pctmsg+=" Time remaining: ";
 
 				if (minutes>59) {
@@ -1568,27 +1526,27 @@ __sint64 hd24transferengine::transfer_to_pc()
 					string* strhours=Convert::int2str(hours,2,"0");
 					*pctmsg+=*strhours;
 					*pctmsg+=":";
-					delete(strhours);				
+					delete(strhours);
 				}
-	
+
 				string* minsec=Convert::int2str(minutes,2,"0");
-		
+
 				*minsec+=":";
-			
+
 				string* strsecs=Convert::int2str(seconds,2,"0");
 				*minsec+=*strsecs;
 				delete(strsecs);
-					
+
 				*pctmsg+=*minsec;
-				delete(minsec);				
+				delete(minsec);
 			}
-			
+
 			delete (strpct);
 			setstatus(ui,pctmsg,dblpct);
 			delete pctmsg;
-		}			
+		}
 	}
-	
+
 	closeoutputfiles((hd24sndfile**)&filehandle[0],logical_channels);
 	for (int i=0;i<MAXPHYSICALCHANNELS;i++) {
 		if (filehandle[i]!=NULL)
@@ -1599,7 +1557,7 @@ __sint64 hd24transferengine::transfer_to_pc()
 	// from now on we'll read all tracks again
 	for (__uint32 i=1;i<=MAXPHYSICALCHANNELS;i++)
 	{
-		if (job->trackselected[i-1]==1) 
+		if (job->trackselected[i-1]==1)
 		{
 			job->sourcesong()->readenabletrack(i,true);
 		}
@@ -1658,12 +1616,12 @@ void hd24transferengine::mixer(MixerControl* m_mixer)
 
 MixerControl* hd24transferengine::mixer()
 {
-	return this->transfermixer;	
+	return this->transfermixer;
 }
 
 string* hd24transferengine::generate_filename(int tracknum,int partnum,int prefix)
 {
-#if (HD24TRANSFERDEBUG==1) 
+#if (HD24TRANSFERDEBUG==1)
 	cout << "hd24transferengine::generate_filename(track=" << tracknum << ",part="<<partnum<<",prefix="<<prefix<<endl
 	 << "Selected format="<<selectedformat() << endl
 	 << "Job="<<job<<endl
@@ -1671,19 +1629,19 @@ string* hd24transferengine::generate_filename(int tracknum,int partnum,int prefi
 #endif
 	if (job->m_projectdir==NULL)
 	{
-#if (HD24TRANSFERDEBUG==1) 
+#if (HD24TRANSFERDEBUG==1)
 		cout << "No project dir set!" << endl;
 #endif
 		return NULL;
 	}
 	const char* pdir=job->m_projectdir->c_str(); //projectdir();
-#if (HD24TRANSFERDEBUG==1) 
+#if (HD24TRANSFERDEBUG==1)
 	cout << "Projdir (const char*)="<<pdir << endl;
 #endif
 
 	if (pdir==NULL)
 	{
-#if (HD24TRANSFERDEBUG==1) 
+#if (HD24TRANSFERDEBUG==1)
 		cout << "No project dir set!" << endl;
 #endif
 		return NULL;
@@ -1692,12 +1650,12 @@ string* hd24transferengine::generate_filename(int tracknum,int partnum,int prefi
 	if (dirname->substr(dirname->length()-1,1)!="/") {
 		*dirname+="/";
 	}
-#if (HD24TRANSFERDEBUG==1) 
+#if (HD24TRANSFERDEBUG==1)
 	cout << "filename so far is just dir with slash=" << *dirname << endl;
 #endif
 	/* Now add the rest of the filename according to output file format */
 	string* fnameformat=filenameformat();
-#if (HD24TRANSFERDEBUG==1) 
+#if (HD24TRANSFERDEBUG==1)
 	cout << "filenameformat is: " << *fnameformat << endl;
 	if (strdatetime==NULL)
 	{
@@ -1720,16 +1678,16 @@ string* hd24transferengine::generate_filename(int tracknum,int partnum,int prefi
 
 	string* fname=new string(dirname->c_str());
 	delete dirname;
-	
+
 	int formatptr=0;
 	int formatlen=strlen(fnameformat->c_str());
 	int needprefix=1;
-	
+
 	while (formatptr<formatlen)
 	{
 		if (fnameformat->substr(formatptr,1)!="<")
 		{
-#if (HD24TRANSFERDEBUG==1) 
+#if (HD24TRANSFERDEBUG==1)
 			cout << "add 1 char" << endl;
 #endif
 			/* No special format codes found at this pointer
@@ -1739,12 +1697,12 @@ string* hd24transferengine::generate_filename(int tracknum,int partnum,int prefi
 			formatptr++;
 			continue;
 		}
-		
+
 		if (fnameformat->substr(formatptr,6)=="<time>")
 		{
-#if (HD24TRANSFERDEBUG==1) 
+#if (HD24TRANSFERDEBUG==1)
 			cout << "add time" << endl;
-#endif						
+#endif
 			if (strdatetime!=NULL)
 			{
 				*fname+=*strdatetime;
@@ -1754,34 +1712,34 @@ string* hd24transferengine::generate_filename(int tracknum,int partnum,int prefi
 		}
 		if (fnameformat->substr(formatptr,5)=="<vol>")
 		{
-#if (HD24TRANSFERDEBUG==1) 
+#if (HD24TRANSFERDEBUG==1)
 			cout << "add vol" << endl;
-#endif			
+#endif
 			string* volname=genfilesong->parentfs->volumename();
 			*fname+=*volname;
 			delete volname;
-			
+
 			formatptr+=5;
-			continue;			
+			continue;
 		}
-		
+
 		if (fnameformat->substr(formatptr,4)=="<pn>")
 		{
-#if (HD24TRANSFERDEBUG==1) 
+#if (HD24TRANSFERDEBUG==1)
 			cout << "add projname" << endl;
-#endif			
+#endif
 			string* projname=genfilesong->parentproject->projectname();
 			*fname+=*projname;
 			delete projname;
-			
+
 			formatptr+=4;
 			continue;
 		}
 		if (fnameformat->substr(formatptr,4)=="<sn>")
 		{
-#if (HD24TRANSFERDEBUG==1) 
+#if (HD24TRANSFERDEBUG==1)
 			cout << "add songname" << endl;
-#endif						
+#endif
 			string* songname=genfilesong->songname();
 			*fname+=*songname;
 			delete songname;
@@ -1790,64 +1748,64 @@ string* hd24transferengine::generate_filename(int tracknum,int partnum,int prefi
 		}
 		if (fnameformat->substr(formatptr,4)=="<p#>")
 		{
-#if (HD24TRANSFERDEBUG==1) 
+#if (HD24TRANSFERDEBUG==1)
 			cout << "add projid" << endl;
-#endif						
+#endif
 			int genprojid=genfilesong->parentproject->projectid();
 			string* strprojnum=Convert::int2str(genprojid,2,"0");
 			*fname+=*strprojnum;
 			delete strprojnum;
-			
+
 			formatptr+=4;
 			continue;
 		}
 		if (fnameformat->substr(formatptr,4)=="<s#>")
 		{
-#if (HD24TRANSFERDEBUG==1) 
+#if (HD24TRANSFERDEBUG==1)
 			cout << "add songid" << endl;
-#endif						
+#endif
 			int gensongid=genfilesong->songid();
 			string* strsongnum=Convert::int2str(gensongid,2,"0");
 			*fname+=*strsongnum;
 			delete strsongnum;
-			
+
 			needprefix=0;
 			formatptr+=4;
 			continue;
 		}
 		if (fnameformat->substr(formatptr,4)=="<t#>")
 		{
-#if (HD24TRANSFERDEBUG==1) 
+#if (HD24TRANSFERDEBUG==1)
 			cout << "add tracknum" << endl;
-#endif						
+#endif
 			string* strtracknum=Convert::int2str(tracknum+1,2,"0");
 			*fname+=*strtracknum;
 			delete strtracknum;
-			
+
 			formatptr+=4;
 			continue;
 		}
 		if (fnameformat->substr(formatptr,8)=="<t#+off>")
 		{
-#if (HD24TRANSFERDEBUG==1) 
+#if (HD24TRANSFERDEBUG==1)
 			cout << "add tracknum+off" << endl;
-#endif						
+#endif
 			string* strtracknum=Convert::int2str(
 				tracknum+1+reeloffset(),2,"0"
 			);
 			*fname+=*strtracknum;
 			delete strtracknum;
-			
+
 			formatptr+=8;
 			continue;
 		}
-		
+
 		/* Unknown format code. Skip it. */
-#if (HD24TRANSFERDEBUG==1) 
+#if (HD24TRANSFERDEBUG==1)
 		cout << "unknown format code"
 		     << fnameformat->substr(formatptr,3)
 		     << endl;
-#endif					
+#endif
 		while (fnameformat->substr(formatptr,1)!=">")
 		{
 			formatptr++;
@@ -1858,7 +1816,7 @@ string* hd24transferengine::generate_filename(int tracknum,int partnum,int prefi
 		}
 		formatptr++;
 	}
-	
+
 	/* only add prefix if song num is not included in format */
         if ((prefix!=0) && (needprefix==1))
         {
@@ -1866,32 +1824,32 @@ string* hd24transferengine::generate_filename(int tracknum,int partnum,int prefi
 		string* newfname=new string(fname->c_str());
 		delete fname;
 		fname=new string("Song");
-		*fname+=*strsongnum;        
+		*fname+=*strsongnum;
 		*fname+="-";
 		delete (strsongnum);
 		*fname+=*newfname;
 		delete newfname;
         }
-#if (HD24TRANSFERDEBUG==1) 
+#if (HD24TRANSFERDEBUG==1)
 	cout << "filename so far is " << *fname << endl
 	 << "About to add songname" << endl;
 #endif
 	if (job->sourcesong()==NULL)
 	{
-#if (HD24TRANSFERDEBUG==1) 
+#if (HD24TRANSFERDEBUG==1)
 		cout << "No song set!" << endl;
 #endif
 		return NULL;
 	}
-	
-	
+
+
 	/* file name was generated. Do not clean up filename format string
 	   because it will automatically be cleaned on object destruction */
 
-	
-////////////////////////////////////////////////////////////////////////	
+
+////////////////////////////////////////////////////////////////////////
 	if (partnum>0) {
-		/* partnum 0 implies no splitting and thus no partnum 
+		/* partnum 0 implies no splitting and thus no partnum
 		   added to the filename. In other words, we either use
 		   partnum 0 (invisible in filename), or partnum 1..n. */
 		*fname+="_part";
@@ -1900,7 +1858,7 @@ string* hd24transferengine::generate_filename(int tracknum,int partnum,int prefi
 	string* extension=new string((*m_format_outputextension)[selectedformat()]);
 	*fname+=*extension;
 	delete extension;
-#if (HD24TRANSFERDEBUG==1) 
+#if (HD24TRANSFERDEBUG==1)
 	cout << "Generated filename="<<fname<<endl;
 #endif
 	return fname;
@@ -1926,16 +1884,16 @@ __sint64 hd24transferengine::sizelimit()
 	return job->sizelimit();
 }
 
-bool hd24transferengine::anyfilesexist(hd24song* thesong) 
+bool hd24transferengine::anyfilesexist(hd24song* thesong)
 {
 	bool anyexist=false;
 	struct stat fi;
 	__uint32 channels=thesong->logical_channels();
 	for (unsigned int q=0; q<100; q++)
 	{
-		for (unsigned int handle=0;handle<channels;handle++) 
+		for (unsigned int handle=0;handle<channels;handle++)
 		{
-			if (job->trackselected[handle]==0) 
+			if (job->trackselected[handle]==0)
 			{
 				// channel not selected for export
 				continue;
@@ -1946,56 +1904,56 @@ bool hd24transferengine::anyfilesexist(hd24song* thesong)
 				// cannot generate filename (no song set?)
 				break;
 			}
-#if (HD24TRANSFERDEBUG==1) 
-			cout << "check if file exists:" << *fname << endl; 
-#endif    
-        		if ((stat (fname->c_str(), &fi) != -1) && ((fi.st_mode & S_IFDIR) == 0)) 
+#if (HD24TRANSFERDEBUG==1)
+			cout << "check if file exists:" << *fname << endl;
+#endif
+        		if ((stat (fname->c_str(), &fi) != -1) && ((fi.st_mode & S_IFDIR) == 0))
 			{
 				anyexist=true;
-#if (HD24TRANSFERDEBUG==1) 
-  cout << "yes, exists" << *fname << endl; 
-#endif            
+#if (HD24TRANSFERDEBUG==1)
+  cout << "yes, exists" << *fname << endl;
+#endif
 				delete fname;
             			break;
 			}
-    
+
 			fname=this->generate_filename(handle,1,q);
 			if (fname==NULL)
 			{
 				// cannot generate filename (no song set?)
 				break;
 			}
-#if (HD24TRANSFERDEBUG==1) 
-			cout << "check if file exists:" << *fname << endl; 
-#endif    
-			if ((stat (fname->c_str(), &fi) != -1) && ((fi.st_mode & S_IFDIR) == 0)) 
+#if (HD24TRANSFERDEBUG==1)
+			cout << "check if file exists:" << *fname << endl;
+#endif
+			if ((stat (fname->c_str(), &fi) != -1) && ((fi.st_mode & S_IFDIR) == 0))
 			{
             			anyexist=true;
-#if (HD24TRANSFERDEBUG==1) 
-  cout << "yes, exists" << *fname << endl; 
-#endif            
+#if (HD24TRANSFERDEBUG==1)
+  cout << "yes, exists" << *fname << endl;
+#endif
 				delete fname;
 				break;
-        		}    
-#if (HD24TRANSFERDEBUG==1) 
+        		}
+#if (HD24TRANSFERDEBUG==1)
 			cout << "no, doesnt exist" << endl;
-#endif            
+#endif
 
 			delete fname;
-		}  
+		}
 		if (anyexist==true) break;
 	}
 	return anyexist;
 }
 
 void hd24transferengine::setstatus(void* ui,string* message,double percentage)
-{	
+{
 #if (HD24TRANSFERDEBUG==1)
 	cout << message->c_str() << endl;
 	if (ui==NULL)
 	{
 		cout << "WARNING-- no ui defined, transfer status not updating in GUI" << endl;// PRAGMA allowed
-	}	
+	}
 #endif
 	if (setstatusfunction!=NULL)
 	{
@@ -2011,7 +1969,7 @@ void hd24transferengine::set_ui(void* p_ui)
 
 void hd24transferengine::sourcesong(hd24song* song)
 {
-#if (HD24TRANSFERDEBUG==1) 
+#if (HD24TRANSFERDEBUG==1)
 	cout << "hd24transferengine::sourcesong(" << song << ")" << endl;
 #endif
 	if (this->job==NULL)
@@ -2023,7 +1981,7 @@ void hd24transferengine::sourcesong(hd24song* song)
 
 hd24song* hd24transferengine::sourcesong()
 {
-#if (HD24TRANSFERDEBUG==1) 
+#if (HD24TRANSFERDEBUG==1)
 	cout 	<< "hd24transferengine::sourcesong()="
 		<< this->job->sourcesong()<< endl;
 #endif
@@ -2036,7 +1994,7 @@ hd24song* hd24transferengine::sourcesong()
 
 void hd24transferengine::startoffset(__uint32 newoff)
 {
-	job->startoffset(newoff);	
+	job->startoffset(newoff);
 }
 
 void hd24transferengine::endoffset(__uint32 newoff)
@@ -2076,9 +2034,9 @@ __uint32 hd24transferengine::requiredsonglength_in_wamples(hd24song* tsong,SF_IN
 {
 	/* a 10 ksample 96k song requires only 5k wamples (word-samples)
 	   because the each wample is 2 samples interleaved across 2 tracks. */
-	
+
 	__uint32 maxlen_in_wamples=tsong->songlength_in_wamples();
-	
+
 	for (int i=0;i<MAXPHYSICALCHANNELS;i++) {
 		if (job->filehandle[i]==NULL) continue;
 		__sint64 framecount=(__sint64)sfinfoin[i].frames;
@@ -2091,12 +2049,12 @@ __uint32 hd24transferengine::requiredsonglength_in_wamples(hd24song* tsong,SF_IN
 			framecount/=2;
 		}
 
-		if (((__sint64)framecount) > (__sint64)maxlen_in_wamples) 
-		{			
+		if (((__sint64)framecount) > (__sint64)maxlen_in_wamples)
+		{
 			maxlen_in_wamples=(__uint32)framecount;
 		}
 	}
-	
+
 	return maxlen_in_wamples;
 }
 /*
@@ -2107,13 +2065,13 @@ void hd24transferengine::_generate_smpte(__uint32 wamplesperlogicalchannel,__uin
 
 	__uint32 bytespersam=(tsong->bitdepth()/8);
 	__uint32 logical_channels=tsong->logical_channels();
-	//  Fill audio buffer for tracks that need SMPTE striping 
-	for (__uint32 tracknum=0;tracknum<logical_channels;tracknum++) 
+	//  Fill audio buffer for tracks that need SMPTE striping
+	for (__uint32 tracknum=0;tracknum<logical_channels;tracknum++)
 	{
 		if (!(tsong->trackarmed(tracknum+1)))
 		{
 			// track not selected for export
-			continue; 
+			continue;
 		}
 		int action=job->trackaction(tracknum+1);
 		if (action!=1)
@@ -2128,7 +2086,7 @@ void hd24transferengine::_generate_smpte(__uint32 wamplesperlogicalchannel,__uin
 		for (__uint32 samnum=0;samnum<samsincurrblock;samnum++) {
 			// smpte stripe:
 			__uint32 samval=((job->smptegen->getbit(samplenum+samnum)*2)-1)*2000000;
-			
+
 			audiodata[bytenum]=(unsigned char)samval & 0xff;
 			audiodata[bytenum+1]=(unsigned char)(samval>>8) & 0xff;
 			audiodata[bytenum+2]=(unsigned char)(samval>>16) & 0xff;
@@ -2147,12 +2105,12 @@ void hd24transferengine::_generate_silence(__uint32 wamplesperlogicalchannel,__u
 	__uint32 bytesperwam=(tsong->bitdepth()/8)*tsong->chanmult();
 	__uint32 logical_channels=tsong->logical_channels();
 	/* Fill audio buffer for tracks that need SMPTE striping */
-	for (__uint32 tracknum=0;tracknum<logical_channels;tracknum++) 
+	for (__uint32 tracknum=0;tracknum<logical_channels;tracknum++)
 	{
 		if (!(tsong->trackarmed(tracknum+1)))
 		{
 			// track not selected for export
-			continue; 
+			continue;
 		}
 		int action=job->trackaction(tracknum+1);
 		if (action!=0)
@@ -2184,72 +2142,72 @@ double hd24transferengine::update_eta(const char* etamessage,__uint64 translen,
 				__uint64 totbytestotransfer,double oldpct)
 {
 	/* TODO: We could probably store the numeric info in the job object
-	   and use this method for transfers in both directions. */	
+	   and use this method for transfers in both directions. */
 	double dblpct; // to use for ETA calculation
-	__uint32 lastremain=0xffffffff; //a		
+	__uint32 lastremain=0xffffffff; //a
 	__sint64 difseconds=0;
 	__sint64 olddifseconds=0;
 
-#if (HD24TRANSFERDEBUG==1) 
+#if (HD24TRANSFERDEBUG==1)
  cout << "about to calc pct" << endl
   << "totbytestransferred=" << totbytestransferred
   << ", currbytestransferred=" << currbytestransferred
   << ", totbytestotransfer=" << totbytestotransfer
   << endl;
-#endif	
+#endif
 
-#if (HD24TRANSFERDEBUG==1) 
+#if (HD24TRANSFERDEBUG==1)
  cout << "about to calc pct2" << endl;
-#endif	
+#endif
 	if (translen<100000) {
 		dblpct=(((totbytestransferred+currbytestransferred)*100)/(totbytestotransfer));
 	} else {
 		dblpct=((totbytestransferred+currbytestransferred)/(totbytestotransfer/100));
 	}
 	oldpct=dblpct;
-	
+
 	__uint32 pct=(__uint32)dblpct;
 
-#if (HD24TRANSFERDEBUG==1) 
+#if (HD24TRANSFERDEBUG==1)
 	cout << "pct=" << pct << " oldpct="<<oldpct<<endl
 	 << "dblpct=" << dblpct <<endl;
 #endif
 	time (&endtime);
 	olddifseconds=difseconds;
 	difseconds=(long long int)difftime(endtime,transferstarttime);
-#if (HD24TRANSFERDEBUG==1) 
+#if (HD24TRANSFERDEBUG==1)
 	cout << "difseconds=" << difseconds << endl
 	<< "olddifseconds=" << olddifseconds << endl;
-#endif	
-	if ( 
+#endif
+	if (
    	    ((dblpct-oldpct)>=1)  ||
 	    ((difseconds-olddifseconds)>=1)
 	)
 	{
 		/* update on percentage change, and also every
-		   so many samples (to allow frequent enough 
+		   so many samples (to allow frequent enough
 	           screen updates with large audio files) */
 		oldpct=pct;
 
 		string* pctmsg=new string(etamessage);
-		// TODO: Estimated time remaining goes here			
+		// TODO: Estimated time remaining goes here
 		string* strpct=Convert::int2str(pct);
 		*pctmsg+=*strpct+"%";
                 delete strpct;
-		
-		
+
+
 		if (pct>0)
 		{
-			long long int tdifseconds=(long long int)difftime(endtime,transferstarttime);		
+			long long int tdifseconds=(long long int)difftime(endtime,transferstarttime);
 			__uint32 estimated_seconds=(__uint32)((tdifseconds*100)/dblpct);
 			__uint32 remaining_seconds=estimated_seconds-tdifseconds;
 
 			lastremain=remaining_seconds;
-			
+
 			__uint32 seconds=(lastremain%60);
 			__uint32 minutes=(lastremain-seconds)/60;
 			__uint32 hours=0;
-			
+
 			*pctmsg+=" Time remaining: ";
 
 			if (minutes>59) {
@@ -2258,20 +2216,20 @@ double hd24transferengine::update_eta(const char* etamessage,__uint64 translen,
 				string* strhours=Convert::int2str(hours,2,"0");
 				*pctmsg+=*strhours;
 				*pctmsg+=":";
-				delete(strhours);				
+				delete(strhours);
 			}
 
 			string* minsec=Convert::int2str(minutes,2,"0");
-	
+
 			*minsec+=":";
-		
+
 			string* strsecs=Convert::int2str(seconds,2,"0");
 			*minsec+=*strsecs;
 			delete(strsecs);
-				
+
 			*pctmsg+=*minsec;
-			delete(minsec);				
-		}	
+			delete(minsec);
+		}
 
 		setstatus(ui,pctmsg,dblpct);
 		delete pctmsg;
@@ -2305,26 +2263,26 @@ void hd24transferengine::_prepare_audio(__uint32 wamplesperlogicalchannel,
 		cout << "HALFCHANSIZE=" << halfchansize << endl;
 #endif
 	}
-	for (__uint32 logtracknum=0;logtracknum<logchans;logtracknum++) 
+	for (__uint32 logtracknum=0;logtracknum<logchans;logtracknum++)
 	{
 		if (!(tsong->trackarmed(logtracknum+1)))
 		{
 			// track not selected for export
-			continue; 
+			continue;
 		}
-		
+
 		int action=job->trackaction(logtracknum+1);
 		if (action<2)
 		{
 			// track not marked as read-from-file audio
 			continue;
 		}
-		
+
 		if (job->filehandle[logtracknum] == NULL) {
 			// no filehandle for current logical channel
 			continue;
 		}
-		
+
 		/* trackchans is number of channels in file.
 		   if our block is 10 samples long and we read from a stereo file,
 		   even if we only need the left channel, we'll need to read 10 samples
@@ -2333,7 +2291,7 @@ void hd24transferengine::_prepare_audio(__uint32 wamplesperlogicalchannel,
 		   need to read twice as many samples from audio file. */
 
 		__uint32 trackchans=sfinfoin[logtracknum].channels;
-		
+
 		if (sfeof[logtracknum]==1)
 		{
 			samsread=0;
@@ -2357,11 +2315,11 @@ void hd24transferengine::_prepare_audio(__uint32 wamplesperlogicalchannel,
 			<< samsread
 			<< endl;
 		#endif
-		
+
 		/* Clear nonempty bytes not read from file */
 		if (samsread<(wamsincurrblock*trackchans*chanmult))
 		{
-			sfeof[logtracknum]=1;				
+			sfeof[logtracknum]=1;
 			// TODO: clear rest of block (or should we?)
 /*
 			__uint32 bstart=samsread*trackchans*chanmult*sizeof(int);
@@ -2378,13 +2336,13 @@ void hd24transferengine::_prepare_audio(__uint32 wamplesperlogicalchannel,
 		*/
 		__uint32 firstbyte=logtracknum*wamsincurrblock*bytespersam*chanmult;
 		__uint32 whichbyte=firstbyte;
-	
+
 		int samval;
 		__uint32 maxcount=wamsincurrblock*trackchans*chanmult;
-		int evenodd=0;	
+		int evenodd=0;
 #if (HD24TRANSFERDEBUG==1)
 		cout << "Writing file audio to HD24 buffer, "
-			<<"sam count=" <<maxcount 
+			<<"sam count=" <<maxcount
 			<<"trackchans (file)=" <<trackchans
 			<< endl;
 #endif
@@ -2414,7 +2372,7 @@ void hd24transferengine::_prepare_audio(__uint32 wamplesperlogicalchannel,
 						// TODO: clip handling
 						samval/=trackchans;
 					}
-				} 				
+				}
 			}
 			else
 			{
@@ -2426,11 +2384,11 @@ void hd24transferengine::_prepare_audio(__uint32 wamplesperlogicalchannel,
 			}
 #if (HD24TRANSFERDEBUG==1)
 #if (SHOWAUDIODATA==1)
-			cout << "whichsam=" << whichsam << " " 
+			cout << "whichsam=" << whichsam << " "
 			<< "buf[" << logtracknum*samsincurrblock+(whichsam*bytespersam) << "]=";
 			<< (samval & 0xff) << " " << ((samval>>8) & 0xff) << " " << ((samval>>16) & 0xff) <<"//";
-#endif				
-#endif	
+#endif
+#endif
 
 			int offs=(evenodd*halfchansize);
 #if (HD24TRANSFERDEBUG==1)
@@ -2455,46 +2413,46 @@ __uint32 hd24transferengine::_lengthen_song_as_needed(hd24song* tsong,SF_INFO* s
 /////////////// START: ALLOCATE AUDIO SPACE ON DRIVE ///////////////
 	// Find file with largest number of samples;
 	// if song is shorter than that, lengthen song to fit it.
-	// Note: if nonzero start offset is specified, add this offset 
+	// Note: if nonzero start offset is specified, add this offset
 	// to each file length.
 
 	__uint32 maxlen_wamples=this->requiredsonglength_in_wamples(tsong,sfinfoin) ;
-#if (HD24TRANSFERDEBUG==1) 
+#if (HD24TRANSFERDEBUG==1)
 	cout << "required songlength in wamples is " << maxlen_wamples
-		<< "=" << (maxlen_wamples*tsong->chanmult()) 
+		<< "=" << (maxlen_wamples*tsong->chanmult())
 		<<" samples." << endl
 	 << "(already compensated for high samplerate mode as appropriate)" << endl;
 #endif
-	__uint32 translen_wamples=0; 
-	if (maxlen_wamples > (tsong->songlength_in_wamples())) 
+	__uint32 translen_wamples=0;
+	if (maxlen_wamples > (tsong->songlength_in_wamples()))
 	{
 		string* lengthening=new string("Lengthening song... ");
 		setstatus(ui,lengthening,0);
 		delete lengthening;
-#if (HD24TRANSFERDEBUG==1) 
+#if (HD24TRANSFERDEBUG==1)
 		cout << "about to start lengthening song to maxlen=" << maxlen_wamples << endl;
 #endif
-		bool clearnew=true; /* silence newly allocated part as not 
+		bool clearnew=true; /* silence newly allocated part as not
                                        all tracks may be set to erase/arm/overwrite */
 		translen_wamples=tsong->songlength_in_wamples(maxlen_wamples,clearnew);
-#if (HD24TRANSFERDEBUG==1) 
+#if (HD24TRANSFERDEBUG==1)
 		cout << "verifying actual song length " << endl
 		 << "new len=" << translen_wamples << " wamples." << endl;
 #endif
-		if (translen_wamples!=maxlen_wamples) 
+		if (translen_wamples!=maxlen_wamples)
 		{
-#if (HD24TRANSFERDEBUG==1) 
+#if (HD24TRANSFERDEBUG==1)
 			cout << "new len<> maxlen so not enough space." << endl;
 #endif
 			this->lasterror("Not enough space on HD24 drive.");
 			return 0;
 		}
-		tsong->save();	
+		tsong->save();
 		// ui_refresh("tohd24");
 	} else {
 		translen_wamples=tsong->songlength_in_wamples();
 	}
-#if (HD24TRANSFERDEBUG==1) 
+#if (HD24TRANSFERDEBUG==1)
 	cout << "translen is now " << translen_wamples << "wamples." << endl;
 #endif
 
@@ -2519,18 +2477,18 @@ __sint64 hd24transferengine::transfer_to_hd24()
 
 
 	double oldpct=0; // to use for display percentage
-	
+
 	__sint64 currbytestransferred=0;
 
 	/* Even at high sample rates we null all 24 audio buffer pointers.
 	   Later on we might only use 12 if we work with higher sample rates,
            but at this point we're not making that distinction yet.
            Strictly speaking the below should say 'MAXLOGICALCHANNELS' but
-           that's not possible to define as a constant when sample rates 
+           that's not possible to define as a constant when sample rates
            dictate what the actual number of logical channels is.
         */
- 
-	for (unsigned int currchan=0;currchan<MAXPHYSICALCHANNELS;currchan++) 
+
+	for (unsigned int currchan=0;currchan<MAXPHYSICALCHANNELS;currchan++)
 	{
 		job->filehandle[currchan]=NULL;
 	   	audiobuf[currchan]=NULL;
@@ -2552,8 +2510,8 @@ __sint64 hd24transferengine::transfer_to_hd24()
 
 	SNDFILE** handlearray=(SNDFILE**)(&(job->filehandle[0]));
 	bool canopen=this->openinputfiles(
-			handlearray, (SF_INFO*)&sfinfoin[0],	logchans); 
-	if (!canopen) 
+			handlearray, (SF_INFO*)&sfinfoin[0],	logchans);
+	if (!canopen)
 	{
 		lasterror("Problem opening input files, transfer aborted");
 		return 0;
@@ -2568,7 +2526,7 @@ __sint64 hd24transferengine::transfer_to_hd24()
 		*/
 		lasterror("Lengthening failed or zero transfer size- aborting transfer.");
 		this->closeinputfiles((SNDFILE**)&(job->filehandle[0]),tsong->logical_channels());
-		return 0;		
+		return 0;
 	}
 
 //////// START: GET SONG/FS METRICS //////////////
@@ -2599,12 +2557,12 @@ __sint64 hd24transferengine::transfer_to_hd24()
 	tsong->startrecord(hd24song::WRITEMODE_COPY);
 /////// RECORD MODE ENABLED //////////
 
-	// Create an smpte generator object. 
+	// Create an smpte generator object.
 	// It won't slow things down if it turns out we don't use it.
 	job->smptegen=new SMPTEgenerator(tsong->samplerate());
 
 	///////// START: clear audio buffers, keep EOF status of all input files //////////
-	int sfeof[MAXPHYSICALCHANNELS];	
+	int sfeof[MAXPHYSICALCHANNELS];
 	for (unsigned int fh=0;fh<logical_channels;fh++) {
 		int action=job->trackaction(fh+1);
 		sfeof[fh]=0;
@@ -2638,10 +2596,10 @@ __sint64 hd24transferengine::transfer_to_hd24()
 
 	// number of samples in current block- equal to block samples for full song
 	// transfer
-	__uint32 bytesperlogicalchannel=samplesperlogicalchannel*bytespersam;
+	//__uint32 bytesperlogicalchannel=samplesperlogicalchannel*bytespersam;
 
-	#if (HD24TRANSFERDEBUG==1)    
-	 cout << "Log.Channels="<<logical_channels << endl; 
+	#if (HD24TRANSFERDEBUG==1)
+	 cout << "Log.Channels="<<logical_channels << endl;
 	#endif
 	__uint32 startoffset=0;
 	//__uint32 endoffset=currsong->songlength_in_samples();
@@ -2649,7 +2607,7 @@ __sint64 hd24transferengine::transfer_to_hd24()
 
 	tsong->getlocatepos(25); // 25= virtual endpoint of song
 	// calc number of samples to transfer.
-	// (for partial transfers, which are not supported at this time, the 
+	// (for partial transfers, which are not supported at this time, the
 	// number of samples is based on (endoffset-startoffset) instead of songlength
 	__uint32 translen_wamples=tsong->songlength_in_wamples();
 	__uint64 totbytestotransfer=translen_wamples*tsong->chanmult()*bytespersam;
@@ -2662,11 +2620,11 @@ __sint64 hd24transferengine::transfer_to_hd24()
 			wamplesinfirstblock=wamplesperlogicalchannel-startoffset;
 		}
 	}
-	#if (HD24TRANSFERDEBUG==1) 
+	#if (HD24TRANSFERDEBUG==1)
 	cout << "go to startoffset " << startoffset << endl;
 	#endif
 	tsong->golocatepos(startoffset);
-	#if (HD24TRANSFERDEBUG==1) 
+	#if (HD24TRANSFERDEBUG==1)
 	cout << "got to startoffset " << startoffset << "(wamples)" << endl
 	 << "translen= " << translen_wamples << " wamples " << endl;
 	#endif
@@ -2678,78 +2636,78 @@ __sint64 hd24transferengine::transfer_to_hd24()
 	}
 
 	__uint64 totbytestransferred=0; // only for multi song transfer- does not apply.
-	//deactivate_ui();	
+	//deactivate_ui();
 	for (__uint32 wamplenum=0;
 		wamplenum<translen_wamples;
 		wamplenum+=wamsincurrblock)
 	{
 		if (ui!=NULL)
 		{
-			if (((HD24UserInterface*)ui)->transfer_cancel==1) 
+			if (((HD24UserInterface*)ui)->transfer_cancel==1)
 			{
 				//ui_refresh("tohd24_cancel");
 				break;
 			}
 		}
-	#if (HD24TRANSFERDEBUG==1) 
+	#if (HD24TRANSFERDEBUG==1)
 	 cout << "wamnum= " << wamplenum << endl;
-	#endif	
-		__uint32 subblockbytes=bytesperlogicalchannel;
-		if (translen_wamples==wamplesinfirstblock) 
+	#endif
+		//__uint32 subblockbytes=bytesperlogicalchannel;
+		if (translen_wamples==wamplesinfirstblock)
 		{
-	#if (HD24TRANSFERDEBUG==1) 
+	#if (HD24TRANSFERDEBUG==1)
 	cout << "translen==samplesinfirstblock" << endl;
-			subblockbytes=translen_wamples*bytespersam*tsong->chanmult();
-			wamsincurrblock=wamplesinfirstblock;		
-	#endif	
+			//subblockbytes=translen_wamples*bytespersam*tsong->chanmult();
+			wamsincurrblock=wamplesinfirstblock;
+	#endif
 		} else {
 			if (wamplenum==0) {
 				wamsincurrblock=wamplesinfirstblock;
-			} 
-			else 
+			}
+			else
 			{
 				wamsincurrblock=wamplesperlogicalchannel;
 			}
-		
-			if (wamplenum+wamsincurrblock>=translen_wamples) 
+
+			/*if (wamplenum+wamsincurrblock>=translen_wamples)
 			{
 				subblockbytes=
 				(
-					(translen_wamples-wamplesinfirstblock) 
-					% wamplesperlogicalchannel 
+					(translen_wamples-wamplesinfirstblock)
+					% wamplesperlogicalchannel
 				) * bytespersam
 				  * tsong->chanmult();
-			} else {	
-				if (wamsincurrblock!=wamplesperlogicalchannel) 
+			} else {
+				if (wamsincurrblock!=wamplesperlogicalchannel)
 				{
 					subblockbytes=wamsincurrblock*bytespersam*tsong->chanmult();
 				}
-			}		
+			}*/
 		}
 
-	#if (HD24TRANSFERDEBUG==1) 
-	  cout << "wamplenum=" << wamplenum << ", wams in block=" << wamsincurrblock << endl; 
-	#endif	
-	
+	#if (HD24TRANSFERDEBUG==1)
+	  cout << "wamplenum=" << wamplenum << ", wams in block=" << wamsincurrblock << endl;
+	#endif
+
 		/* Fill audio buffer (for tracks that need silencing) */
 		_generate_silence(wamplesperlogicalchannel,wamsincurrblock,wamplenum,&audiodata[0]);
-		
+
 		/* Fill audio buffer (for tracks that need SMPTE striping) */
 //		_generate_smpte(wamplesperlogicalchannel,wamsincurrblock,wamplenum,&audiodata[0]);
-		
+
 		/* Process (mix-to-)mono audio tracks - Read audio */
 		_prepare_audio(wamplesperlogicalchannel,wamsincurrblock,wamplenum,&audiodata[0],&sfinfoin[0],&sfeof[0]);
-	
+
 		/*
-		 
+
 		We have collected data to write for all tracks.
 		Finally we write the audio. the hd24 library will make
 		sure that only the relevant tracks will be overwritten
 		and the rest are protected.
-		
+
 		*/
 
-		#if ((HD24TRANSFERDEBUG==1) && (SHOWAUDIODATA==1))		
+		#if ((HD24TRANSFERDEBUG==1) && (SHOWAUDIODATA==1))
 			cout << "1st 30 bytes of track: " << endl;
 			for (unsigned int fbyte=0; fbyte<30; fbyte++)
 			{
@@ -2764,8 +2722,8 @@ __sint64 hd24transferengine::transfer_to_hd24()
 			wamsincurrblock,
 			&audiodata[0],
 			hd24song::WRITEMODE_COPY
-		);	
-	
+		);
+
 		totbytestransferred+=(wamsincurrblock*bytespersam*tsong->chanmult());
 
 		oldpct=update_eta("Transferring audio to HD24...",
@@ -2805,8 +2763,8 @@ __sint64 hd24transferengine::transfer_to_hd24()
 	tsong->unarmalltracks();
 
 	this->closeinputfiles((SNDFILE**)&(job->filehandle[0]),tsong->logical_channels());
-	#if (HD24TRANSFERDEBUG==1) 
+	#if (HD24TRANSFERDEBUG==1)
 		cout << "transfer complete" << endl;
-	#endif	
+	#endif
 	return totbytestransferred;
 }
