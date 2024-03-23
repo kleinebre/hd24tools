@@ -2347,7 +2347,7 @@ ui_refresh("ren proj");}
               Fl_Text_Display catalog {
                 label {Drive contents}
                 xywh {5 190 595 310} box DOWN_BOX labelfont 1 labelsize 12 align 5 textfont 4 textsize 12
-                code0 {if (!catalogbuffer) catalogbuffer=new Fl_Text_Buffer(); string* cat=new string("\\n"); catalogbuffer->append(cat->c_str()); delete cat;}
+                code0 {if (!catalogbuffer) { catalogbuffer=new Fl_Text_Buffer(); } string* cat=new string("\\n"); catalogbuffer->append(cat->c_str()); delete cat;}
                 code1 {o->buffer(catalogbuffer); o->scrollbar_align(FL_ALIGN_RIGHT);}
               }
               Fl_Button delete_driveimage {
