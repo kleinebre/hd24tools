@@ -46,7 +46,7 @@
 #define FSINFO_NUMSECTORS_DRIVEUSAGE	0x3c
 #define DEFAULT_SECTORS_DRIVEUSAGE 15
 #define FSINFO_CLUSTERWORDS_IN_TABLE	0x40 /* Not sure what this is used for. */
-#define FSINFO_FREE_CLUSTERS_ON_DISK	0x44 
+#define FSINFO_FREE_CLUSTERS_ON_DISK	0x44
 #define FSINFO_FIRST_PROJECT_SECTOR	0x48
 #define FSINFO_SECTORS_PER_PROJECT	0x4C
 #define FSINFO_MAXPROJECTS		0x50
@@ -81,11 +81,11 @@ const int hd24fs::MODE_RDWR=GENERIC_READ|GENERIC_WRITE;
 #define pclose _pclose
 __uint32 hd24fs::bytenumtosectornum(__uint64 flen)
 {
-	/* This was unit tested to behave identically to 
-           the previous version.  (note: Windows only!) 
-           But is (flen-1)/512 what we really mean? 
+	/* This was unit tested to behave identically to
+           the previous version.  (note: Windows only!)
+           But is (flen-1)/512 what we really mean?
            flen would basically be "file size" so 1..512
-           should return 0, 513..1024 should return 1, etc.		
+           should return 0, 513..1024 should return 1, etc.
 	*/
         if (flen==0) return ERROR_INVALID;
         return (__uint32)((flen-1)/512);
@@ -176,11 +176,11 @@ __uint32 hd24fs::songentry2sector(__uint32 songentry)
 	// returns 0 when entry number is not legal.
 	getsector_bootinfo();
 	if (sector_boot==NULL) {
-		/* 
+		/*
 		   Info needed for the calculation is missing.
 		   As boot info should just have been read in the line before
 		   this should normally never happen unless we're running out of
-                   memory. As such coverage tests will normally miss it. 
+                   memory. As such coverage tests will normally miss it.
 		*/
 		return 0;
 	}
@@ -206,7 +206,7 @@ bool hd24fs::isdevicefile()
 	}
 	const char* strb=hd24devicenamegenerator::DEVICEPREFIX;
 	int y=strlen(strb);
-	
+
 	if (strncmp(this->devicename->c_str(),strb,y)==0)
 	{
 		return true;
@@ -237,7 +237,7 @@ void hd24fs::songsondisk(__uint32 songcount)
 		// info needed for the calculation is missing.
 		return; //cannot update.
 	}
-	Convert::setint32(sector_boot,FSINFO_CURRENT_SONGS_ON_DISK,songcount);	
+	Convert::setint32(sector_boot,FSINFO_CURRENT_SONGS_ON_DISK,songcount);
 }
 
 __uint32 hd24fs::songsector2entry(__uint32 songsector)
@@ -294,7 +294,7 @@ __uint32 hd24fs::sector2cluster(__uint32 sectornum)
 		return CLUSTER_UNDEFINED;
 	}
 	__uint32 dataarea=Convert::getint32(sector_boot,FSINFO_DATAAREA);
-	
+
 	if (sectornum<dataarea) {
 		// A cluster number of a sector outside the data area was requested.
 		return CLUSTER_UNDEFINED;
@@ -321,10 +321,10 @@ __uint32 hd24fs::getnextfreesector(__uint32 cluster)
 #endif
 		return result;
 	}
-	if (isfreecluster(cluster+1,&sectors_driveusage[0])) 
+	if (isfreecluster(cluster+1,&sectors_driveusage[0]))
 	{
 		return cluster2sector(cluster+1);
-	}	
+	}
 	return getnextfreesectorword();
 }
 
@@ -359,7 +359,7 @@ __uint32 hd24fs::getnextfreeclusterword()
 #endif
 	__uint32 i=nextfreeclusterword;
 	__uint32 initsec=i;
-		
+
 	bool foundfree=false;
 	while (i<driveusagewords) {
 		if (Convert::getint32(&sectors_driveusage[0],i*4)==0) {
@@ -385,17 +385,17 @@ __uint32 hd24fs::getnextfreeclusterword()
 	return (i*32);
 }
 
-__uint32 hd24fs::getlastsectornum(int* lastsecerror) 
+__uint32 hd24fs::getlastsectornum(int* lastsecerror)
 {
 	// Will return the last sector num for drives up to 2 TB.
 	// Note: lastsecerror will be nonzero if drive size cannot
-	// be determined. 
-	*lastsecerror=0;	
+	// be determined.
+	*lastsecerror=0;
 #if (HD24FSDEBUG==1)
 	cout <<"hd24fs::getlastsectornum(int* lastsecerror)" << endl;
 #endif
 	// cache result.
-		
+
 	if ((gotlastsectornum==false)||(devhd24!=foundlastsectorhandle)) {
 		foundlastsectorhandle=devhd24;
 		foundlastsectornum=getlastsectornum(devhd24,lastsecerror);
@@ -407,17 +407,17 @@ __uint32 hd24fs::getlastsectornum(int* lastsecerror)
 	return foundlastsectornum;
 }
 
-void hd24fs::setwavefixmode(int mode) 
+void hd24fs::setwavefixmode(int mode)
 {
 	wavefixmode=mode;
 }
 
-void hd24fs::setmaintenancemode(int mode) 
+void hd24fs::setmaintenancemode(int mode)
 {
 	maintenancemode=mode;
 }
 
-int hd24fs::getmaintenancemode() 
+int hd24fs::getmaintenancemode()
 {
 	return maintenancemode;
 }
@@ -439,21 +439,21 @@ void hd24fs::setdevicename(const char* orig,string* devname)
 	this->devicename=new string(devname->c_str());
 }
 
-__uint32 hd24fs::getlastsectornum(FSHANDLE handle,int* lastsecerror) 
+__uint32 hd24fs::getlastsectornum(FSHANDLE handle,int* lastsecerror)
 {
 #if (HD24FSDEBUG==1)
 	cout <<"hd24fs::getlastsectornum(FSHANDLE handle)" << endl
 	 << "handle="<<handle<<endl;
 #endif
-if (isinvalidhandle(handle)) 
+if (isinvalidhandle(handle))
 {
 #if (HD24FSDEBUG==1)
-	cout << "Handle is not valid." << endl;	
+	cout << "Handle is not valid." << endl;
 #endif
 	return 0;
 } else {
 #if (HD24FSDEBUG==1)
-	cout << "Handle is OK" << endl;	
+	cout << "Handle is OK" << endl;
 #endif
 }
 if (this!=NULL)
@@ -490,7 +490,7 @@ if (this!=NULL)
 	 * work on Windows, because it is not possible to
 	 * request the file size of a device.
 	 */
-	
+
 #ifdef WINDOWS
 	unsigned char buffer[2048];
 	LARGE_INTEGER lizero;
@@ -520,7 +520,7 @@ if (this!=NULL)
 	cout << "fileptr method failed" << endl;
 #endif
 	/* The proper way to do things has failed (probably because
-	 * we are dealing with a device file instead of with a 
+	 * we are dealing with a device file instead of with a
 	 * regular one.
 	 */
 	long long flen=windrivesize(handle);
@@ -529,13 +529,13 @@ if (this!=NULL)
 		return hd24fs::bytenumtosectornum(flen);
 	}
 
-	/* TODO: Before trying a raw sectornum scan, 
+	/* TODO: Before trying a raw sectornum scan,
            we can still check if we're dealing with a valid
            superblock, not using a headerfile and checking if
            the last sector as indicated by the superblock points
            to a copy of that superblock. This won't work on a raw
            drive, of course, but will provide a reasonably safe
-           workaround for valid HD24 drives. 
+           workaround for valid HD24 drives.
 	*/
 
 	/* .......hmm, do we really want to do the following???? */
@@ -581,7 +581,7 @@ if (this!=NULL)
 	 * greater that it stays below disk boundaries, preventing slow
 	 * timeouts.
 	 */
-	while (bytesread>0) 
+	while (bytesread>0)
 	{
 #if (HD24FSDEBUG==1)
 		cout << "trysector=" << trysector << endl;
@@ -590,12 +590,12 @@ if (this!=NULL)
 		drivetoosmall=0;
 		oldtrysector=trysector;
 		trysector=trysector*2+1; // count will be 1,3,7,15,31,... =(2^n)-1
-		if (oldtrysector==trysector) 
+		if (oldtrysector==trysector)
 		{
 			// x*2+1 yields x - this means all
 			// bits are turned on and we overflow.
 			// So we're at 4 tera limit.
-			// 4 terabyte and still nothing found? hmmmm	
+			// 4 terabyte and still nothing found? hmmmm
 			SetFilePointerEx(handle,saveoff,NULL,FILE_BEGIN);
 			return 0;
 		}
@@ -618,7 +618,7 @@ if (this!=NULL)
 	 << "firstfaiL=" << firstfail << endl;
 
 #endif
-	if (lastok==0) 
+	if (lastok==0)
 	{
 		if (firstfail==0)
 		{
@@ -627,20 +627,20 @@ if (this!=NULL)
 	}
 	unsigned long upperbound=lastok*2;
 	unsigned long midpos=0;
-	while (lowerbound<=upperbound) 
+	while (lowerbound<=upperbound)
 	{
 		//midpos=lowerbound+floor((upperbound-lowerbound)/2);
-		midpos=lowerbound+(__uint32)floor((upperbound-lowerbound)/8); 
+		midpos=lowerbound+(__uint32)floor((upperbound-lowerbound)/8);
 		// prefer asymmetrical search due to time out when
 		// searching past upperbound
 		bytesread=readsectors(handle,midpos,buffer,1); // raw/audio read (no fstfix needed)
 		if (bytesread>0) {
 			lowerbound=midpos+1;
 		} else {
-			// could not read midpos, 
+			// could not read midpos,
 			// so upperbound is before that.
 			upperbound=midpos-1;
-		}	
+		}
 	}
 	if (midpos==lowerbound)
 	{
@@ -651,7 +651,7 @@ if (this!=NULL)
          * number of the last sector, however. */
 	// midpos++; // NO!
 	SetFilePointerEx(handle,saveoff,&saveoff,FILE_BEGIN); //restore
-	
+
 	__uint64 sectors=midpos;
 	return sectors;
 #endif
@@ -692,17 +692,17 @@ unsigned long hd24raw::getnextfreesector(__uint32 cluster)
 	return fsys->getnextfreesector(cluster);
 }
 
-hd24raw::hd24raw(hd24fs* p_fsys) 
+hd24raw::hd24raw(hd24fs* p_fsys)
 {
 	fsys=p_fsys;
 }
 
-long hd24raw::readsectors(unsigned long secnum, unsigned char* buffer,int sectors) 
+long hd24raw::readsectors(unsigned long secnum, unsigned char* buffer,int sectors)
 {
 	return fsys->readsectors(fsys->devhd24, secnum, buffer,sectors);
 }
 
-long hd24raw::writesectors(unsigned long secnum, unsigned char* buffer,int sectors) 
+long hd24raw::writesectors(unsigned long secnum, unsigned char* buffer,int sectors)
 {
 #if (HD24FSDEBUG==1)
 	cout << "hd24raw::writesectors()" << endl;
@@ -728,7 +728,7 @@ bool hd24fs::isinvalidhandle(FSHANDLE handle)
 	return false;
 }
 
-bool hd24fs::isexistingdevice(string* devname) 
+bool hd24fs::isexistingdevice(string* devname)
 {
 #if defined(LINUX) || defined(DARWIN)
 #if (HD24FSDEBUG==1)
@@ -742,7 +742,7 @@ cout << "try open device " << devname->c_str() << endl;
 	             NULL,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,NULL);
 #endif
 	if (!isinvalidhandle(handle)) return true;
-	return false;	
+	return false;
 }
 
 string* hd24fs::drivetype(string* devname)
@@ -828,7 +828,7 @@ string* hd24fs::drivetype(string* devname)
 	return new string("Unrecognized format");
 }
 
-FSHANDLE hd24fs::findhd24device(int mode,string* devname,bool force,bool tryharder) 
+FSHANDLE hd24fs::findhd24device(int mode,string* devname,bool force,bool tryharder)
 {
 #if (HD24FSDEBUG_DEVSCAN==1)
 	cout << "FSHANDLE hd24fs::findhd24device(" << mode << ", " << *devname << ", force=" << force << ",tryharder=" << tryharder <<")" << endl;
@@ -852,7 +852,7 @@ FSHANDLE hd24fs::findhd24device(int mode,string* devname,bool force,bool tryhard
 #endif
 
 	if (isinvalidhandle(handle)) {
-		if (mode==MODE_RDWR) 
+		if (mode==MODE_RDWR)
 		{
 			// attempt fallback to read-only mode
 			// (for CDROM/DVD devices etc)
@@ -892,7 +892,7 @@ FSHANDLE hd24fs::findhd24device(int mode,string* devname,bool force,bool tryhard
 	cout << "FStype=" <<*fstype<<endl;
 #endif
 	bool isadat=false;
-        if (*rawfstype=="SMARTIMG") 
+        if (*rawfstype=="SMARTIMG")
         {
                 this->smartimage=new hd24driveimage();
 #if (HD24FSDEBUG==1)
@@ -915,27 +915,27 @@ FSHANDLE hd24fs::findhd24device(int mode,string* devname,bool force,bool tryhard
 		   use as OS drive. So we'll demand that the second and
                    secondlast sector are equal.
 		*/
-		if (tryharder) 
+		if (tryharder)
 		{
-	                readsectors_noheader(handle,sectornum-1,compare1buf,1); 
-	                readsectors_noheader(handle,1,compare2buf,1); 
-			if (memcmp(compare1buf,compare2buf,512)==0) 
+	                readsectors_noheader(handle,sectornum-1,compare1buf,1);
+	                readsectors_noheader(handle,1,compare2buf,1);
+			if (memcmp(compare1buf,compare2buf,512)==0)
 			{
 				isadat=true;
 			}
-			else 
+			else
 			{
 				/* Drive may have been an ADAT drive,
-				   but no longer is. If it is in fact an 
-                                   ADAT drive but corrupted, it is still 
-                                   possible to force detection using force 
+				   but no longer is. If it is in fact an
+                                   ADAT drive but corrupted, it is still
+                                   possible to force detection using force
                                    mode. Give it another chance; do not
                                    enable write prevention for now.
                                 */
 				isadat=false;
 			}
 		}
-		else 
+		else
 		{
 			isadat=true;
 		}
@@ -944,7 +944,7 @@ FSHANDLE hd24fs::findhd24device(int mode,string* devname,bool force,bool tryhard
 
 	if (isadat) return handle;
 
-	if (force) 
+	if (force)
 	{
 		forcemode=true;
 		m_isOpen=true;
@@ -955,29 +955,29 @@ FSHANDLE hd24fs::findhd24device(int mode,string* devname,bool force,bool tryhard
 	return FSHANDLE_INVALID;
 }
 
-unsigned long hd24fs::hd24devicecount() 
+unsigned long hd24fs::hd24devicecount()
 {
 	/* Attempt to auto-detect a hd24 disk on all IDE and SCSI devices.
            (this should include USB and firewire) */
         FSHANDLE handle;
 	int devcount=0;
 #if (HD24FSDEBUG==1)
-	cout << "====PERFORMING DEVICE COUNT====" << endl;	
+	cout << "====PERFORMING DEVICE COUNT====" << endl;
 #endif
 	hd24devicenamegenerator* dng=new hd24devicenamegenerator();
 	dng->imagedir(this->imagedir);
-	
+
 	__uint32 totnames=dng->getnumberofnames();
-        for (__uint32 j=0;j<2;j++) 
+        for (__uint32 j=0;j<2;j++)
 	{
 		// 2 loops: one to try, one to try harder
-		// first loop searches strictly valid devices 
+		// first loop searches strictly valid devices
 		// second loop searches for possibly corrupted devices
 		bool tryharder=false;
 		if (j==1) {
 			tryharder=true;
 		}
-	        for (__uint32 i=0;i<totnames;i++) 
+	        for (__uint32 i=0;i<totnames;i++)
 		{
 			string* devname=dng->getdevicename(i);
 			handle=findhd24device(MODE_RDONLY,devname,false,tryharder);
@@ -985,19 +985,19 @@ unsigned long hd24fs::hd24devicecount()
 			cout << "try device no " <<i << "with name" << *devname << "...";
 #endif
 			delete (devname);
-			if (!(isinvalidhandle(handle))) 
+			if (!(isinvalidhandle(handle)))
 			{
 				devcount++;
 				hd24closedevice(handle,"Devscan invalid handle");
 			}
 	        }
 
-		if (devcount>0) {		
+		if (devcount>0) {
 			break;
 		}
 	}
 #if (HD24FSDEBUG==1)
-	cout << "====END OF DEVICE COUNT, " << devcount << " DEVICES FOUND ====" << endl;	
+	cout << "====END OF DEVICE COUNT, " << devcount << " DEVICES FOUND ====" << endl;
 #endif
 	delete (dng);
         return devcount;
@@ -1017,7 +1017,7 @@ else
 	cout << "hd24fs::setimagedir("<<newdir<<")"<< endl;
 #endif
 }
-	
+
 	if (this->imagedir!=NULL)
 	{
 		memutils::myfree("hd24fs::setimagedir()-imagedir",(void*)imagedir);
@@ -1026,17 +1026,18 @@ else
 
 	if (newdir!=NULL)
 	{
-		this->imagedir=(char*)memutils::mymalloc("hd24fs::imagedir",strlen(newdir)+1,1);
+    int l = strlen(newdir)+1;
+		this->imagedir=(char*)memutils::mymalloc("hd24fs::imagedir",l,1);
 		if (this->imagedir!=NULL)
 		{
-			strncpy((char*)imagedir,newdir,strlen(newdir)+1);		
+			strncpy((char*)imagedir,newdir,l);
 		}
 	}
-	
+
 	return; //return (const char*)imagedir;
 }
 
-FSHANDLE hd24fs::findhd24device(int mode,int base0devnum) 
+FSHANDLE hd24fs::findhd24device(int mode,int base0devnum)
 {
 #if (HD24FSDEBUG_DEVSCAN==1)
 	cout << "hd24fs::findhd24device(" << mode << "," << base0devnum << ")" << endl;
@@ -1044,21 +1045,21 @@ FSHANDLE hd24fs::findhd24device(int mode,int base0devnum)
 	// TODO: Reduce code duplication in this subroutine
 	// and hd24devicecount
 	/* Attempt to auto-detect a hd24 disk on all known
-	   IDE and SCSI devices. (this should include USB 
+	   IDE and SCSI devices. (this should include USB
 	   and firewire) */
 	int currdev=0;
         FSHANDLE handle;
 	hd24devicenamegenerator* dng=new hd24devicenamegenerator();
 	dng->imagedir(this->imagedir);
-		
-	__uint32 totnames=dng->getnumberofnames();		
+
+	__uint32 totnames=dng->getnumberofnames();
 #if (HD24FSDEBUG==1)
-	cout << totnames << " devices" << endl;		
+	cout << totnames << " devices" << endl;
 #endif
-        for (__uint32 j=0;j<2;j++) 
+        for (__uint32 j=0;j<2;j++)
 	{
 		// 2 loops: one to try, one to try harder
-		// first loop searches strictly valid devices 
+		// first loop searches strictly valid devices
 		// second loop searches for possibly corrupted devices
 
 		bool tryharder=false;
@@ -1066,11 +1067,11 @@ FSHANDLE hd24fs::findhd24device(int mode,int base0devnum)
 			tryharder=true;
 		}
 		int devorder=0;
-	        for (__uint32 i=0;i<totnames;i++) 
+	        for (__uint32 i=0;i<totnames;i++)
 		{
 			string* devname=dng->getdevicename(i);
 			handle=findhd24device(mode,devname,false,tryharder);
-			
+
 			if (!(isinvalidhandle(handle))) {
 				if (currdev==base0devnum) {
 					// String "3" indicates origin, i.e.
@@ -1094,17 +1095,17 @@ FSHANDLE hd24fs::findhd24device(int mode,int base0devnum)
         return FSHANDLE_INVALID;
 }
 
-void hd24fs::hd24closedevice(FSHANDLE handle,const char* source) 
+void hd24fs::hd24closedevice(FSHANDLE handle,const char* source)
 {
-	/* 
-           This function can be called with this=NULL 
-	   as it can work on non-HD24 filesystems 
+	/*
+           This function can be called with this=NULL
+	   as it can work on non-HD24 filesystems
         */
 #if (HD24FSDEBUG==1)
 	cout << "hd24fs::closedevice(" << handle <<","<<source<<")" << endl;
-#endif	
+#endif
 	if (this!=NULL)
-	{	
+	{
 		foundlastsectornum=0;
 		gotlastsectornum=false;
 	}
@@ -1116,14 +1117,14 @@ void hd24fs::hd24closedevice(FSHANDLE handle,const char* source)
 #endif
 }
 
-FSHANDLE hd24fs::findhd24device(int mode) 
+FSHANDLE hd24fs::findhd24device(int mode)
 {
 	/* Attempt to auto-detect a hd24 disk on all IDE and SCSI devices.
            (this should include USB and firewire) */
 	return findhd24device(mode,0);
 }
 
-FSHANDLE hd24fs::findhd24device() 
+FSHANDLE hd24fs::findhd24device()
 {
 	return findhd24device(MODE_RDONLY);
 }
@@ -1143,7 +1144,7 @@ int hd24fs::getdeviceid()
 	return deviceid;
 }
 
-void hd24fs::initvars() 
+void hd24fs::initvars()
 {
 	this->foundlastsectorhandle=FSHANDLE_INVALID;
 	this->deviceid=-1;
@@ -1157,7 +1158,7 @@ void hd24fs::initvars()
 
 
 	this->writeprotected=false; // by default allow writes.
-				    // can be disabled if corrupt 
+				    // can be disabled if corrupt
 				    // state is detected.
 	this->transportstatus=TRANSPORTSTATUS_STOP;
 	this->imagedir=NULL;
@@ -1184,7 +1185,7 @@ void hd24fs::initvars()
 	this->needcommit=false;
 
 	// 0x10c76 is last sector of song/project area (without undo buffer)
-	return;	
+	return;
 }
 
 hd24fs::hd24fs(const char* p_imagedir,int mode)
@@ -1204,7 +1205,7 @@ hd24fs::hd24fs(const char* p_imagedir,int mode,int base0devnum)
 {
 #if (HD24FSDEBUG==1)
 	cout << "hd24fs::hd24fs(" << mode << "," << base0devnum << ")" << endl;
-#endif	
+#endif
 	initvars();
 	setimagedir(p_imagedir);
 	devicename=new string("");
@@ -1257,7 +1258,7 @@ hd24fs::~hd24fs()
 #endif
 	if (isOpen())
 	{
-		//if (!this->isdevicefile()) 
+		//if (!this->isdevicefile())
 		commit();
 		hd24closedevice(this->devhd24,"hd24close (after doing a commit)");
 	}
@@ -1272,7 +1273,7 @@ hd24fs::~hd24fs()
 #if (HD24FSDEBUG==1)
 	cout << "Free diskinfo mem" << endl;
 #endif
-	if (sector_diskinfo!=NULL) 
+	if (sector_diskinfo!=NULL)
 	{
 		memutils::myfree("sectors_diskinfo",sector_diskinfo);
 		sector_diskinfo=NULL;
@@ -1309,23 +1310,23 @@ hd24fs::~hd24fs()
 	this->hd24sync();
 }
 
-bool hd24fs::isOpen() 
+bool hd24fs::isOpen()
 {
-	if (this->m_isOpen) 
+	if (this->m_isOpen)
 	{
 		return true;
 	}
 	return false;
-}	
+}
 
-void hd24fs::fstfix(unsigned char * bootblock,int fixsize) 
+void hd24fs::fstfix(unsigned char * bootblock,int fixsize)
 {
 	if (bootblock==NULL) return;
 	if (fixsize<=0) return;
 #if (HD24FSDEBUG==1)
 	cout << "fstfix("<<bootblock<<","<<fixsize/512 <<"*512)"<< endl;
 #endif
-        for (int i=0;i<fixsize;i+=4) 
+        for (int i=0;i<fixsize;i+=4)
 	{
                 unsigned char a=bootblock[i];
                 unsigned char b=bootblock[i+1];
@@ -1369,7 +1370,7 @@ void hd24fs::hd24seek(FSHANDLE devhd24,__uint64 seekpos) {
 	return;
 }
 
-long hd24fs::writesectors(FSHANDLE devhd24,unsigned long sectornum,unsigned char * buffer,int sectors) 
+long hd24fs::writesectors(FSHANDLE devhd24,unsigned long sectornum,unsigned char * buffer,int sectors)
 {
 	//////
 	// this bit keeps track of the highest FS sector written
@@ -1383,7 +1384,7 @@ long hd24fs::writesectors(FSHANDLE devhd24,unsigned long sectornum,unsigned char
         // but the whole lot needs to be committed then anyway
 	// so no point in keeping track of it.
 
-	
+
 #if (HD24FSDEBUG==1)
 		cout << "   writesectors sectornum " << sectornum << ", sectorcount=" << sectors << endl;
 #endif
@@ -1405,7 +1406,7 @@ long hd24fs::writesectors(FSHANDLE devhd24,unsigned long sectornum,unsigned char
 		if (lastsec<=0x10c76)
 		{
 			// 0x10c76 is normally last sector of song/project
-			// are (not counting the undo buffer). 
+			// are (not counting the undo buffer).
 			// TODO: calculate based on superblock info.
 			// if current sector is inside song/project area,
 			// remember it to speed up commits.
@@ -1428,7 +1429,7 @@ long hd24fs::writesectors(FSHANDLE devhd24,unsigned long sectornum,unsigned char
 		if ((this->headersectors)!=0)
 		{
 			// Header mode is active. Only allow writing over header area.
-			if (sectornum<this->headersectors) 
+			if (sectornum<this->headersectors)
 			{
 				currdevice=hd24header;
 				setheader=1;
@@ -1436,7 +1437,7 @@ long hd24fs::writesectors(FSHANDLE devhd24,unsigned long sectornum,unsigned char
 				// headermode is active yet caller is trying to write over drive
 				// data area. We cannot allow this (for safety reasons).
 				return 0;
-		
+
 			}
 		} else {
 		}
@@ -1472,20 +1473,20 @@ long hd24fs::writesectors(FSHANDLE devhd24,unsigned long sectornum,unsigned char
        	return bytes;
 }
 
-long hd24fs::readsectors(FSHANDLE devhd24,unsigned long sectornum,unsigned char * buffer,int sectors) 
+long hd24fs::readsectors(FSHANDLE devhd24,unsigned long sectornum,unsigned char * buffer,int sectors)
 {
 	int sectorcount=sectors;
 #if (HD24FSDEBUG==1)
 	cout << "hd24fs::readsectors(devhd24="<<devhd24<<",sectornum="<<sectornum<<",buf="<<buffer<<",sc#="<<sectorcount<<");"<< endl;
 #endif
-	
+
 	FSHANDLE currdevice=devhd24;
 	FSHANDLE mysmartimagehandle=devhd24;
 	int setheader=0;
 	if (this!=NULL) {
 		if ((this->headersectors)!=0)
 		{
-			if (sectornum<this->headersectors) 
+			if (sectornum<this->headersectors)
 			{
 				currdevice=hd24header;
 				setheader=1;
@@ -1503,13 +1504,13 @@ long hd24fs::readsectors(FSHANDLE devhd24,unsigned long sectornum,unsigned char 
 				smartimage->handle(mysmartimagehandle);
 				__uint32 intresult=512*(
 				smartimage->content_readsectors(sectornum,buffer,sectorcount));
-				
+
 				smartimage->handle(oldhandle);
 				return intresult;
 			}
 		}
 	}
-	// without "this" defined, we can only read from the actual handle given.	
+	// without "this" defined, we can only read from the actual handle given.
        	hd24seek(currdevice,(__uint64)sectornum*SECTORSIZE);
        int READSIZE=SECTORSIZE*(sectorcount);
 #if defined(LINUX) || defined(DARWIN)
@@ -1526,25 +1527,25 @@ long hd24fs::readsectors(FSHANDLE devhd24,unsigned long sectornum,unsigned char 
         return bytes_read;
 }
 
-long hd24fs::readsectors_noheader(hd24fs* currhd24,unsigned long sectornum,unsigned char * bootblock,__uint32 count) 
+long hd24fs::readsectors_noheader(hd24fs* currhd24,unsigned long sectornum,unsigned char * bootblock,__uint32 count)
 {
 	return readsectors_noheader(currhd24->devhd24,sectornum,bootblock,count);
 }
 
-/*long hd24fs::readsector_noheader(FSHANDLE devhd24,unsigned long sectornum,unsigned char * bootblock) 
+/*long hd24fs::readsector_noheader(FSHANDLE devhd24,unsigned long sectornum,unsigned char * bootblock)
 {
 	if (this==NULL) {
 		readsectors(devhd24,sectornum,bootblock,1);
 	}
 	unsigned long headersecs=this->headersectors;
-   	
+
 	this->headersectors=0; // disable header processing, if applies
 	long number_read=readsectors(devhd24,sectornum,bootblock,1);
 	this->headersectors=headersecs; // re-enable header processing
 	return number_read;
 }
 */
-long hd24fs::readsectors_noheader(FSHANDLE devhd24,unsigned long sectornum,unsigned char * bootblock,__uint32 count) 
+long hd24fs::readsectors_noheader(FSHANDLE devhd24,unsigned long sectornum,unsigned char * bootblock,__uint32 count)
 {
 	unsigned long headersecs=this->headersectors;
 	this->headersectors=0; // disable header processing, if applies
@@ -1553,19 +1554,19 @@ long hd24fs::readsectors_noheader(FSHANDLE devhd24,unsigned long sectornum,unsig
 	return number_read;
 }
 /*
-long hd24fs::writesector(FSHANDLE devhd24,unsigned long sectornum,unsigned char * bootblock) 
+long hd24fs::writesector(FSHANDLE devhd24,unsigned long sectornum,unsigned char * bootblock)
 {
 	return writesectors(devhd24,sectornum,bootblock,1);
 }
 */
-string* hd24fs::gethd24currentdir(int argc,char* argv[]) 
+string* hd24fs::gethd24currentdir(int argc,char* argv[])
 {
 	/* For future use. We may save a file in the
   	   homedir of the user containing info about which
  	   "path" (project/songname/file format) was last
 	   selected by the user.
 	*/
-	
+
        return new string("/");
 }
 
@@ -1574,7 +1575,7 @@ string* hd24fs::gethd24currentdir()
        return new string("/");
 }
 
-unsigned char* hd24fs::readdiskinfo() 
+unsigned char* hd24fs::readdiskinfo()
 {
 #if (HD24FSDEBUG==1)
 	cout << "Driveusage before readdiskinfo=" << (int)(this->sectors_driveusage) << endl;
@@ -1590,7 +1591,7 @@ unsigned char* hd24fs::readdiskinfo()
 		sector_diskinfo=NULL;
 	}
 	sector_diskinfo=(unsigned char *)memutils::mymalloc("readdiskinfo",1024,1);
-	if (sector_diskinfo!=NULL) 
+	if (sector_diskinfo!=NULL)
 	{
 		readsectors(devhd24,1,sector_diskinfo,1); // fstfix follows
 		fstfix (sector_diskinfo,512);
@@ -1604,10 +1605,10 @@ unsigned char* hd24fs::readdiskinfo()
 bool hd24fs::useheaderfile(string headerfilename)
 {
 	getsector_bootinfo();
-	if (sector_boot==NULL) 
+	if (sector_boot==NULL)
 	{
 		/* we haven't got a main device yet
-		   so we cannot apply a header to it */	
+		   so we cannot apply a header to it */
 		return false;
 	}
 	// allow writing to header.
@@ -1676,11 +1677,11 @@ void hd24fs::useinternalboot(unsigned char* buffer,__uint32 lastsector)
 	/* fill buffer with default boot info */
 	for (unsigned int i=0;i<sizeof(internal_boot);i++) {
 		buffer[i]=internal_boot[i];
-	}	
+	}
 
 	/* If a specific FS size (in sectors) was given, update boot info
 	   to match that size */
-	if (lastsector!=0) 
+	if (lastsector!=0)
 	{
 #if (HD24FSDEBUG_QUICKFORMAT==1)
 		cout << "Calculating number of clusters on the drive" << endl;
@@ -1690,32 +1691,32 @@ void hd24fs::useinternalboot(unsigned char* buffer,__uint32 lastsector)
 		Convert::setint32(buffer,FSINFO_LAST_SECTOR,lastsector);
 #if (HD24FSDEBUG_QUICKFORMAT==1)
 		cout << "Last sector=" << lastsector << endl;
-#endif		
+#endif
 		// allocatable sectors=total sectors-(2*fs sectors+undo area)
 		// tot secs-0x14a46b
 
 		__uint32 allocatablesectors=lastsector-0x14a46b;
 #if (HD24FSDEBUG_QUICKFORMAT==1)
 		cout << "# allocatable sectors=" << allocatablesectors << endl;
-#endif		
+#endif
 		Convert::setint32(buffer,FSINFO_ALLOCATABLE_SECTORCOUNT,allocatablesectors);
 
-		
+
 		// (15 sectors of drive usage info=((15*512)-8)*8 bits
 		//
-		__uint32 maxclusters=((15 /*sectors of alloc info*/ 
+		__uint32 maxclusters=((15 /*sectors of alloc info*/
 				       *512 /*bytes*/)
 				       -8 /* checksum bytes */)
 					*8 /* bits per byte */;
-		// represents ~ 61376 allocatable clusters 
+		// represents ~ 61376 allocatable clusters
 #if (HD24FSDEBUG_QUICKFORMAT==1)
 		cout << "max # of clusters=" << maxclusters << endl;
-#endif				
+#endif
 		__uint32 allocatableaudioblocks=(allocatablesectors - (allocatablesectors%0x480))/0x480;
 #if (HD24FSDEBUG_QUICKFORMAT==1)
 		cout << "allocatable audio blocks=" << allocatableaudioblocks << endl;
-#endif				
-		// given the maximum number of clusters 
+#endif
+		// given the maximum number of clusters
 		// and the total number of allocatable audio blocks,
 		// we must decide on the number of audio blocks per cluster.
 		__uint32 rest=0;
@@ -1732,30 +1733,30 @@ void hd24fs::useinternalboot(unsigned char* buffer,__uint32 lastsector)
 		     << "divider=1152*32*blockspercluster=" <<divider
 		     << "'chunksize'=" << chunksize
 		    << endl;
-#endif				
-		Convert::setint32(buffer,FSINFO_CLUSTERWORDS_IN_TABLE,chunksize); 
-		// Not sure what this is used for. 
-		// However presumably space is allocated in chunks of 32 clusters, 
+#endif
+		Convert::setint32(buffer,FSINFO_CLUSTERWORDS_IN_TABLE,chunksize);
+		// Not sure what this is used for.
+		// However presumably space is allocated in chunks of 32 clusters,
 
 		// offset 0x14h: number of audio blocks per cluster
 		__uint32 allocatableclusters=(allocatableaudioblocks-(allocatableaudioblocks%blockspercluster))/blockspercluster;
 		Convert::setint32(buffer,FSINFO_FREE_CLUSTERS_ON_DISK,allocatableclusters);
 #if (HD24FSDEBUG_QUICKFORMAT==1)
 		cout << "allocatableclusters="<<allocatableclusters<< endl;
-#endif				
+#endif
           	fstfix(buffer,512); // convert back into native format
-	}	
+	}
 
 	/* Calculate the proper checksum for the bootinfo */
 	setsectorchecksum(buffer,
 		0 /* startoffset */,
-		0 /* sector */, 
+		0 /* sector */,
 		1 /*sectorcount */
 	);
 	return;
 }
 
-unsigned char* hd24fs::readbootinfo() 
+unsigned char* hd24fs::readbootinfo()
 {
 	// read boot info
 
@@ -1767,7 +1768,7 @@ unsigned char* hd24fs::readbootinfo()
 		sector_boot=(unsigned char *)memutils::mymalloc("readbootinfo",1024,1);
 	}
 
-	if (sector_boot!=NULL) 
+	if (sector_boot!=NULL)
 	{
 #if (HD24FSDEBUG_QUICKFORMAT==1)
 		cout << "Malloc space for bootsector succeeded" << endl
@@ -1778,11 +1779,11 @@ unsigned char* hd24fs::readbootinfo()
 		cout << "Reading sector (From disk)" << endl;
 #endif
 			readsectors(devhd24,0,sector_boot,1);
-		} else {             	
+		} else {
 #if (HD24FSDEBUG_QUICKFORMAT==1)
 		cout << "Using internal boot." << endl;
 #endif
-			useinternalboot(sector_boot,0);	
+			useinternalboot(sector_boot,0);
 		}
           	fstfix(sector_boot,512);
 	} else {
@@ -1790,9 +1791,9 @@ unsigned char* hd24fs::readbootinfo()
 		cout << "Malloc space for bootsector failed" << endl;
 #endif
 	}
-#if (HD24FSDEBUG_QUICKFORMAT==1)			
+#if (HD24FSDEBUG_QUICKFORMAT==1)
 	hd24utils::dumpsector((const char*)sector_boot);
-#endif	
+#endif
 	return sector_boot;
 }
 
@@ -1815,10 +1816,10 @@ unsigned char* hd24fs::readdriveusageinfo()
 	cout 	<< "hd24fs::readdriveusageinfo() reading "
 		<< driveusagecount << "sectors into buffer at "
 		<< &sectors_driveusage << endl;
-#endif		
+#endif
 		if (driveusagecount==0)
 		{
-		
+
 		}
 		readsectors(devhd24,driveusagefirstsector(),sectors_driveusage,driveusagecount);
 		fstfix(sectors_driveusage,512*driveusagecount);
@@ -1840,7 +1841,7 @@ unsigned char* hd24fs::resetsongusage()
 	if (sectors_songusage==NULL)
 	{
 		sectors_songusage=(unsigned char *)memutils::mymalloc("resetsongusage",512*3,1);
-		if (sectors_songusage==NULL) 
+		if (sectors_songusage==NULL)
 		{
 			return NULL;
 		}
@@ -1848,7 +1849,7 @@ unsigned char* hd24fs::resetsongusage()
 
 	if (sectors_songusage!=NULL)
 	{
-		for (int i=0;i<512*3;i++) 
+		for (int i=0;i<512*3;i++)
 		{
 			sectors_songusage[i]=0xff;
 		}
@@ -1865,7 +1866,7 @@ unsigned char* hd24fs::resetsongusage()
 #endif
 	for (i=0;i<totentries;i++) {
 		disablebit(i,sectors_songusage);
-		// this is based on song sectors. 
+		// this is based on song sectors.
 		// That is, entry 0=sec 0x77,
 		// entry 1=sec 0x77+7, etc.
 	}
@@ -1879,7 +1880,7 @@ unsigned char* hd24fs::resetdriveusage()
 {
 #if (HD24FSDEBUG==1)||(HD24FSDEBUG_QUICKFORMAT==1)
 	cout << "hd24fs::resetdriveusage()" << endl;
-#endif	
+#endif
 	// Reset drive usage table. First we occupy all of it;
 	// then we make only accessible entries available.
 
@@ -1887,13 +1888,13 @@ unsigned char* hd24fs::resetdriveusage()
 	{
 		unsigned char* du=(unsigned char *)memutils::mymalloc("resetdriveusage/sectors_driveusage",512*15,1);
 		sectors_driveusage=du;
-		if (this->sectors_driveusage==NULL) 
+		if (this->sectors_driveusage==NULL)
 		{
 			return NULL;
 		}
 	}
 
-	for (int i=0;i<512*15;i++) 
+	for (int i=0;i<512*15;i++)
 	{
 		sectors_driveusage[i]=0xff;
 	}
@@ -1902,13 +1903,13 @@ unsigned char* hd24fs::resetdriveusage()
 	{
 #if (HD24FSDEBUG_QUICKFORMAT==1)
 	cout << "hd24fs::resetdriveusage() - reloading boot info " << endl;
-#endif	
+#endif
 
 		this->readbootinfo();
 	} else {
 #if (HD24FSDEBUG_QUICKFORMAT==1)
 	cout << "hd24fs::resetdriveusage() - using current (not reloading) boot info " << endl;
-#endif	
+#endif
 
 	}
 
@@ -1918,19 +1919,19 @@ unsigned char* hd24fs::resetdriveusage()
 #if (HD24FSDEBUG_QUICKFORMAT==1)
 	cout << "According to superblock, free clusters on disk=" << totentries << endl;
 	hd24utils::dumpsector((const char*)sector_boot);
-#endif	
+#endif
 #if (HD24FSDEBUG_QUICKFORMAT==1)
 	cout << "before reset, drive usage looks as follows: "<< endl;
 	hd24utils::dumpsector((const char*)sectors_driveusage);
-#endif	
+#endif
 	for (i=0;i<totentries;i++) {
 		disablebit(i,sectors_driveusage);
 	}
 #if (HD24FSDEBUG_QUICKFORMAT==1)
 	cout << "after reset, drive usage looks as follows: "<< endl;
 	hd24utils::dumpsector((const char*)sectors_driveusage);
-#endif	
-	
+#endif
+
 #if (HD24FSDEBUG==1)
 	cout << "Drive usage table cleared." << endl;
 #endif
@@ -1949,28 +1950,28 @@ unsigned char* hd24fs::calcsongusage()
 	__uint32 projcount=projectcount();
 	__uint32 i;
 	__uint32 j;
-	for (i=1; i<=projcount;i++) 
+	for (i=1; i<=projcount;i++)
 	{
-		if (currproj!=NULL) 
+		if (currproj!=NULL)
 		{
 			delete(currproj);
 			currproj=NULL;
 		}
 		currproj=getproject(i);
-		if (currproj==NULL) 
+		if (currproj==NULL)
 		{
 			continue;
 		}
 
 		// currproj!=NULL.
 		__uint32 currsongcount=currproj->songcount();
-		for (j=1; j<=currsongcount;j++) 
+		for (j=1; j<=currsongcount;j++)
 		{
 			// get song sector info.
 			__uint32 songsector = currproj->getsongsectornum(j);
-			if (songsector==0) 
+			if (songsector==0)
 			{
-				// song at given entry is not in use 
+				// song at given entry is not in use
 				// in this project, no need to mark it as used.
 				continue;
 			}
@@ -1978,7 +1979,7 @@ unsigned char* hd24fs::calcsongusage()
 			// mark the song used based on its entry number
 			// (calculated from the sector where it lives)
 			__uint32 songentry=songsector2entry(songsector);
-			if (songentry!=INVALID_SONGENTRY) 
+			if (songentry!=INVALID_SONGENTRY)
 			{
 				// given song entry is used.
 				enablebit(songentry,sectors_songusage);
@@ -2008,7 +2009,7 @@ void hd24fs::rewritesongusage()
 	fstfix(songusage,sectorcount*512);
 	setsectorchecksum(songusage,
 		0 /* startoffset */,
-		sectornum /* sector */, 
+		sectornum /* sector */,
 		sectorcount /*sectorcount */
 	);
 	this->writesectors(this->devhd24,
@@ -2016,8 +2017,8 @@ void hd24fs::rewritesongusage()
 			songusage,
 			sectorcount);
 	fstfix(songusage,sectorcount*512);
-	
-	/* this also implies we need to update the superblock 
+
+	/* this also implies we need to update the superblock
 	   with the current song count */
 	__uint32 songcount=0;
 	for (int i=0;i<99*99;i++) {
@@ -2030,7 +2031,7 @@ void hd24fs::rewritesongusage()
 	fstfix(sector_boot,512);
 	setsectorchecksum(sector_boot,
 		0 /* startoffset */,
-		0 /* sector */, 
+		0 /* sector */,
 		1 /*sectorcount */);
 	this->writesectors(this->devhd24,
 			0,
@@ -2040,7 +2041,7 @@ void hd24fs::rewritesongusage()
 	return;
 }
 
-unsigned char* hd24fs::getsector_diskinfo() 
+unsigned char* hd24fs::getsector_diskinfo()
 {
 	getsector_bootinfo();
 	unsigned char* targetbuf=sector_diskinfo;
@@ -2051,7 +2052,7 @@ unsigned char* hd24fs::getsector_diskinfo()
 	return targetbuf;
 }
 
-unsigned char* hd24fs::getsector_bootinfo() 
+unsigned char* hd24fs::getsector_bootinfo()
 {
 	unsigned char* targetbuf=sector_boot;
 	if (/*formatting||*/(sector_boot==NULL) )
@@ -2069,7 +2070,7 @@ unsigned char* hd24fs::getsectors_driveusage()
 #if (HD24FSDEBUG_QUICKFORMAT==1)
 	cout << "hd24fs::getsectors_driveusage()" << endl;
 #endif
-	
+
 	readbootinfo();
 	if (sectors_driveusage==NULL)
 	{
@@ -2081,7 +2082,7 @@ unsigned char* hd24fs::getsectors_driveusage()
 unsigned char* hd24fs::getcopyofusagetable()
 {
 	unsigned char* copyusagetable=(unsigned char*)memutils::mymalloc("copyusagetable",15*512,1);
-	if (copyusagetable==NULL) 
+	if (copyusagetable==NULL)
 	{
 		/* Out of memory */
 		return NULL;
@@ -2096,9 +2097,9 @@ unsigned char* hd24fs::getcopyofusagetable()
 	return copyusagetable;
 }
 
-string* hd24fs::volumename() 
-{	
-	if (!(isOpen())) 
+string* hd24fs::volumename()
+{
+	if (!(isOpen()))
 	{
 	      	return new string("");
 	}
@@ -2118,7 +2119,7 @@ void hd24fs::setvolumename(string newname)
 
 unsigned long hd24fs::driveusagesectorcount()
 {
-	if (!(isOpen())) 
+	if (!(isOpen()))
 	{
 		throw ERROR_NOT_OPEN;
 	}
@@ -2126,7 +2127,7 @@ unsigned long hd24fs::driveusagesectorcount()
 		cout << "Figuring out number of sectors used for drive usage"
 		<< endl;
 #endif
-	
+
 	getsector_bootinfo();
 	int sectors_driveusage=Convert::getint32(sector_boot,FSINFO_NUMSECTORS_DRIVEUSAGE);
 	if (sectors_driveusage==0)
@@ -2139,12 +2140,12 @@ unsigned long hd24fs::driveusagesectorcount()
 
 unsigned long hd24fs::clustercount()
 {
-	/* 
+	/*
            Clustercount=
 		(number of allocatable sectors on disk)/
                 ((sectors per audioblock)*(audioblocks per cluster))
         */
-	if (!(isOpen())) 
+	if (!(isOpen()))
 	{
 		return 0;
 	}
@@ -2158,12 +2159,12 @@ unsigned long hd24fs::clustercount()
             *audioblocksize;
 
         allocatablesectorcount-=(allocatablesectorcount%clustersize);
-	return allocatablesectorcount/clustersize; 
+	return allocatablesectorcount/clustersize;
 }
 
 void hd24fs::dumpclusterusage(unsigned char* usagebuffer)
 {
-	if (!(isOpen())) 
+	if (!(isOpen()))
 	{
 		return;
 	}
@@ -2206,12 +2207,12 @@ void hd24fs::dumpclusterusage2(unsigned char* usagebuffer)
 		currpos=blockend;
 		__uint32 blocklen=blockend-blockstart;
 		printf("%x %x\n",(unsigned int) cluster2sector(blockstart),(unsigned int)( getblockspercluster()*blocklen ));
-	}	
+	}
 }
 
 unsigned long hd24fs::driveusagefirstsector()
 {
-	if (!(isOpen())) 
+	if (!(isOpen()))
 	{
 		return 0;
 	}
@@ -2222,7 +2223,7 @@ unsigned long hd24fs::driveusagefirstsector()
 
 unsigned char* hd24fs::findorphanclusters()
 {
-	if (!(isOpen())) 
+	if (!(isOpen()))
 	{
 		return NULL;
 	}
@@ -2230,24 +2231,24 @@ unsigned char* hd24fs::findorphanclusters()
 	getsectors_driveusage();
 	int numprojs=projectcount();
 
-	if (sectors_orphan==NULL) { 
+	if (sectors_orphan==NULL) {
 		// only allocate once (free on object destruct)
 		sectors_orphan=(unsigned char *)memutils::mymalloc("findorphanclusters",512*(driveusagecount+1),1);
 	}
 	readsectors(devhd24,driveusagefirstsector(),sectors_orphan,driveusagecount);
 	fstfix(sectors_orphan,512*driveusagecount);
-	
+
 	for (int proj=1; proj<=numprojs; proj++) {
 		hd24project* currproj=this->getproject(proj);
 		int numsongs=currproj->songcount();
 		for (int song=1; song<=numsongs; song++) {
 			hd24song* currsong=currproj->getsong(song);
 			if (currsong==NULL) continue;
-			currsong->unmark_used_clusters(sectors_orphan);	
+			currsong->unmark_used_clusters(sectors_orphan);
 			delete currsong;
 		}
 		if (currproj!=NULL) {
-			delete currproj;		
+			delete currproj;
 			currproj=NULL;
 		}
 	}
@@ -2264,7 +2265,7 @@ bool hd24fs::isbitzero(unsigned long i,unsigned char* usagebuffer)
 	__uint32 mask=1;
 #if (HD24FSDEBUG_BITSET==1)
 //	cout << "bitnum=" << bitnum << " ";
-#endif	
+#endif
 	mask=mask<<bitnum;
 	__uint32 bitval=(getword & mask);
 #if (HD24FSDEBUG_BITSET==1)
@@ -2274,7 +2275,7 @@ bool hd24fs::isbitzero(unsigned long i,unsigned char* usagebuffer)
 	return false;
 }
 
-void hd24fs::enablebit(__uint32 ibitnum,unsigned char* usagebuffer) 
+void hd24fs::enablebit(__uint32 ibitnum,unsigned char* usagebuffer)
 {
 #if (HD24FSDEBUG_BITSET==1)
 	cout << "enable bit " << ibitnum << endl;
@@ -2288,7 +2289,7 @@ void hd24fs::enablebit(__uint32 ibitnum,unsigned char* usagebuffer)
 	mask=mask<<bitnum;
 #if (HD24FSDEBUG_BITSET==1)
 	cout << "getword=" << getword << "mask=" << mask << endl;
-#endif		
+#endif
 	getword=getword|mask;
 	Convert::setint32(usagebuffer,ibitnum,getword);
 }
@@ -2307,62 +2308,62 @@ void hd24fs::disablebit(__uint32 ibitnum,unsigned char* usagebuffer)
 	mask=mask<<bitnum;
 #if (HD24FSDEBUG_BITSET==1)
 	cout << "getword=" << getword << "mask=" << mask << endl;
-#endif	
+#endif
 	getword=getword& (0xFFFFFFFF ^ mask);
 #if (HD24FSDEBUG_BITSET==1)
 	cout << "new getword=" << getword << endl;
-#endif		
+#endif
 	Convert::setint32(usagebuffer,ibitnum,getword);
 }
 
-bool hd24fs::isfreecluster(unsigned long i,unsigned char* usagebuffer) 
+bool hd24fs::isfreecluster(unsigned long i,unsigned char* usagebuffer)
 {
 	return isbitzero(i,usagebuffer);
 }
 
-void hd24fs::allocatecluster(__uint32 clusternum,unsigned char* usagebuffer) 
+void hd24fs::allocatecluster(__uint32 clusternum,unsigned char* usagebuffer)
 {
 	enablebit(clusternum,usagebuffer);
 }
 
-void hd24fs::freecluster(__uint32 clusternum,unsigned char* usagebuffer) 
+void hd24fs::freecluster(__uint32 clusternum,unsigned char* usagebuffer)
 {
 	disablebit(clusternum,usagebuffer);
 }
-void hd24fs::allocatecluster(__uint32 clusternum) 
+void hd24fs::allocatecluster(__uint32 clusternum)
 {
 	allocatecluster(clusternum,sectors_driveusage);
 }
 
-void hd24fs::freecluster(__uint32 clusternum) 
+void hd24fs::freecluster(__uint32 clusternum)
 {
 	freecluster(clusternum,sectors_driveusage);
 }
 
-unsigned long hd24fs::freeclustercount() 
+unsigned long hd24fs::freeclustercount()
 {
-	if (!(isOpen())) 
+	if (!(isOpen()))
 	{
 		return 0;
 	}
 #if (HD24FSDEBUG_QUICKFORMAT==1)
 		cout << "hd24fs::freeclustercount()" << endl;
 #endif
-	
+
 	sectors_driveusage=getsectors_driveusage();
-	
-	if (sectors_driveusage==NULL) 
+
+	if (sectors_driveusage==NULL)
 	{
 		return 0; // cannot get driveusage sectors, 0 clusters free.
 	}
 	unsigned long i=0;
 	__uint32 fsc=driveusagesectorcount();
-	
+
 	if (fsc>0xFF) return 0;
 #if (HD24FSDEBUG_QUICKFORMAT==1)
 		cout << "Sectors used for drive usage=" << fsc << endl;
 #endif
-	__uint32 clusters=((fsc /*sectors of alloc info*/ 
+	__uint32 clusters=((fsc /*sectors of alloc info*/
 				       *512 /*bytes*/)
 				       -8 /* checksum bytes */)
 					*8 /* bits per byte */;
@@ -2370,39 +2371,39 @@ unsigned long hd24fs::freeclustercount()
 #if (HD24FSDEBUG_QUICKFORMAT==1)
 		cout << "Total clusters=" << clusters << endl;
 #endif
-	
+
 	unsigned long freeclusters=0;
 	for (i=0;i<clusters;i++) {
-		if (isfreecluster(i,sectors_driveusage)) 
+		if (isfreecluster(i,sectors_driveusage))
 		{
 #if (HD24FSDEBUG_QUICKFORMAT==1)
 		//cout << "Cluster " << i << " is free" << endl;
-#endif			
+#endif
 			freeclusters++;
 		}
 	}
 	return freeclusters;
 }
 
-string* hd24fs::freespace(unsigned long rate,unsigned long tracks) 
+string* hd24fs::freespace(unsigned long rate,unsigned long tracks)
 {
-	if (!(isOpen())) 
+	if (!(isOpen()))
 	{
 		return new string("");
 	}
 
 	unsigned long freeclusters=freeclustercount();
-#if (HD24FSDEBUG_QUICKFORMAT==1)	
+#if (HD24FSDEBUG_QUICKFORMAT==1)
 	cout << "free clusters=" << freeclusters << endl;
-#endif	
+#endif
 	__uint64 freesectors=freeclusters*getblocksizeinsectors()*getblockspercluster();
-#if (HD24FSDEBUG_QUICKFORMAT==1)	
+#if (HD24FSDEBUG_QUICKFORMAT==1)
 	cout << "free sectors=" << freesectors << endl;
-#endif	
+#endif
 	__uint64 freebytes=freesectors*SECTORSIZE;
-#if (HD24FSDEBUG_QUICKFORMAT==1)	
+#if (HD24FSDEBUG_QUICKFORMAT==1)
 	cout << "free bytes=" << freesectors << endl;
-#endif	
+#endif
 	__uint64 freesamples=(__uint64)(freebytes/3);
 #if (HD24FSDEBUG_QUICKFORMAT==1)
 	cout << "free samples=" << freesamples << endl;
@@ -2425,9 +2426,9 @@ string* hd24fs::freespace(unsigned long rate,unsigned long tracks)
       	return newst; // throw exception?
 }
 
-string* hd24fs::version() 
+string* hd24fs::version()
 {
-	if (!(isOpen())) 
+	if (!(isOpen()))
 	{
 		return new string("");
 	}
@@ -2440,27 +2441,27 @@ string* hd24fs::version()
 	return newst;
 }
 
-unsigned long hd24fs::maxprojects() 
+unsigned long hd24fs::maxprojects()
 {
-	if (!(isOpen())) 
+	if (!(isOpen()))
 	{
 	      	return 0;
 	}
 	getsector_bootinfo();
 	unsigned long maxprojs=Convert::getint32(sector_boot,FSINFO_MAXPROJECTS);
 	if (maxprojs>99) {
-		maxprojs=99; 
+		maxprojs=99;
 		/* safety feature while no larger project
-                   counts are known to be valid; gives 
+                   counts are known to be valid; gives
 		   more stability when working with corrupt drives */
 		this->writeprotected=true;
 	}
 	return maxprojs;
 }
 
-unsigned long hd24fs::getblocksizeinsectors() 
+unsigned long hd24fs::getblocksizeinsectors()
 {
-	if (!(isOpen())) 
+	if (!(isOpen()))
 	{
 	      	return 0;
 	}
@@ -2481,9 +2482,9 @@ unsigned long hd24fs::getbytesperaudioblock()
 	return getblocksizeinsectors()*512;
 }
 
-unsigned long hd24fs::getblockspercluster() 
+unsigned long hd24fs::getblockspercluster()
 {
-	if (!(isOpen())) 
+	if (!(isOpen()))
 	{
 	      	return 0;
 	}
@@ -2492,9 +2493,9 @@ unsigned long hd24fs::getblockspercluster()
 	return maxprojs;
 }
 
-unsigned long hd24fs::maxsongsperproject() 
+unsigned long hd24fs::maxsongsperproject()
 {
-	if (!(isOpen())) 
+	if (!(isOpen()))
 	{
 	      	return 0;
 	}
@@ -2503,13 +2504,13 @@ unsigned long hd24fs::maxsongsperproject()
 	return maxsongs;
 }
 
-__uint32 hd24fs::getprojectsectornum(__uint32 i) 
+__uint32 hd24fs::getprojectsectornum(__uint32 i)
 {
 #if (HD24FSDEBUG==1)
 	cout << "hd24fs::getprojectsectornum("<<i<<")"<< endl;
 #endif
 	// 1-based project sectornum
-	if (!(isOpen())) 
+	if (!(isOpen()))
 	{
 	      	return 0;
 	}
@@ -2522,9 +2523,9 @@ __uint32 hd24fs::getprojectsectornum(__uint32 i)
 		return 0;
 	}
 	getsector_diskinfo();
-	unsigned long projsec=Convert::getint32(sector_diskinfo,	
+	unsigned long projsec=Convert::getint32(sector_diskinfo,
 			DRIVEINFO_PROJECTLIST+((i-1)*4));
-	
+
 #if (HD24FSDEBUG==1)
 	cout << "projsec = " << projsec << endl;
 #endif
@@ -2533,7 +2534,7 @@ __uint32 hd24fs::getprojectsectornum(__uint32 i)
 
 void hd24fs::lastprojectid(signed long projectid)
 {
-	if (!(isOpen())) 
+	if (!(isOpen()))
 	{
 	      	return;
 	}
@@ -2553,9 +2554,9 @@ void hd24fs::lastprojectid(signed long projectid)
 	return;
 }
 
-signed long hd24fs::lastprojectid() 
+signed long hd24fs::lastprojectid()
 {
-	if (!(isOpen())) 
+	if (!(isOpen()))
 	{
 	      	return -1;
 	}
@@ -2569,11 +2570,11 @@ signed long hd24fs::lastprojectid()
 	}
 	int i;
 	int maxprojs=maxprojects();
-	for (i=1;i<=maxprojs;i++) 
+	for (i=1;i<=maxprojs;i++)
 	{
 		unsigned long projsec=getprojectsectornum(i);
 
-		if (projsec==lastprojsec) 
+		if (projsec==lastprojsec)
 		{
 			return i;
 		}
@@ -2587,7 +2588,7 @@ signed long hd24fs::lastprojectid()
 
 __uint32 hd24fs::getunusedsongsector()
 {
-	if (!(isOpen())) 
+	if (!(isOpen()))
 	{
 	      	return 0; // return 0- this is an invalid songsector
 			  // so error is detectable
@@ -2616,20 +2617,20 @@ __uint32 hd24fs::getunusedsongsector()
 	return songentry2sector(foundentry);
 }
 
-void hd24fs::allocsongentry(unsigned long songentry) 
+void hd24fs::allocsongentry(unsigned long songentry)
 {
 	enablebit(songentry,sectors_songusage);
 }
 
-unsigned long hd24fs::projectcount() 
+unsigned long hd24fs::projectcount()
 {
-	if (!(isOpen())) 
+	if (!(isOpen()))
 	{
 	      	return 0;
 	}
 	getsector_diskinfo();
 	unsigned long lastprojsec=Convert::getint32(sector_diskinfo,DRIVEINFO_LASTPROJ);
-	if (lastprojsec==0) 
+	if (lastprojsec==0)
 	{
 		return 0;
 	}
@@ -2642,8 +2643,8 @@ unsigned long hd24fs::projectcount()
 int hd24fs::mode() {
 	return p_mode;
 }
-	
-hd24project* hd24fs::getproject(__sint32 projectid) 
+
+hd24project* hd24fs::getproject(__sint32 projectid)
 {
 	__uint32 projsec=getprojectsectornum(projectid); // 1-based
 	if (projsec==0) {
@@ -2662,7 +2663,7 @@ hd24project* hd24fs::createproject(const char* projectname)
            NULL is returned when unsuccessful, a pointer to the
            project otherwise.
         */
-#if (HD24FSDEBUG==1) 
+#if (HD24FSDEBUG==1)
 	cout << "hd24fs asked to create project " << projectname << endl;
 #endif
 	int i;
@@ -2693,16 +2694,16 @@ hd24project* hd24fs::createproject(const char* projectname)
 		projused[i]=0;
 	}
 
-	for (i=1;i<=maxprojs;i++) { 
+	for (i=1;i<=maxprojs;i++) {
 		__uint32 projsec=getprojectsectornum(i); // 1-based
 		if (projsec!=0)
 		{
-			/* projects do not necessarily have to 	
-                           be stored on disk in the same order 
-                           as their project numbers- 
+			/* projects do not necessarily have to
+                           be stored on disk in the same order
+                           as their project numbers-
 			   so project 1 can be at sector 0x15
                            while project 2 is at sector 0x14.
-	 		   This is why we have to convert project 
+	 		   This is why we have to convert project
                            sector to project slot. The cast to int
                            makes sure we don't accidentally end up
                            with a float index that can be misinterpreted. */
@@ -2711,17 +2712,17 @@ hd24project* hd24fs::createproject(const char* projectname)
 	}
 
 	int foundslotnum=0;
-	for (i=1;i<=maxprojs;i++) 
+	for (i=1;i<=maxprojs;i++)
 	{
 		__uint32 projsec=getprojectsectornum(i); // 1-based
 
-		if (projsec==0) 
+		if (projsec==0)
 		{
 			foundslotnum=i;
 			break;
 		}
 	}
-	
+
 	// Now find an unused project sector
 	__uint32 foundsecnum=0;
 	for (i=0;i<maxprojs;i++) {
@@ -2732,7 +2733,7 @@ hd24project* hd24fs::createproject(const char* projectname)
 	}
 	memutils::myfree("projused",projused);
 
-	if (foundslotnum==0) 
+	if (foundslotnum==0)
 	{
 		// no unused slots.
 		return NULL;
@@ -2746,9 +2747,9 @@ hd24project* hd24fs::createproject(const char* projectname)
 		// unused slots- so that should never happen.
 		// Looks like we're dealing with a corrupt FS!
 		this->writeprotected=true;
-		return NULL;			
+		return NULL;
 	}
-	// Now to assign the first unused project sector 
+	// Now to assign the first unused project sector
 	// to the first unused project slot.
 
 	// First, update the drive info.
@@ -2784,7 +2785,7 @@ void hd24fs::setallinput(void)
 }
 
 /* These three functions are for the 'auto input' button
-   (having to do with automatic toggling of monitoring 
+   (having to do with automatic toggling of monitoring
     between 'tape' and inputs during a punch in */
 bool hd24fs::isautoinput()
 {
@@ -2835,11 +2836,11 @@ bool hd24fs::comparebackupblock(__uint32 p_sector,__uint32 p_blocksize,
 #if (HD24FSDEBUG_COMMIT==1)
 		cout << "compare 512 bytes starting at headerbuf+" << headeroff<< "and footerbuf+" <<footeroff << endl;
 #endif
-		int x=memcmp ( headerbuf+headeroff,footerbuf+footeroff,512);		
-		if (x!=0) 
+		int x=memcmp ( headerbuf+headeroff,footerbuf+footeroff,512);
+		if (x!=0)
 		{
 			for (int j=0;j<512;j++)
-			{ 
+			{
 #if (HD24FSDEBUG_COMMIT==1)
 				cout << (int)(headerbuf[headeroff+j]) << "/" << (int)(footerbuf[footeroff+j]) << "     ";
 #endif
@@ -2852,26 +2853,26 @@ bool hd24fs::comparebackupblock(__uint32 p_sector,__uint32 p_blocksize,
 		}
 	}
 	return true;
-}	
+}
 
 
 void hd24fs::writebackupblock(__uint32 p_sector,__uint32 p_blocksize,
 			      __uint32 lastsec,bool fullcommit)
 {
-	/** Used by commit. This writes a logical block 
+	/** Used by commit. This writes a logical block
             of file system data to the end of the drive. */
         unsigned char backbuf[1024];
 
 	__uint32 i;
 	__uint32 blocksize=p_blocksize;
-	
+
 	if (fullcommit==false)
 	{
 		// we're doing a quick commit, so only backup
 		// changed blocks.
 		if (p_sector>highestFSsectorwritten) return;
 	}
-	
+
 	for (i=1;i<=blocksize;i++) {
 
 		// read sector $sector+$i-1
@@ -2880,14 +2881,14 @@ void hd24fs::writebackupblock(__uint32 p_sector,__uint32 p_blocksize,
 		__uint32 currentsourcesector=p_sector+(i-1);
 #if (HD24FSDEBUG_COMMIT==1)
 		cout << "Reading 1 source sector, " << currentsourcesector << "; ";
-#endif		
-		__uint32 secsread=readsectors_noheader(this, currentsourcesector, backbuf,1);		
+#endif
+		__uint32 secsread=readsectors_noheader(this, currentsourcesector, backbuf,1);
 		secsread=secsread;
 #if (HD24FSDEBUG_COMMIT==1)
 		cout << "secsread=" << secsread << endl;
-#endif		
+#endif
 		__uint32 targetsector=(lastsec-(p_sector+1+blocksize-i))+1;
-		if (targetsector<0x1397F6) 
+		if (targetsector<0x1397F6)
 		{
 			/* Skip backup block writing if target sector would be placed before
 			   audio data area (since we seem to be writing a header file)
@@ -2913,7 +2914,7 @@ bool hd24fs::commit()
 
 bool hd24fs::commit(bool fullcommit)
 {
-/*	
+/*
 	// don't try to be smart here. We say commit so commit.
 	if (!this->needcommit)
 	{
@@ -2921,8 +2922,8 @@ bool hd24fs::commit(bool fullcommit)
 		return true;
 	}*/
 	/** This creates a backup of the file system to the end of the drive. */
-	
-	
+
+
 #if (HD24FSDEBUG==1)
 	cout << "hd24fs::commit()" << endl;
 #endif
@@ -2965,17 +2966,17 @@ bool hd24fs::commit(bool fullcommit)
 	count=99;
 
 	__uint32 i;
-	for (i=1;i<=count;i++) 
+	for (i=1;i<=count;i++)
 	{
 #if (HD24FSDEBUG_COMMIT==1)
 	cout <<"Going to write proj backup block no. " << i << endl;
 #endif
-		writebackupblock(sector+(i-1),blocksize,lastsec,fullcommit); // Backup project 
+		writebackupblock(sector+(i-1),blocksize,lastsec,fullcommit); // Backup project
 	}
 
 	sector+=(blocksize*count);
 	count=99*99;
-	for (i=1;i<=count;i++) 
+	for (i=1;i<=count;i++)
 	{
 #if (HD24FSDEBUG_COMMIT==1)
 	cout <<"Going to write song backup block no. " << i << endl;
@@ -2991,7 +2992,7 @@ bool hd24fs::commit(bool fullcommit)
 	<< "Driveusage pointer after commit=" << this->sectors_driveusage << endl
 	<< "." << endl;
 #endif
-	highestFSsectorwritten=0; // reset 
+	highestFSsectorwritten=0; // reset
 	this->hd24sync();
 	this->needcommit=false;
 	return true;
@@ -3007,7 +3008,7 @@ void hd24fs::hd24sync()
 bool hd24fs::commit_ok()
 {
 	/** This compares the header file with its backup to see if the drive is consistent. */
-	
+
 #if (HD24FSDEBUG==1)
 	cout << "bool hd24fs::commit_ok()" << endl
 	<< "Driveusage pointer before commit=" << this->sectors_driveusage << endl;
@@ -3020,7 +3021,7 @@ bool hd24fs::commit_ok()
 #if (HD24FSDEBUG==1)
 	cout << "lastsec before writing backup blocks=" << lastsec << endl;
 #endif
-	if (!comparebackupblock(sector,blocksize,lastsec)) 
+	if (!comparebackupblock(sector,blocksize,lastsec))
 	{
 		// superblock mismatch
 		return false;
@@ -3030,7 +3031,7 @@ bool hd24fs::commit_ok()
 	blocksize=1;
 	count=1;
 
-	if (!comparebackupblock(sector,blocksize,lastsec)) 
+	if (!comparebackupblock(sector,blocksize,lastsec))
 	{
 		// drive info mismatch
 		return false;
@@ -3043,7 +3044,7 @@ bool hd24fs::commit_ok()
 	{
 		// song usage mismatch
 		return false;
-	} ; 
+	} ;
 
 	sector+=(blocksize*count);
 	blocksize=15;
@@ -3059,7 +3060,7 @@ bool hd24fs::commit_ok()
 	count=99;
 
 	__uint32 i;
-	for (i=1;i<=count;i++) 
+	for (i=1;i<=count;i++)
 	{
 		if (!comparebackupblock(sector+(i-1),blocksize,lastsec))
 		{
@@ -3070,7 +3071,7 @@ bool hd24fs::commit_ok()
 
 	sector+=(blocksize*count);
 	count=99*99;
-	for (i=1;i<=count;i++) 
+	for (i=1;i<=count;i++)
 	{
 		blocksize=2;
 		if (!comparebackupblock(sector+(7*(i-1)),blocksize,lastsec))
@@ -3101,7 +3102,7 @@ long unsigned int hd24fs::setsectorchecksum(unsigned char* buffer,unsigned int s
 	buffer[startoffset+totbytes-6]=255-	buffer[startoffset+totbytes-8];
 	buffer[startoffset+totbytes-5]=255-	buffer[startoffset+totbytes-7];
 
-	for (unsigned long i = 0; i < totbytes; i += 4) 
+	for (unsigned long i = 0; i < totbytes; i += 4)
 	{
 		unsigned long num = Convert::getint32(buffer, i+startoffset);
 		int byte1 = num % 256;
@@ -3115,7 +3116,7 @@ long unsigned int hd24fs::setsectorchecksum(unsigned char* buffer,unsigned int s
 	oldchecksum+=((unsigned char)(buffer[startoffset+totbytes-1])); oldchecksum=oldchecksum <<8;
 	oldchecksum+=((unsigned char)(buffer[startoffset+totbytes-2])); oldchecksum=oldchecksum <<8;
 	oldchecksum+=((unsigned char)(buffer[startoffset+totbytes-3])); oldchecksum=oldchecksum <<8;
-	oldchecksum+=((unsigned char)(buffer[startoffset+totbytes-4])); 
+	oldchecksum+=((unsigned char)(buffer[startoffset+totbytes-4]));
 	oldchecksum-=checksum32;
 	buffer[startoffset+totbytes-4]=oldchecksum%256; oldchecksum=oldchecksum >> 8;
 	buffer[startoffset+totbytes-3]=oldchecksum%256; oldchecksum=oldchecksum >> 8;
@@ -3140,34 +3141,34 @@ void hd24fs::savedriveinfo()
 	}
 #if (HD24FSDEBUG==1)
 	cout << "FSTFIX" << endl;
-#endif	
+#endif
 	this->fstfix(sector_diskinfo,512); // sector is now once again in native format
 
 #if (HD24FSDEBUG==1)
 	cout << "set checksum" << endl;
-#endif	
-	this->setsectorchecksum(sector_diskinfo,0,driveinfosector,1);     
+#endif
+	this->setsectorchecksum(sector_diskinfo,0,driveinfosector,1);
 #if (HD24FSDEBUG==1)
 	cout << "write sectors" << endl;
-#endif	
+#endif
 	this->writesectors(this->devhd24,
 			driveinfosector,
 			sector_diskinfo,1);
-	
+
 #if (HD24FSDEBUG==1)
 	cout << "unfix" << endl;
-#endif	
+#endif
 	this->fstfix(sector_diskinfo,512); // sector is now in 'fixed' format
 #if (HD24FSDEBUG==1)
 	cout << "commit" << endl;
-#endif	
+#endif
 	this->commit();
 }
 
 void hd24fs::setname(unsigned char* namebuf,string newname,__uint32 shortnameoff,__uint32 longnameoff)
 {
-	/** Used for setting song/project/drive names 
-            Long name is up to 64 characters; short name 
+	/** Used for setting song/project/drive names
+            Long name is up to 64 characters; short name
             is up to 10 chars.
         */
 #if (HD24FSDEBUG==1)
@@ -3176,11 +3177,11 @@ void hd24fs::setname(unsigned char* namebuf,string newname,__uint32 shortnameoff
 		<< "newname=" << newname << ","
 		<< "shortnameoff="<<shortnameoff << ","
 		<< "longnameoff=" << longnameoff <<");" << endl;
-#endif		
+#endif
 	bool foundzero=false;
-	for (__uint32 i=0;i<64;i++) 
+	for (__uint32 i=0;i<64;i++)
 	{
-		if (!foundzero) 
+		if (!foundzero)
 		{
 			namebuf[longnameoff+i]=newname.c_str()[i];
 			if (namebuf[longnameoff+i]==0) {
@@ -3190,21 +3191,21 @@ void hd24fs::setname(unsigned char* namebuf,string newname,__uint32 shortnameoff
 #endif
 			}
 		}
-		else 
+		else
 		{
 			namebuf[longnameoff+i]=0;
 		}
 	}
 	// Now set FST 1.0 short name
-	unsigned char* target=namebuf+shortnameoff;	
+	unsigned char* target=namebuf+shortnameoff;
 	foundzero=false;
 	__uint32 count=0;
-	for (__uint32 i=0;i<10;i++) 
+	for (__uint32 i=0;i<10;i++)
 	{
 		if (!foundzero)
 		{
 			target[count]=newname.c_str()[i];
-			if (target[count]==0) 	
+			if (target[count]==0)
 			{
 				foundzero=true;
 			}
@@ -3213,10 +3214,10 @@ void hd24fs::setname(unsigned char* namebuf,string newname,__uint32 shortnameoff
 		{
 			target[count]=0x20; /* short name is filled out
 					       with spaces */
-					
+
 		}
 		count++;
-		if (count==8) 
+		if (count==8)
 		{
 			count=0;
 			target+=10;
@@ -3235,21 +3236,21 @@ void hd24fs::savedriveusage()
 	this->writesectors(this->devhd24,
 			driveusagesector,
 			sectors_driveusage,totsectors);
-	
+
 	this->fstfix(sectors_driveusage,totsectors*512); // sector is now in 'fixed' format
 #if (HD24FSDEBUG==1)
 	cout << "free cluster count=" << freeclustercount() << endl;
 #endif
 	unsigned char* bootrec=readbootinfo();
-	// update FSINFO_FREE_CLUSTERS_ON_DISK	
-	
+	// update FSINFO_FREE_CLUSTERS_ON_DISK
+
 	Convert::setint32(bootrec,FSINFO_FREE_CLUSTERS_ON_DISK,freeclustercount());
 	fstfix(bootrec,512); // convert back into native format
 
 	/* Calculate the proper checksum for the bootinfo */
 	setsectorchecksum(bootrec,
 		0 /* startoffset */,
-		0 /* sector */, 
+		0 /* sector */,
 		1 /*sectorcount */
 	);
 	this->writesectors(this->devhd24, 0,bootrec,1);
@@ -3267,18 +3268,18 @@ __uint32 hd24fs::writesuperblock(__uint32 lastsec)
 	// fs size=0x77+7*99
 	// so minimum usable drive is 0x1397f6+0x480+(0x77+(7*99*99))
 	// =0x14a8ec sectors.
-	// Sectors are counted from base 0 
+	// Sectors are counted from base 0
 	// so last sector num must be at least 0x14a8ec-1
 	if (lastsec<0x14a8eb)
 	{
-		// drive is smaller than the minimum needed for 
+		// drive is smaller than the minimum needed for
 		// storing at least 1 audio block.
 		return RESULT_FAIL;
 	}
 	unsigned char superblock[512];
 	useinternalboot(superblock,lastsec); // this automatically sets sector checksum
 	writesectors(this->devhd24,0,&superblock[0],1);
-#if (HD24FSDEBUG_QUICKFORMAT==1)	
+#if (HD24FSDEBUG_QUICKFORMAT==1)
 	cout << "Writing superblock." << endl;
 	hd24utils::dumpsector((const char*)superblock);
 
@@ -3287,8 +3288,8 @@ __uint32 hd24fs::writesuperblock(__uint32 lastsec)
 	force_reload();
 
 	readbootinfo();
-	
-#if (HD24FSDEBUG_CLUSTERddCALC==1)	
+
+#if (HD24FSDEBUG_CLUSTERddCALC==1)
 	cout << "Displaying sector after reload." << endl;
 	hd24utils::dumpsector((const char*)sector_boot);
 #endif
@@ -3309,7 +3310,7 @@ void hd24fs::force_reload()
 #if (HD24FSDEBUG==1)
 	cout << "Free diskinfo mem" << endl;
 #endif
-	if (sector_diskinfo!=NULL) 
+	if (sector_diskinfo!=NULL)
 	{
 		memutils::myfree("sectors_diskinfo",sector_diskinfo);
 		sector_diskinfo=NULL;
@@ -3338,7 +3339,7 @@ void hd24fs::force_reload()
 		memutils::myfree("sectors_songusage",sectors_songusage);
 		sectors_songusage=NULL;
 	};
-		
+
 }
 __uint32 hd24fs::writedriveinfo()
 {
@@ -3358,7 +3359,7 @@ __uint32 hd24fs::writedriveinfo()
 	}
 	hd24project* firstproject=createproject("Proj Name");
 	memutils::myfree("firstproject",firstproject);
-	
+
 	if (sector_diskinfo!=NULL) {
 		memutils::myfree("sector_diskinfo",sector_diskinfo);
 		sector_diskinfo=NULL; // force re-read
@@ -3371,7 +3372,7 @@ __uint32 hd24fs::writedriveinfo()
 	readdiskinfo();
 	Convert::setint32(sector_diskinfo,DRIVEINFO_LASTPROJ,psec);
 	savedriveinfo();
-	
+
 	return RESULT_SUCCESS;
 }
 
@@ -3383,12 +3384,12 @@ __uint32 hd24fs::writeemptysongusagetable()
 	{
 		return RESULT_FAIL;
 	}
-	__uint32 sectornum=2; 
-	__uint32 sectorcount=3; 
+	__uint32 sectornum=2;
+	__uint32 sectorcount=3;
 	fstfix(buffer,sectorcount*512);
 	setsectorchecksum(buffer,
 		0 /* startoffset */,
-		sectornum /* sector */, 
+		sectornum /* sector */,
 		sectorcount /*sectorcount */
 	);
 	this->writesectors(this->devhd24,
@@ -3406,18 +3407,18 @@ __uint32 hd24fs::writedriveusage()
 		memutils::myfree("sectors_driveusage",sectors_driveusage);
 		sectors_driveusage=NULL;
 	}
-	
+
 	unsigned char* buffer=resetdriveusage();
 	if (buffer==NULL)
 	{
 		return RESULT_FAIL;
 	}
-	__uint32 sectornum=5; 
-	__uint32 sectorcount=15; 
+	__uint32 sectornum=5;
+	__uint32 sectorcount=15;
 	fstfix(buffer,sectorcount*512);
 	setsectorchecksum(buffer,
 		0 /* startoffset */,
-		sectornum /* sector */, 
+		sectornum /* sector */,
 		sectorcount /*sectorcount */
 	);
 
@@ -3426,7 +3427,7 @@ __uint32 hd24fs::writedriveusage()
 			buffer,
 			sectorcount);
 	fstfix(buffer,sectorcount*512);
-	
+
 	return RESULT_SUCCESS;
 }
 
@@ -3437,17 +3438,17 @@ __uint32 hd24fs::quickformat(char* message)
 	// for this to work.
 	// Safety confirmations etc. are considered to be the
 	// responsibility of the caller.
-	highestFSsectorwritten=0; // reset 
+	highestFSsectorwritten=0; // reset
 #if (HD24FSDEBUG==1)
 	cout << "hd24fs::quickformat()" << endl;
 #endif
-	
+
 	gotlastsectornum=false; // force re-finding last sector num
 	int lastsecerror=0;
 	__uint32 lastsec=getlastsectornum(&lastsecerror);
-	
+
 	formatting=true;
-	
+
 	if (lastsec==0)
 	{
 		if (message!=NULL) strcpy(message,(const char*)&"Lastsec=0");
@@ -3498,18 +3499,18 @@ __uint32 hd24fs::quickformat(char* message)
 	return lastsec;
 }
 
-void hd24fs::setprojectsectornum(int i,__uint32 sector) 
+void hd24fs::setprojectsectornum(int i,__uint32 sector)
 {
 	getsector_diskinfo();
-	Convert::setint32(sector_diskinfo, 
+	Convert::setint32(sector_diskinfo,
 		DRIVEINFO_PROJECTLIST + ((i - 1) * 4),sector);
-		
+
 	return;
 }
 
-__uint32 hd24fs::deleteproject(__sint32 projid) 
+__uint32 hd24fs::deleteproject(__sint32 projid)
 {
-	if (projid<1) 
+	if (projid<1)
 	{
 		/* Illegal project id;
                    project IDs are set in base 1. */
@@ -3521,7 +3522,7 @@ __uint32 hd24fs::deleteproject(__sint32 projid)
 
 	if (pcount<=1)
 	{
-		/* Attempt to delete last project on drive- 
+		/* Attempt to delete last project on drive-
 		   not allowed, a drive must always contain
 		   at least 1 project */
 		return RESULT_FAIL;
@@ -3536,7 +3537,7 @@ __uint32 hd24fs::deleteproject(__sint32 projid)
 	__uint32 currsongcount=projtodel->songcount();
 	if (currsongcount>0)
 	{
-		for (__uint32 j=1; j<=currsongcount;j++) 
+		for (__uint32 j=1; j<=currsongcount;j++)
 		{
 			projtodel->deletesong(1); // songs will shift
 			projtodel->save();
@@ -3548,7 +3549,7 @@ __uint32 hd24fs::deleteproject(__sint32 projid)
 	if (projid<99)
 	{
 	        /* When project 99 is deleted no shifting is needed */
-		for (__uint32 i=projid;i<99;i++) 
+		for (__uint32 i=projid;i<99;i++)
 		{
 			setprojectsectornum(i,getprojectsectornum(i+1));
 		}
@@ -3558,8 +3559,8 @@ __uint32 hd24fs::deleteproject(__sint32 projid)
 
 	Convert::setint32(sector_diskinfo,DRIVEINFO_PROJECTCOUNT,pcount-1);
 
-	/* Set 'last accessed project' to first in list 
-       	   (the project being deleted needs to be accessed 
+	/* Set 'last accessed project' to first in list
+       	   (the project being deleted needs to be accessed
             prior to deletion so this must always be updated)
         */
 	Convert::setint32(sector_diskinfo, DRIVEINFO_LASTPROJECT,getprojectsectornum(1));
@@ -3581,4 +3582,3 @@ void hd24fs::write_disable()
 {
 	this->writeprotected=true;
 }
-
