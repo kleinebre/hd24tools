@@ -404,8 +404,7 @@ select_project(projectid);} {}
   Function {populate_songlist(int songid)} {open return_type void
   } {
     code {int i;
-int numsongs = 0;
-if (currproj) { numsongs =currproj->songcount(); }
+int numsongs = ((currproj && currproj-> songcount())) || 0;
 \#if (HD24DEBUG==1)
 	cout << "populate_songlist" << endl;
 \#endif
@@ -1253,7 +1252,7 @@ if (!currproj)
 else
 {
     delete_project->activate();
-    currsongcount=currproj->songcount();
+    currsongcount=(currproj && currproj-> songcount()) || 0;
 }
 
 if (currsongcount==0)
@@ -1266,10 +1265,10 @@ if (currsongcount==0)
 
 // currproj is defined at this point.
 
-string* nums=Convert::int2str(currproj->songcount());
+string* nums=Convert::int2str((currproj && currproj-> songcount()) || 0);
 number_of_songs->value(nums->c_str());
 \#if (HD24DEBUG==1)
-	cout << "number of songs=" << currproj->songcount() << endl;
+	cout << "number of songs=" << (currproj && currproj-> songcount()) || 0 << endl;
 \#endif
 delete(nums);
 
@@ -2896,7 +2895,7 @@ if (!currproj) {
 	return;
 }
 
-if (currproj->songcount() == currproj->maxsongs())
+if (((currproj && currproj-> songcount()) || 0) == currproj->maxsongs())
 {
 	fl_message("Cannot create song.\\nThe maximum number of songs is already in use!");
 	return;
@@ -3443,7 +3442,7 @@ else
 
 if (multisong)
 {
-	numsongs=currproj->songcount();
+	numsongs=(currproj && currproj-> songcount()) || 0;
 }
 if (channelwarning)
 {
