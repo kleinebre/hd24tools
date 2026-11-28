@@ -26,9 +26,10 @@ use hd24_rust::{
     import_wav_to_track, normalize_directory_path, plan_copy, read_track_list,
     recover_orphan_clusters, recover_song_from_power_failure, save_drive_image, save_header_file,
     set_last_project, set_last_song, set_project_name, set_song_length, set_song_locate_point,
-    set_song_locate_position, set_song_name, set_song_sample_rate, set_song_write_protected,
-    set_volume_name, sort_project_songs, stripe_smpte_track,
+    set_song_locate_position, set_song_name, set_song_sample_rate, set_song_track_slip,
+    set_song_write_protected, set_volume_name, sort_project_songs, stripe_smpte_track,
 };
+use std::collections::HashMap;
 use std::env;
 use std::ffi::CStr;
 use std::path::{Path, PathBuf};
@@ -138,6 +139,7 @@ static TRANSFER_SETTINGS: OnceLock<Mutex<TransferSettings>> = OnceLock::new();
 static TRANSFER_RUN: OnceLock<Mutex<TransferRunState>> = OnceLock::new();
 static ACTIVE_TRANSFER: OnceLock<Mutex<Option<TransferController>>> = OnceLock::new();
 static PLAYBACK: OnceLock<Mutex<Option<PlaybackSession>>> = OnceLock::new();
+static PENDING_TRACK_SLIPS: OnceLock<Mutex<HashMap<PendingSlipKey, i32>>> = OnceLock::new();
 static AUDIO_BACKEND_KIND: OnceLock<AudioBackendKind> = OnceLock::new();
 
 #[derive(Clone, Debug, Default)]
@@ -155,12 +157,103 @@ struct PlaybackSession {
     kind: AudioBackendKind,
 }
 
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+struct PendingSlipKey {
+    path: PathBuf,
+    project: usize,
+    song: usize,
+    track: usize,
+}
+
 fn playback_sessions() -> MutexGuard<'static, Option<PlaybackSession>> {
     let mutex = PLAYBACK.get_or_init(|| Mutex::new(None));
     match mutex.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     }
+}
+
+fn pending_slips() -> MutexGuard<'static, HashMap<PendingSlipKey, i32>> {
+    let mutex = PENDING_TRACK_SLIPS.get_or_init(|| Mutex::new(HashMap::new()));
+    match mutex.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+fn pending_slip_snapshot() -> HashMap<PendingSlipKey, i32> {
+    pending_slips().clone()
+}
+
+fn pending_track_slip(path: &Path, project: usize, song: usize, track: usize) -> Option<i32> {
+    let key = PendingSlipKey {
+        path: path.to_path_buf(),
+        project,
+        song,
+        track,
+    };
+    pending_slips().get(&key).copied()
+}
+
+fn queue_pending_track_slip(path: &Path, project: usize, song: usize, track: usize, samples: i32) {
+    let key = PendingSlipKey {
+        path: path.to_path_buf(),
+        project,
+        song,
+        track,
+    };
+    pending_slips().insert(key, samples);
+}
+
+fn effective_track_slips(path: &Path, project: usize, song: usize, stored: &[i32]) -> Vec<i32> {
+    let mut slips = stored.to_vec();
+    let pending = pending_slip_snapshot();
+    for (key, samples) in pending {
+        if key.path == path
+            && key.project == project
+            && key.song == song
+            && let Some(slip) = slips.get_mut(key.track)
+        {
+            *slip = samples;
+        }
+    }
+    slips
+}
+
+fn flush_pending_track_slips() {
+    let entries: Vec<(PendingSlipKey, i32)> = pending_slip_snapshot().into_iter().collect();
+    let mut written = Vec::new();
+    let mut errors = Vec::new();
+    for (key, samples) in entries {
+        match set_song_track_slip(&key.path, key.project, key.song, key.track, samples) {
+            Ok(_) => written.push(key),
+            Err(error) => errors.push(format!("track {}: {error}", key.track + 1)),
+        }
+    }
+    if errors.is_empty() && written.is_empty() {
+        return;
+    }
+    let mut paths = Vec::new();
+    {
+        let mut pending = pending_slips();
+        for key in &written {
+            pending.remove(key);
+            if !paths.contains(&key.path) {
+                paths.push(key.path.clone());
+            }
+        }
+    }
+    for path in paths {
+        refresh_catalog(&path);
+    }
+    if errors.is_empty() {
+        return;
+    }
+    set_output(
+        "status_message",
+        &format!("Cannot save track slips: {}", errors.join("; ")),
+    );
+    update_snapshot();
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -416,6 +509,12 @@ fn install_jack_session_after_stop(
 }
 
 fn playback_stop() -> Result<(), AudioBackendError> {
+    let result = playback_stop_inner();
+    flush_pending_track_slips();
+    result
+}
+
+fn playback_stop_inner() -> Result<(), AudioBackendError> {
     let available = jack_available();
     let requested = requested_audio_backend();
     let Some(mut session) = playback_sessions().take() else {
@@ -540,6 +639,30 @@ fn replace_session_renderer(
     let mut current = renderer_lock(session)?;
     *current = std::mem::replace(&mut *incoming, PlaybackRenderer::idle());
     Ok(())
+}
+
+fn reload_playback_renderer(
+    path: &Path,
+    project: usize,
+    song: usize,
+    slips: &[i32],
+) -> Result<(), String> {
+    let mut renderer =
+        PlaybackRenderer::open(path, project, song).map_err(|error| error.to_string())?;
+    for (track, samples) in slips.iter().enumerate() {
+        renderer.set_track_slip(track, *samples);
+    }
+    let sessions = playback_sessions();
+    let Some(session) = sessions.as_ref() else {
+        return Ok(());
+    };
+    let state = renderer_lock(session)
+        .map_err(|error| error.to_string())?
+        .recorder();
+    renderer.set_recorder_state(state);
+    renderer.set_mixer(mixer::state());
+    let incoming = Arc::new(Mutex::new(renderer));
+    replace_session_renderer(session, &incoming).map_err(|error| error.to_string())
 }
 
 fn renderer_state_from_ui(renderer: &PlaybackRenderer) -> hd24_rust::RecorderState {
@@ -690,7 +813,7 @@ fn playback_sync_recorder() {
     let Ok(mut renderer) = renderer_lock(session) else {
         return;
     };
-    let state = renderer_state_from_ui(&renderer);
+    let state = recorder::state();
     renderer.set_recorder_state(state);
 }
 
@@ -1435,8 +1558,28 @@ fn build_project_song_tab() {
         "Transport support is not ported yet.",
     );
 
-    let mut write_protected = button::CheckButton::default()
+    let mut track_slip = menu::Choice::default()
         .with_pos(155, 320)
+        .with_size(215, 20)
+        .with_label("Track slip:");
+    track_slip.set_id("song_track_slip");
+    track_slip.set_down_frame(enums::FrameType::BorderBox);
+    track_slip.set_label_size(12);
+    track_slip.set_text_size(12);
+    track_slip.set_callback(|_| update_track_slip_controls());
+    track_slip.deactivate();
+
+    let mut edit_track_slip = button::Button::default()
+        .with_pos(370, 320)
+        .with_size(85, 20)
+        .with_label("Edit...");
+    edit_track_slip.set_id("song_edit_track_slip");
+    edit_track_slip.set_label_size(12);
+    edit_track_slip.set_callback(|_| edit_track_slip_ui());
+    edit_track_slip.deactivate();
+
+    let mut write_protected = button::CheckButton::default()
+        .with_pos(155, 350)
         .with_size(20, 25)
         .with_label("Song is write protected");
     write_protected.set_id("song_write_protected");
@@ -1447,7 +1590,7 @@ fn build_project_song_tab() {
     write_protected.deactivate();
 
     let mut song_messages = output::Output::default()
-        .with_pos(155, 345)
+        .with_pos(155, 380)
         .with_size(440, 40)
         .with_label("Recovery messages:");
     song_messages.set_id("song_messages");
@@ -4085,6 +4228,179 @@ fn write_protect_confirmed(choice: Option<i32>) -> bool {
     choice == Some(0)
 }
 
+fn update_track_slip_controls() {
+    let active = choice_value_opt("song_track_slip").is_some();
+    for id in [
+        "song_edit_track_slip",
+        "song_track_slip_minus",
+        "song_track_slip_reset",
+        "song_track_slip_plus",
+    ] {
+        set_button_active(id, active);
+    }
+}
+
+fn populate_track_slips(song: &SongCatalog) {
+    let Some(mut choice) = app::widget_from_id::<menu::Choice>("song_track_slip") else {
+        return;
+    };
+    choice.clear();
+    for (index, slip) in song.track_slips.iter().enumerate() {
+        choice.add_choice(&track_slip_edit::label(
+            index + 1,
+            *slip,
+            song.effective_rate(),
+        ));
+    }
+    if song.track_slips.is_empty() {
+        choice.deactivate();
+        return;
+    }
+    choice.activate();
+    choice.set_value(0);
+}
+
+fn refresh_track_slip_widgets(project_index: usize, song_index: usize, track: usize) {
+    let Some(catalog) = stored_catalog() else {
+        return;
+    };
+    let song = catalog
+        .projects
+        .get(project_index)
+        .and_then(|project| project.songs.get(song_index - 1));
+    if let Some(song) = song {
+        let mut song = song.clone();
+        song.track_slips = effective_track_slips(
+            &catalog.path,
+            project_index + 1,
+            song_index,
+            &song.track_slips,
+        );
+        populate_track_slips(&song);
+    }
+    if let Some(mut choice) = app::widget_from_id::<menu::Choice>("song_track_slip") {
+        choice.set_value((track - 1) as i32);
+    }
+    update_track_slip_controls();
+    update_snapshot();
+}
+
+fn edit_track_slip_ui() {
+    let Some((catalog, project_index, song_index, song)) = selected_song("edit track slip") else {
+        return;
+    };
+    let Some(track) = choice_value_opt("song_track_slip") else {
+        return;
+    };
+    let Some(samples) = pending_track_slip(&catalog.path, project_index + 1, song_index, track)
+        .or_else(|| song.track_slips.get(track).copied())
+    else {
+        return;
+    };
+    if song.write_protected {
+        set_output("status_message", "Song is write protected");
+        return;
+    }
+    let Some(samples) = track_slip_edit::show(track + 1, samples, song.effective_rate()) else {
+        return;
+    };
+    set_track_slip(track + 1, samples);
+}
+
+fn track_slip_step_samples(rate: u32) -> i32 {
+    i32::try_from((hd24_rust::track_slip_rate(rate) / 4000).max(1)).unwrap_or(1)
+}
+
+fn reset_selected_track_slip() {
+    let Some(track) = choice_value_opt("song_track_slip") else {
+        return;
+    };
+    set_track_slip(track + 1, 0);
+}
+
+fn step_selected_track_slip(direction: i32) {
+    let Some((catalog, project_index, song_index, song)) = selected_song("step track slip for")
+    else {
+        set_output("status_message", "No song selected");
+        return;
+    };
+    let Some(track) = choice_value_opt("song_track_slip") else {
+        return;
+    };
+    let Some(current) = pending_track_slip(&catalog.path, project_index + 1, song_index, track)
+        .or_else(|| song.track_slips.get(track).copied())
+    else {
+        return;
+    };
+    let step = track_slip_step_samples(song.effective_rate()).saturating_mul(direction);
+    set_track_slip(track + 1, current.saturating_add(step));
+}
+
+fn set_track_slip(track: usize, samples: i32) {
+    // TODO: ignore track slip edits while recording is active, once recording is supported.
+    let Some((catalog, project_index, song_index, song)) = selected_song("set track slip for")
+    else {
+        set_output("status_message", "No song selected");
+        return;
+    };
+    if track == 0 || track > song.track_slips.len() {
+        set_output("status_message", "Invalid track number");
+        return;
+    }
+    if song.write_protected {
+        set_output("status_message", "Song is write protected");
+        return;
+    }
+    if write_mode_error().is_some() {
+        set_output("status_message", "Drive is read-only");
+        return;
+    }
+    let limit = hd24_rust::track_slip_limit(song.effective_rate());
+    let samples = samples.clamp(-limit, limit);
+    let playing = playback_is_playing();
+    if !playing {
+        if let Err(error) = set_song_track_slip(
+            &catalog.path,
+            project_index + 1,
+            song_index,
+            track - 1,
+            samples,
+        ) {
+            set_output("status_message", &format!("Cannot set track slip: {error}"));
+            return;
+        }
+        refresh_catalog(&catalog.path);
+    }
+    if playing {
+        queue_pending_track_slip(
+            &catalog.path,
+            project_index + 1,
+            song_index,
+            track - 1,
+            samples,
+        );
+    }
+    let slips = effective_track_slips(
+        &catalog.path,
+        project_index + 1,
+        song_index,
+        &song.track_slips,
+    );
+    set_output(
+        "status_message",
+        &format!("Track {track} slip: {samples} samples"),
+    );
+    refresh_track_slip_widgets(project_index, song_index, track);
+    if let Err(error) =
+        reload_playback_renderer(&catalog.path, project_index + 1, song_index, &slips)
+    {
+        set_output(
+            "status_message",
+            &format!("Cannot refresh playback: {error}"),
+        );
+        update_snapshot();
+    }
+}
 fn update_song_write_protection() {
     let Some(widget) = app::widget_from_id::<button::CheckButton>("song_write_protected") else {
         return;
@@ -4376,8 +4692,11 @@ fn refresh_song_info() {
     set_button_active("song_delete", true);
     set_button_active("song_go_locate", true);
     set_button_active("song_edit_locate", true);
+    set_button_active("song_edit_track_slip", true);
     populate_locate_points(&song.locate_points);
+    populate_track_slips(song);
     update_locate_controls();
+    update_track_slip_controls();
     let wamples = song.locate_point_wamples.last().copied().unwrap_or(0);
     recorder::set_song_with_locate_points(
         &song.name,
@@ -4407,7 +4726,19 @@ fn clear_song_info() {
     set_button_active("song_delete", false);
     set_button_active("song_go_locate", false);
     set_button_active("song_edit_locate", false);
+    for id in [
+        "song_edit_track_slip",
+        "song_track_slip_minus",
+        "song_track_slip_reset",
+        "song_track_slip_plus",
+    ] {
+        set_button_active(id, false);
+    }
     if let Some(mut choice) = app::widget_from_id::<menu::Choice>("song_locate_points") {
+        choice.clear();
+        choice.deactivate();
+    }
+    if let Some(mut choice) = app::widget_from_id::<menu::Choice>("song_track_slip") {
         choice.clear();
         choice.deactivate();
     }
@@ -4595,6 +4926,7 @@ fn apply_command(command: Command) {
         }
         Command::CopySplit(bytes) => set_copy_split(bytes),
         Command::CopyMix(selection) => set_copy_mix(selection),
+        Command::TrackSlip(track, samples) => set_track_slip(track, samples),
         Command::Recorder(command) => apply_recorder_command(command),
         Command::Mixer(command) => apply_mixer_command(command),
         Command::State => {}
@@ -4635,15 +4967,21 @@ fn apply_recorder_command(command: RecorderCommand) {
             if let Err(error) = recorder::set_arm(track as usize - 1, armed) {
                 set_output("status_message", &format!("Cannot arm track: {error}"));
             }
+            playback_sync_recorder();
         }
         RecorderCommand::ArmToggle(track) => {
             if let Err(error) = recorder::toggle_arm(track as usize - 1) {
                 set_output("status_message", &format!("Cannot arm track: {error}"));
             }
+            playback_sync_recorder();
         }
-        RecorderCommand::ArmAll(armed) => recorder::set_all_armed(armed),
+        RecorderCommand::ArmAll(armed) => {
+            recorder::set_all_armed(armed);
+            playback_sync_recorder();
+        }
         RecorderCommand::ArmRange(start, end, armed) => {
             recorder::set_arm_range(start as usize - 1, end as usize - 1, armed);
+            playback_sync_recorder();
         }
         RecorderCommand::Jog(delta) => {
             recorder::jog(delta);
@@ -4778,6 +5116,20 @@ fn snapshot_from_widgets() -> Snapshot {
     let song_count = project_index
         .and_then(|index| catalog.projects.get(index))
         .map_or(0, |project| project.songs.len());
+    let track_slips = match (project_index, song_index) {
+        (Some(project), Some(song)) => song
+            .checked_sub(1)
+            .and_then(|index| {
+                catalog
+                    .projects
+                    .get(project)
+                    .and_then(|project| project.songs.get(index))
+            })
+            .map_or_else(Vec::new, |entry| {
+                effective_track_slips(&catalog.path, project + 1, song, &entry.track_slips)
+            }),
+        _ => Vec::new(),
+    };
     let (audio_backend, audio_running) = playback_status();
     Snapshot {
         tab,
@@ -4786,6 +5138,7 @@ fn snapshot_from_widgets() -> Snapshot {
         song: song_index,
         project_count: catalog.projects.len(),
         song_count,
+        track_slips,
         transport: recorder::transport_label(),
         position_wample: recorder::position_wample(),
         loop_enabled: recorder::loop_enabled(),
@@ -4997,3 +5350,5 @@ mod settings;
 #[cfg(test)]
 #[path = "hd24connect/tests.rs"]
 mod tests;
+#[path = "hd24connect/track_slip_edit.rs"]
+mod track_slip_edit;

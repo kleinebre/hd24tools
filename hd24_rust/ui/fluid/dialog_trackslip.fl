@@ -1,0 +1,36 @@
+# data file for the Fltk User Interface Designer (fluid)
+version 1.0107 
+header_name {.h} 
+code_name {.cxx}
+class dialog_trackslip {open
+} {
+  Function {make_window()} {open
+  } {
+    Fl_Window editwindow {
+      label {Edit track slip} open
+      xywh {160 247 295 100} type Double color 52
+      modal visible
+    } {
+      Fl_Box track_label {
+        label {Track 01}
+        xywh {25 15 240 20} labelsize 12
+      }
+      Fl_Input value {
+        label {New value:}
+        xywh {150 45 70 20} labelsize 12 textsize 12
+      }
+      Fl_Button button_mode {
+        label Samples
+        xywh {225 45 60 20} labelsize 12 align 18
+      }
+      Fl_Button button_ok {
+        label OK
+        xywh {155 75 70 20} labelsize 12
+      }
+      Fl_Button button_cancel {
+        label Cancel
+        xywh {230 75 55 20} labelsize 12
+      }
+    }
+  }
+} 

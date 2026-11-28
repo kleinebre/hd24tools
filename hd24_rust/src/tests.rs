@@ -14,7 +14,7 @@ use crate::fst::{
     BitTable, DriveInfo, DriveUsageTable, FileAllocationEntry, FileAllocationTable,
     LOCATE_LOOP_END, LOCATE_PUNCH_IN, LOCATE_PUNCH_OUT, LOCATE_SONG_START, LocatePoint,
     ProjectInfo, SONG_INFO_BYTES, SUPERBLOCK_MAGIC, SUPERBLOCK_SIGNATURE, SongEntry,
-    SongEntryUsageTable, Superblock, WordSwapSource, swap_words_in_place,
+    SongEntryUsageTable, Superblock, WordSwapSource, swap_words_in_place, track_slip_limit,
 };
 use crate::raw::RawSectorSource;
 use crate::sector::{SECTOR_SIZE, SectorSource, buffer_sector_count, check_range};
@@ -839,6 +839,37 @@ fn song_entry_halves_logical_channels_at_high_sample_rates() {
 
     assert_eq!(song.sample_rate, 88_200);
     assert_eq!(song.logical_channels(), 8);
+}
+
+#[test]
+fn song_entry_track_slip_maps_logical_tracks_to_physical_slots() {
+    let mut buffer = [0u8; SONG_INFO_BYTES];
+    buffer[0x31] = 16;
+    buffer[0x34] = 0x00;
+    buffer[0x35] = 0xbb;
+    buffer[0x36] = 0x80;
+    buffer[0x58..0x5c].copy_from_slice(&480i32.to_be_bytes());
+    buffer[0x5c..0x60].copy_from_slice(&(-240i32).to_be_bytes());
+
+    let song = SongEntry::parse(&buffer);
+
+    assert_eq!(song.track_slip(0), 480);
+    assert_eq!(song.track_slip(1), -240);
+    assert_eq!(song.track_slip(8), 0);
+
+    buffer[0x34] = 0x01;
+    buffer[0x35] = 0x58;
+    buffer[0x36] = 0x88;
+    let high_rate = SongEntry::parse(&buffer);
+    assert_eq!(high_rate.track_slip(0), 480);
+    assert_eq!(high_rate.track_slip(1), 0);
+}
+
+#[test]
+fn track_slip_limit_follows_adatfs_millisecond_range() {
+    assert_eq!(track_slip_limit(48_000), 8_160);
+    assert_eq!(track_slip_limit(44_100), 7_497);
+    assert_eq!(track_slip_limit(0), 0);
 }
 
 #[test]

@@ -11,6 +11,8 @@ pub const SONG_INFO_SECTORS: u32 = 2;
 pub const SONG_INFO_BYTES: usize = SECTOR_SIZE * SONG_INFO_SECTORS as usize;
 /// Number of physical tracks tracked for slip.
 pub const SONG_MAX_TRACKS: usize = 24;
+/// Maximum track slip magnitude documented by ADATFS, in milliseconds.
+pub const TRACK_SLIP_LIMIT_MS: i32 = 170;
 /// Theoretical maximum number of audio blocks in a single song.
 pub const MAX_AUDIO_BLOCKS: u32 = 524_288;
 
@@ -27,7 +29,7 @@ pub(crate) const SAMPLE_RATE_OFFSET: usize = 0x34;
 const BIT_DEPTH_OFFSET: usize = 0x37;
 pub(crate) const SONG_LENGTH_OFFSET: usize = 0x38;
 pub(crate) const WRITE_PROTECT_OFFSET: usize = 0x3c;
-const TRACK_SLIP_OFFSET: usize = 0x58;
+pub(crate) const TRACK_SLIP_OFFSET: usize = 0x58;
 const LONG_NAME_OFFSET: usize = 0x3b8;
 const LONG_NAME_LEN: usize = 64;
 /// Offset of the long song name in the two-sector song entry.
@@ -71,6 +73,38 @@ const EMPTY_SONG_SECTOR: [u8; SECTOR_SIZE] = [
     0x74, 0x75, 0x4f, 0x20, 0x04, 0x04, 0x00, 0x00, 0x78, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 ];
+
+/// Playback sample rate used to interpret track slip values.
+pub fn track_slip_rate(sample_rate: u32) -> u32 {
+    if sample_rate >= 88_200 {
+        sample_rate / 2
+    } else {
+        sample_rate
+    }
+}
+
+/// Largest on-disk track slip for `sample_rate`, in samples.
+pub fn track_slip_limit(sample_rate: u32) -> i32 {
+    let rate = i64::from(track_slip_rate(sample_rate));
+    (i64::from(TRACK_SLIP_LIMIT_MS) * rate / 1000) as i32
+}
+
+/// Physical metadata slot holding the slip for a logical track.
+pub fn physical_track_slot(logical_track: usize, sample_rate: u32) -> Option<usize> {
+    if logical_track >= SONG_MAX_TRACKS {
+        return None;
+    }
+    let slot = if sample_rate >= 88_200 {
+        logical_track * 2
+    } else {
+        logical_track
+    };
+    if slot < SONG_MAX_TRACKS {
+        Some(slot)
+    } else {
+        None
+    }
+}
 
 /// Parsed song entry metadata (the first two sectors of a seven-sector entry).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -303,6 +337,17 @@ impl SongEntry {
             u32::from(self.physical_channels) / 2
         } else {
             u32::from(self.physical_channels)
+        }
+    }
+
+    /// Track slip for logical track `index`, in samples.
+    pub fn track_slip(&self, index: usize) -> i32 {
+        let Some(slot) = physical_track_slot(index, self.sample_rate) else {
+            return 0;
+        };
+        match self.track_slips.get(slot) {
+            Some(slip) => *slip,
+            None => 0,
         }
     }
 

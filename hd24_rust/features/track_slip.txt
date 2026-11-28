@@ -1,0 +1,22 @@
+With the audio before/after the song cursor now essentially
+always being present in cache, we can now implement track slip.
+We want this to be configurable by socket, but also want an UI.
+The track slip UI will be inspired by "Locate points" on the
+project/song tab; we will have
+- Label "Track slip"
+- A drop down which will contain a track slip entry for each logical track
+- The track slip entry contains "Track xx {+/-}yyy.z msec (abcde samples)"
+- Edit button will allow setting value as samples or msec in a dialog.
+- '-' and '+' buttons step the selected track by one quarter millisecond
+  (effective rate / 4000 samples), clamped to the ADATFS +/-170 ms range.
+  Holding either button repeats the step every one fifth second.
+- Reset button sets the selected track slip to zero.
+
+- On "ok" in the dialog the track slip entry for the song will be updated
+as per ADATFS.txt spec.
+- When reading wample for a channel, track slip offset will be added to
+  song cursor 
+- In a unit test with 2 identical sample-aligned sine wave tracks 
+  (e.g. sample rate/100 Hz) this should allow us to track slip the 2
+  waves so that they go in phase or out of phase with one another.
+

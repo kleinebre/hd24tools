@@ -30,6 +30,8 @@ pub struct SongCatalog {
     pub bit_depth: u32,
     /// Whether the song is marked write-protected.
     pub write_protected: bool,
+    /// Per-logical-track slip in samples, in song order.
+    pub track_slips: Vec<i32>,
     /// Locate-point labels in the same format as the C++ UI, including `END`.
     pub locate_points: Vec<String>,
     /// Raw eight-byte locate-point names, including the virtual `END` name.
@@ -40,6 +42,13 @@ pub struct SongCatalog {
     pub recorded_size_mb: u64,
     /// Allocated song size in mebibytes, rounded down like the C++ catalog.
     pub allocated_size_mb: u64,
+}
+
+impl SongCatalog {
+    /// Playback sample rate used by track-slip values.
+    pub fn effective_rate(&self) -> u32 {
+        crate::track_slip_rate(self.sample_rate)
+    }
 }
 
 /// Catalog display options controlled by the Tools > Options dialog.
@@ -456,6 +465,9 @@ fn song_catalog(song: &SongEntry, cluster_size_sectors: u64) -> SongCatalog {
         sample_rate: song.sample_rate,
         bit_depth: song.bit_depth_value(),
         write_protected: song.is_write_protected(),
+        track_slips: (0..song.logical_channels() as usize)
+            .map(|track| song.track_slip(track))
+            .collect(),
         locate_points,
         locate_point_names,
         locate_point_wamples,

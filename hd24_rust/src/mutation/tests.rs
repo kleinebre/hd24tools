@@ -6,7 +6,10 @@ use crate::format::{
 };
 use crate::fst::checksum::metadata_block_checksum_valid;
 use crate::fst::commit::commit_ok_sectors;
-use crate::fst::{DriveUsageTable, FileAllocationTable, LOCATE_POINT_COUNT, LOCATE_PUNCH_IN};
+use crate::fst::{
+    DriveUsageTable, FileAllocationTable, LOCATE_POINT_COUNT, LOCATE_PUNCH_IN, SONG_MAX_TRACKS,
+    track_slip_limit,
+};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -427,6 +430,95 @@ fn set_locate_point_rejects_invalid_index_and_truncates_long_names() {
         set_song_locate_point_on_source(&mut fst, 1, 1, LOCATE_POINT_COUNT, position, "ABC"),
         Err(SectorError::InvalidMetadata(_))
     ));
+}
+
+#[test]
+fn sets_song_track_slip_in_metadata_and_catalog() {
+    let path = TempPath::new("mutation_track_slip");
+    create_smart_hd24_image(path.path(), &FormatParams::new(MIN_TOTAL_SECTORS), false).unwrap();
+    create_song(path.path(), 1, "Slipped", 48_000, 4).unwrap();
+
+    assert_eq!(set_song_track_slip(path.path(), 1, 1, 1, 480).unwrap(), 480);
+    let (_, song, _, _) = song_metadata(path.path(), 1);
+    assert_eq!(song.track_slips[1], 480);
+    assert_eq!(song.track_slip(1), 480);
+    let catalog = DriveCatalog::open(path.path(), OpenMode::ReadOnly).unwrap();
+    assert_eq!(catalog.projects[0].songs[0].track_slips[1], 480);
+
+    assert_eq!(
+        set_song_track_slip(path.path(), 1, 1, 2, -240).unwrap(),
+        -240
+    );
+    let (_, song, _, _) = song_metadata(path.path(), 1);
+    assert_eq!(song.track_slips[2], -240);
+}
+
+#[test]
+fn track_slip_is_clamped_and_rejects_invalid_targets() {
+    let path = TempPath::new("mutation_track_slip_limits");
+    create_smart_hd24_image(path.path(), &FormatParams::new(MIN_TOTAL_SECTORS), false).unwrap();
+    create_song(path.path(), 1, "Limits", 48_000, 4).unwrap();
+
+    assert_eq!(
+        set_song_track_slip(path.path(), 1, 1, 0, 99_999).unwrap(),
+        track_slip_limit(48_000)
+    );
+    let (_, positive, _, _) = song_metadata(path.path(), 1);
+    assert_eq!(positive.track_slips[0], track_slip_limit(48_000));
+
+    assert_eq!(
+        set_song_track_slip(path.path(), 1, 1, 0, -99_999).unwrap(),
+        -track_slip_limit(48_000)
+    );
+    let (_, song, _, _) = song_metadata(path.path(), 1);
+    assert_eq!(song.track_slips[0], -track_slip_limit(48_000));
+
+    let read_only = open_sector_source(path.path(), OpenMode::ReadOnly).unwrap();
+    let mut fst = WordSwapSource::new(read_only);
+    assert!(matches!(
+        set_song_track_slip_on_source(&mut fst, 0, 1, 0, 1),
+        Err(SectorError::InvalidMetadata(_))
+    ));
+    assert!(matches!(
+        set_song_track_slip_on_source(&mut fst, 1, 0, 0, 1),
+        Err(SectorError::InvalidMetadata(_))
+    ));
+    assert!(matches!(
+        set_song_track_slip_on_source(&mut fst, 1, 1, SONG_MAX_TRACKS, 1),
+        Err(SectorError::InvalidMetadata(_))
+    ));
+    assert!(matches!(
+        set_song_track_slip_on_source(&mut fst, 1, 1, 0, 1),
+        Err(SectorError::ReadOnly)
+    ));
+}
+
+#[test]
+fn track_slip_rejects_write_protected_song() {
+    let path = TempPath::new("mutation_track_slip_protected");
+    create_smart_hd24_image(path.path(), &FormatParams::new(MIN_TOTAL_SECTORS), false).unwrap();
+    create_song(path.path(), 1, "Locked", 48_000, 4).unwrap();
+    set_song_write_protected(path.path(), 1, 1, true).unwrap();
+
+    assert!(matches!(
+        set_song_track_slip(path.path(), 1, 1, 0, 480),
+        Err(SectorError::InvalidMetadata(_))
+    ));
+}
+
+#[test]
+fn high_rate_track_slip_updates_both_physical_slots() {
+    let path = TempPath::new("mutation_track_slip_high_rate");
+    create_smart_hd24_image(path.path(), &FormatParams::new(MIN_TOTAL_SECTORS), false).unwrap();
+    create_song(path.path(), 1, "High", 96_000, 2).unwrap();
+
+    set_song_track_slip(path.path(), 1, 1, 0, 480).unwrap();
+
+    let (_, song, _, _) = song_metadata(path.path(), 1);
+    assert_eq!(song.physical_channels, 4);
+    assert_eq!(song.track_slips[0], 480);
+    assert_eq!(song.track_slips[1], 480);
+    assert_eq!(song.track_slip(0), 480);
 }
 
 #[test]

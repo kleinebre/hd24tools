@@ -31,6 +31,8 @@ state, widgets, playback renderer and button visuals.
 - Track numbers: one-based, `1` through `24`.
 - Project and song numbers: one-based, parsed as integers.
 - Wamples: sample-frame offsets, parsed as unsigned integers.
+- Track-slip offsets: signed sample-frame offsets, parsed as signed integers and
+  clamped to the ADATFS +/-170 ms range at the selected song's effective rate.
 - Paths: the rest of the line after the required arguments; quoted paths are
   also accepted by `transfer-image` and `transfer-song`.
 - Mixer fader/pan values: finite decimal numbers. C++-style fader units are
@@ -49,6 +51,7 @@ state, widgets, playback renderer and button visuals.
 | `project <index>` | Select a one-based project. |
 | `song <index>` | Select a one-based song in the current project. |
 | `lengthen <wamples> <silence\|keep>` | Lengthen the selected song. `silence`/`1` appends silence; `keep`/`0` keeps existing audio. |
+| `track-slip <track> <samples>` | Set one logical track's signed sample offset, clamped to the ADATFS +/-170 ms range. Applies to playback immediately; during playback the metadata write waits until the transport stops. Requires read/write mode. |
 
 ### Drive and song files
 
@@ -147,6 +150,7 @@ project=1
 song=1
 projects=1
 songs=1
+track_slips=0,0
 transport=PLAY
 position_wample=65024
 loop_enabled=false
@@ -183,7 +187,9 @@ read/write open of a physical device falls back to read-only, so a `true` safety
 setting does not guarantee write access. Forced and header-overlaid sources are
 read-only recovery views; writable actions are refused while one is selected.
 `selected_channel` is zero-based; `mix-select` track arguments are one-based.
-`audio_backend` is `none` when no backend session is held. With `auto`, an idle
+`track_slips` is a comma-separated signed sample-offset list with one entry per
+logical track in the selected song, in track order; it is empty when no song is
+selected. `audio_backend` is `none` when no backend session is held. With `auto`, an idle
 JACK session can remain visible as `jack` after Stop; otherwise it reports the
 running backend's name (`null`, `portaudio` or `jack`). `audio_running` reports
 the backend state. `transfer_running` and `transfer_percent` follow active
@@ -216,7 +222,17 @@ Commands update the shared state and then refresh the generated widgets:
   later release sends no second command. Arming a range is inferred when the
   held track is unarmed; clearing is inferred when it is armed. The last range
   endpoints use the non-pressed `button_small_range.gif` highlight; other arm
-  buttons keep `button_small.gif`.
+   buttons keep `button_small.gif`.
+- `track-slip` applies the signed sample offset to the running playback renderer
+  immediately, rebuilds the Project/Song dropdown labels and reloads the catalog
+  when not playing. During playback the selected song metadata write is deferred
+  until the transport stops, so playback and the song cursor are untouched. At
+  88.2/96 kHz both physical slots for the logical track are updated. The value is
+  clamped to the ADATFS +/-170 ms range, and playback reads each track from the
+  song cursor shifted by its offset. The GUI `-` and `+` buttons use the same
+  command with a quarter-millisecond step (effective rate / 4000 samples), repeat
+  every fifth second while held, and clamp to the same limit; **Reset** sets the
+  selected track to zero.
 - `rec-jog` mirrors dragging the jog wheel: each pixel of horizontal movement
   seeks 300 wamples, clamped to the song bounds.
 - `rec-auto-input` and `rec-all-input` are independent monitoring flags. Input

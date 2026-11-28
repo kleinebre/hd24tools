@@ -6,7 +6,7 @@ use crate::audio::{AudioError, SongAudio};
 use crate::audio_backend::AudioSource;
 #[cfg(jack)]
 use crate::audio_backend::{JACK_TRACK_PORTS, JackRenderRequest};
-use crate::fst::WordSwapSource;
+use crate::fst::{WordSwapSource, physical_track_slot};
 use crate::mixer::MixerState;
 use crate::pcm::{decode_be_sample, encode_be_sample};
 use crate::recorder::RecorderState;
@@ -60,6 +60,8 @@ pub trait WampleSource: Send {
         let bytes = self.read_wample(track, wample)?;
         decode_be_sample(&bytes, bits).ok_or(PlaybackError::InvalidWample)
     }
+
+    fn set_track_slip(&mut self, _track: usize, _samples: i32) {}
 }
 
 #[derive(Default)]
@@ -266,6 +268,22 @@ impl WampleSource for SongWampleSource {
         self.audio.song().wamples
     }
 
+    fn set_track_slip(&mut self, track: usize, samples: i32) {
+        let rate = self.audio.song().sample_rate;
+        let Some(slot) = physical_track_slot(track, rate) else {
+            return;
+        };
+        let song = self.audio.song_mut();
+        if let Some(slip) = song.track_slips.get_mut(slot) {
+            *slip = samples;
+        }
+        if rate >= 88_200
+            && let Some(slip) = song.track_slips.get_mut(slot + 1)
+        {
+            *slip = samples;
+        }
+    }
+
     fn read_wample(&mut self, track: usize, wample: u32) -> Result<Vec<u8>, PlaybackError> {
         let sample = self.read_sample(track, wample)?;
         let mut bytes = vec![0u8; self.audio.bytes_per_sample()];
@@ -277,12 +295,33 @@ impl WampleSource for SongWampleSource {
 
     fn read_sample(&mut self, track: usize, wample: u32) -> Result<i32, PlaybackError> {
         let track_index = u32::try_from(track).map_err(|_| PlaybackError::InvalidTrack(track))?;
-        let (block_index, within) = self.block_position(wample)?;
-        if wample >= self.audio.song().wamples || block_index >= self.audio.required_blocks() {
+        let slip = i64::from(self.audio.song().track_slip(track));
+        let shifted = i64::from(wample) + slip;
+        if shifted < 0 {
             return Ok(0);
         }
-        self.blocks
-            .ensure_current(&self.audio, self.fst.inner_mut(), block_index)?;
+        let Ok(shifted) = u32::try_from(shifted) else {
+            return Ok(0);
+        };
+        let (block_index, within) = self.block_position(shifted)?;
+        if shifted >= self.audio.song().wamples || block_index >= self.audio.required_blocks() {
+            return Ok(0);
+        }
+        if slip == 0 {
+            self.blocks
+                .ensure_current(&self.audio, self.fst.inner_mut(), block_index)?;
+        }
+        if slip != 0 {
+            let (base_block_index, _) = self.block_position(wample)?;
+            if base_block_index < self.audio.required_blocks() {
+                self.blocks
+                    .ensure_current(&self.audio, self.fst.inner_mut(), base_block_index)?;
+            }
+        }
+        if self.blocks.bytes_for(block_index).is_none() {
+            self.blocks
+                .ensure_current(&self.audio, self.fst.inner_mut(), block_index)?;
+        }
         let bytes = self
             .blocks
             .bytes_for(block_index)
@@ -381,6 +420,10 @@ impl PlaybackRenderer {
 
     pub fn track_count(&self) -> usize {
         self.source.tracks()
+    }
+
+    pub fn set_track_slip(&mut self, track: usize, samples: i32) {
+        self.source.set_track_slip(track, samples);
     }
 
     pub fn meter_peaks(&self) -> Vec<f32> {

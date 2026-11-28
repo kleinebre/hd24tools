@@ -256,6 +256,7 @@ pub enum Command {
     CopyRange(Option<(u32, u32)>),
     CopySplit(Option<u64>),
     CopyMix(MixdownSelection),
+    TrackSlip(usize, i32),
     Recorder(RecorderCommand),
     Mixer(MixerCommand),
     State,
@@ -341,6 +342,8 @@ pub fn parse_command(line: &str) -> Result<Command, String> {
         "copy-range" => parse_copy_range(argument).map(Command::CopyRange),
         "copy-split" => parse_copy_split(argument).map(Command::CopySplit),
         "copy-mix" => parse_copy_mix(argument).map(Command::CopyMix),
+        "track-slip" => parse_track_i32(argument, "track-slip")
+            .map(|(track, samples)| Command::TrackSlip(track as usize, samples)),
         "play" | "rec-play" => Ok(Command::Recorder(RecorderCommand::Play)),
         "pause" | "rec-pause" => Ok(Command::Recorder(RecorderCommand::Pause)),
         "stop" | "rec-stop" => Ok(Command::Recorder(RecorderCommand::Stop)),
@@ -434,6 +437,7 @@ pub struct Snapshot {
     pub song: Option<usize>,
     pub project_count: usize,
     pub song_count: usize,
+    pub track_slips: Vec<i32>,
     pub transport: String,
     pub position_wample: u32,
     pub loop_enabled: bool,
@@ -474,6 +478,7 @@ impl Default for Snapshot {
             song: None,
             project_count: 0,
             song_count: 0,
+            track_slips: Vec::new(),
             transport: "STOP".to_owned(),
             position_wample: 0,
             loop_enabled: false,
@@ -531,8 +536,15 @@ impl Snapshot {
         let song = self
             .song
             .map_or_else(|| "none".to_owned(), |value| value.to_string());
+        let track_slips = self
+            .track_slips
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
         format!(
             "tab={}\ntab_visible={}\nproject={project}\nsong={song}\nprojects={}\nsongs={}\n\
+              track_slips={track_slips}\n\
               transport={}\nposition_wample={}\nloop_enabled={}\nset_locate={}\n\
               auto_input={}\nall_input={}\npeak_mode={}\n\
               peak_track_mode={}\nselected_channel={}\n\
@@ -988,6 +1000,11 @@ fn parse_track_parts<'a>(argument: &'a str, name: &str) -> Result<(&'a str, &'a 
 fn parse_track_bool(argument: &str, name: &str) -> Result<(u32, bool), String> {
     let (track, value) = parse_track_parts(argument, name)?;
     Ok((parse_track(track, name)?, parse_bool(value, name)?))
+}
+
+fn parse_track_i32(argument: &str, name: &str) -> Result<(u32, i32), String> {
+    let (track, value) = parse_track_parts(argument, name)?;
+    Ok((parse_track(track, name)?, parse_i32(value, name)?))
 }
 
 fn parse_track_range_bool(argument: &str, name: &str) -> Result<(u32, u32, bool), String> {

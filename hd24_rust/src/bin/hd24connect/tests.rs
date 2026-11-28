@@ -748,6 +748,7 @@ fn song(name: &str) -> SongCatalog {
         sample_rate: 48_000,
         bit_depth: 24,
         write_protected: false,
+        track_slips: vec![0, 0],
         locate_points: Vec::new(),
         locate_point_names: Vec::new(),
         locate_point_wamples: Vec::new(),
@@ -3863,6 +3864,16 @@ fn project_song_tab_matches_fluid_controls() {
         assert!(app::widget_from_id::<button::Button>("song_lengthen").is_none());
         assert!(app::widget_from_id::<button::Button>("song_recover_orphans").is_none());
 
+        let go = app::widget_from_id::<button::Button>("song_go_locate").unwrap();
+        let slip = app::widget_from_id::<menu::Choice>("song_track_slip").unwrap();
+        let edit = app::widget_from_id::<button::Button>("song_edit_track_slip").unwrap();
+        let protected = app::widget_from_id::<button::CheckButton>("song_write_protected").unwrap();
+        let messages = app::widget_from_id::<output::Output>("song_messages").unwrap();
+        assert_eq!(slip.y(), go.y() + 25);
+        assert_eq!(edit.y(), slip.y());
+        assert!(protected.y() > slip.y());
+        assert!(messages.y() > protected.y());
+
         let hint = app::widget_from_id::<fltk::widget::Widget>("song_duration_hint").unwrap();
         let (label_width, _) = hint.measure_label();
         assert!(
@@ -4949,6 +4960,282 @@ fn applying_locate_edit_result_updates_song_metadata() {
         let from = app::widget_from_id::<menu::Choice>("copy_from").unwrap();
         assert_eq!(from.value(), expected);
         apply_command(Command::DriveSafety(false));
+    });
+}
+
+#[test]
+fn track_slip_edit_dialog_matches_fluid_controls() {
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        group::Group::set_current(None::<&group::Group>);
+        let mut dialog = fluid_ui::dialog_trackslip::make_window();
+        group::Group::set_current(None::<&group::Group>);
+        track_slip_edit::setup(&mut dialog, 3, 480, 48_000);
+
+        assert_eq!(dialog.track_label.label(), "Track 03");
+        assert_eq!(dialog.value.value(), "480");
+        assert_eq!(dialog.button_mode.label(), "Samples");
+        assert_eq!(dialog.button_ok.label(), "OK");
+        assert_eq!(dialog.button_cancel.label(), "Cancel");
+        dialog.button_mode.do_callback();
+        assert_eq!(dialog.button_mode.label(), "msec");
+        assert_eq!(dialog.value.value(), "10.0");
+    });
+}
+
+#[test]
+fn track_slip_choice_lists_logical_tracks() {
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        let mut catalog = DriveCatalog::empty();
+        catalog.path = gui_test_path();
+        catalog.projects.push(ProjectCatalog {
+            name: "Project".to_owned(),
+            songs: vec![song("Slips")],
+        });
+        let _window = build_window(&catalog);
+        apply_command(Command::SelectSong(1));
+
+        let choice = app::widget_from_id::<menu::Choice>("song_track_slip").unwrap();
+        assert!(choice.active());
+        assert_eq!(choice.size(), 3);
+        assert_eq!(
+            choice.text(0).as_deref(),
+            Some(track_slip_edit::label(1, 0, 48_000).as_str())
+        );
+        assert_eq!(
+            choice.text(1).as_deref(),
+            Some(track_slip_edit::label(2, 0, 48_000).as_str())
+        );
+    });
+}
+
+#[test]
+fn track_slip_socket_command_updates_metadata_and_widgets() {
+    if !gui_test_path().exists() {
+        return;
+    }
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        let image = TempPath::new("track_slip_gui");
+        std::fs::copy(gui_test_path(), image.path()).unwrap();
+        let catalog = DriveCatalog::open(image.path(), OpenMode::ReadOnly).unwrap();
+        let _window = build_window(&catalog);
+        enable_drive_write_mode();
+        apply_command(Command::SelectProject(1));
+        apply_command(Command::SelectSong(1));
+
+        apply_command(parse_command("track-slip 2 480").unwrap());
+
+        let after = DriveCatalog::open(image.path(), OpenMode::ReadOnly).unwrap();
+        assert_eq!(after.projects[0].songs[0].track_slips[1], 480);
+        let choice = app::widget_from_id::<menu::Choice>("song_track_slip").unwrap();
+        assert_eq!(
+            choice.text(1).as_deref(),
+            Some(track_slip_edit::label(2, 480, after.projects[0].songs[0].sample_rate).as_str())
+        );
+        assert_eq!(choice.value(), 1);
+        let snapshot = current_snapshot().text();
+        assert!(
+            snapshot.contains("track_slips=0,480"),
+            "snapshot was: {snapshot}"
+        );
+        apply_command(Command::DriveSafety(false));
+    });
+}
+
+fn stored_slip(image: &TempPath, track: usize) -> i32 {
+    let catalog = DriveCatalog::open(image.path(), OpenMode::ReadOnly).unwrap();
+    catalog.projects[0].songs[0].track_slips[track - 1]
+}
+
+#[test]
+fn track_slip_row_spacing_matches_song_name_spacing() {
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        let _window = build_window(&gui_test_catalog());
+        let song_name = app::widget_from_id::<menu::Choice>("song_name").unwrap();
+        let tracks = app::widget_from_id::<output::Output>("song_tracks").unwrap();
+        let go = app::widget_from_id::<button::Button>("song_go_locate").unwrap();
+        let slip = app::widget_from_id::<menu::Choice>("song_track_slip").unwrap();
+        let edit = app::widget_from_id::<button::Button>("song_edit_track_slip").unwrap();
+        let song_gap = tracks.y() - (song_name.y() + song_name.h());
+        let slip_gap = slip.y() - (go.y() + go.h());
+
+        assert_eq!(slip_gap, song_gap);
+        assert_eq!(edit.y(), slip.y());
+        assert_eq!(edit.h(), slip.h());
+
+        let minus = app::widget_from_id::<button::Button>("song_track_slip_minus").unwrap();
+        let reset = app::widget_from_id::<button::Button>("song_track_slip_reset").unwrap();
+        let plus = app::widget_from_id::<button::Button>("song_track_slip_plus").unwrap();
+        assert_eq!(minus.y(), slip.y());
+        assert_eq!(reset.y(), slip.y());
+        assert_eq!(plus.y(), slip.y());
+        assert!(minus.x() >= edit.x() + edit.w());
+        assert!(reset.x() >= minus.x() + minus.w());
+        assert!(plus.x() >= reset.x() + reset.w());
+    });
+}
+
+#[test]
+fn track_slip_edit_keeps_playback_and_cursor() {
+    if !gui_test_path().exists() {
+        return;
+    }
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        let image = TempPath::new("track_slip_live_playback");
+        std::fs::copy(gui_test_path(), image.path()).unwrap();
+        let catalog = DriveCatalog::open(image.path(), OpenMode::ReadOnly).unwrap();
+        let _window = build_window(&catalog);
+        enable_drive_write_mode();
+        apply_command(Command::SelectProject(1));
+        apply_command(Command::SelectSong(1));
+
+        let mut renderer = PlaybackRenderer::open(image.path(), 1, 1).unwrap();
+        let mut state = renderer.recorder();
+        state.set_song_length(48_000 * 10);
+        state.position_wample = 1234;
+        state.play();
+        renderer.set_recorder_state(state);
+        let renderer = Arc::new(Mutex::new(renderer));
+        let source: Arc<Mutex<dyn AudioSource>> = renderer.clone();
+        let mut backend: Box<dyn AudioBackend> =
+            Box::new(hd24_rust::audio_backend::NullAudioBackend::new());
+        backend.start(48_000, source).unwrap();
+        *playback_sessions() = Some(PlaybackSession {
+            backend,
+            renderer,
+            name: "null",
+            kind: AudioBackendKind::Null,
+        });
+
+        apply_command(parse_command("track-slip 2 480").unwrap());
+
+        {
+            let sessions = playback_sessions();
+            let session = sessions.as_ref().unwrap();
+            assert!(session.backend.is_running());
+            let renderer = renderer_lock(session).unwrap();
+            let state = renderer.recorder();
+            assert_eq!(state.transport, TransportState::Playing);
+            assert_eq!(state.position_wample, 1234);
+        }
+        let during = DriveCatalog::open(image.path(), OpenMode::ReadOnly).unwrap();
+        assert_eq!(during.projects[0].songs[0].track_slips[1], 0);
+        let snapshot = current_snapshot().text();
+        assert!(
+            snapshot.contains("track_slips=0,480"),
+            "snapshot was: {snapshot}"
+        );
+
+        apply_command(Command::Recorder(RecorderCommand::Stop));
+
+        let after = DriveCatalog::open(image.path(), OpenMode::ReadOnly).unwrap();
+        assert_eq!(after.projects[0].songs[0].track_slips[1], 480);
+        *playback_sessions() = None;
+        apply_command(Command::DriveSafety(false));
+    });
+}
+
+#[test]
+fn track_slip_step_buttons_adjust_by_quarter_millisecond_and_clamp() {
+    if !gui_test_path().exists() {
+        return;
+    }
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        let image = TempPath::new("track_slip_step_buttons");
+        std::fs::copy(gui_test_path(), image.path()).unwrap();
+        let catalog = DriveCatalog::open(image.path(), OpenMode::ReadOnly).unwrap();
+        let _window = build_window(&catalog);
+        enable_drive_write_mode();
+        apply_command(Command::SelectProject(1));
+        apply_command(Command::SelectSong(1));
+        let mut minus = app::widget_from_id::<button::Button>("song_track_slip_minus").unwrap();
+        let mut reset = app::widget_from_id::<button::Button>("song_track_slip_reset").unwrap();
+        let mut plus = app::widget_from_id::<button::Button>("song_track_slip_plus").unwrap();
+        assert!(minus.active());
+        assert!(reset.active());
+        assert!(plus.active());
+        let rate = catalog.projects[0].songs[0].effective_rate();
+        let step = (hd24_rust::track_slip_rate(rate) / 4000) as i32;
+        let limit = hd24_rust::track_slip_limit(rate);
+
+        plus.handle_event(enums::Event::Push);
+        plus.handle_event(enums::Event::Released);
+        assert_eq!(stored_slip(&image, 1), step);
+
+        minus.handle_event(enums::Event::Push);
+        minus.handle_event(enums::Event::Released);
+        assert_eq!(stored_slip(&image, 1), 0);
+
+        apply_command(parse_command(&format!("track-slip 1 {}", limit + step)).unwrap());
+        plus.handle_event(enums::Event::Push);
+        plus.handle_event(enums::Event::Released);
+        assert_eq!(stored_slip(&image, 1), limit);
+
+        apply_command(parse_command(&format!("track-slip 1 {}", -limit - step)).unwrap());
+        minus.handle_event(enums::Event::Push);
+        minus.handle_event(enums::Event::Released);
+        assert_eq!(stored_slip(&image, 1), -limit);
+
+        reset.do_callback();
+        assert_eq!(stored_slip(&image, 1), 0);
+        apply_command(Command::DriveSafety(false));
+    });
+}
+
+#[test]
+fn track_slip_hold_repeats_every_fifth_second() {
+    if !gui_test_path().exists() {
+        return;
+    }
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        let image = TempPath::new("track_slip_step_hold");
+        std::fs::copy(gui_test_path(), image.path()).unwrap();
+        let catalog = DriveCatalog::open(image.path(), OpenMode::ReadOnly).unwrap();
+        let mut window = build_window(&catalog);
+        window.show();
+        enable_drive_write_mode();
+        apply_command(Command::SelectProject(1));
+        apply_command(Command::SelectSong(1));
+        let rate = catalog.projects[0].songs[0].effective_rate();
+        let step = (hd24_rust::track_slip_rate(rate) / 4000) as i32;
+        let mut plus = app::widget_from_id::<button::Button>("song_track_slip_plus").unwrap();
+
+        assert!(plus.handle_event(enums::Event::Push));
+        let initial = stored_slip(&image, 1);
+        for _ in 0..50 {
+            app::wait();
+            if stored_slip(&image, 1) != initial {
+                break;
+            }
+        }
+        assert!(plus.handle_event(enums::Event::Released));
+
+        assert_eq!(stored_slip(&image, 1), step * 2);
+        apply_command(Command::DriveSafety(false));
+    });
+}
+
+#[test]
+fn recorder_arm_stays_set_across_playback_timer_sync() {
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        let _window = build_window(&gui_test_catalog());
+        apply_command(Command::SelectTab(Tab::Recorder));
+        apply_command(Command::Recorder(RecorderCommand::Play));
+        apply_command(Command::Recorder(RecorderCommand::Arm(1, true)));
+
+        sync_playback_position();
+
+        assert!(recorder::state().armed[0]);
+        let widget = app::widget_from_id::<button::CheckButton>("recorder_arm_01").unwrap();
+        assert!(widget.value());
+        apply_command(Command::Recorder(RecorderCommand::Stop));
     });
 }
 

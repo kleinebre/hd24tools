@@ -13,6 +13,7 @@ include!(concat!(env!("OUT_DIR"), "/dialog_fromto.rs"));
 include!(concat!(env!("OUT_DIR"), "/dialog_newsong.rs"));
 include!(concat!(env!("OUT_DIR"), "/dialog_options.rs"));
 include!(concat!(env!("OUT_DIR"), "/dialog_setlocate.rs"));
+include!(concat!(env!("OUT_DIR"), "/dialog_trackslip.rs"));
 include!(concat!(env!("OUT_DIR"), "/ui_hd24connect.rs"));
 include!(concat!(env!("OUT_DIR"), "/ui_mixer.rs"));
 include!(concat!(env!("OUT_DIR"), "/ui_recorder.rs"));

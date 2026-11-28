@@ -388,15 +388,35 @@ class HD24Layout {open
                 
                 xywh {370 280 85 20} labelsize 12 align 16 deactivate
               }
-              Fl_Check_Button writeprotected {
-                label {Song is write protected}
-                
-                xywh {155 320 20 25} down_box DOWN_BOX labelsize 12 align 8
-              }
               Fl_Button button_golocatepoint {
                 label Go
                 
                 xywh {155 300 175 20} labelsize 12 align 16
+              }
+              Fl_Choice song_track_slip {
+                label {Track slip:}
+                 open
+                xywh {155 325 215 20} down_box BORDER_BOX labelsize 12 textsize 12 deactivate
+              } {}
+              Fl_Button button_edit_track_slip {
+                label {Edit...}
+                xywh {370 325 85 20} labelsize 12 align 16 deactivate
+              }
+              Fl_Button button_track_slip_minus {
+                label -
+                xywh {460 325 25 20} labelsize 12 align 16 deactivate
+              }
+              Fl_Button button_track_slip_reset {
+                label {Reset}
+                xywh {490 325 55 20} labelsize 12 align 16 deactivate
+              }
+              Fl_Button button_track_slip_plus {
+                label +
+                xywh {550 325 25 20} labelsize 12 align 16 deactivate
+              }
+              Fl_Check_Button writeprotected {
+                label {Song is write protected}
+                xywh {155 350 20 25} down_box DOWN_BOX labelsize 12 align 8
               }
               Fl_Output number_of_songs {
                 label {Number of songs:}
@@ -422,11 +442,11 @@ class HD24Layout {open
               }
               Fl_Output song_messages_label {
                 label {Recovery messages:}
-                xywh {155 345 10 20} type Multiline labelsize 12 textsize 12
+                xywh {155 380 10 20} type Multiline labelsize 12 textsize 12
                 
               }
               Fl_Output song_messages {
-                xywh {155 345 440 40} type Multiline labelsize 12 textsize 12
+                xywh {155 380 440 40} type Multiline labelsize 12 textsize 12
                 
               }
               Fl_Button delete_project {

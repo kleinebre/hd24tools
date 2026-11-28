@@ -144,7 +144,7 @@ const DRIVE_IDS: [(&str, &str); 13] = [
     ("statusmsg", "status_message"),
 ];
 
-const SONG_IDS: [(&str, &str); 18] = [
+const SONG_IDS: [(&str, &str); 23] = [
     ("songname", "song_name"),
     ("number_of_tracks", "song_tracks"),
     ("sample_rate", "song_sample_rate"),
@@ -154,6 +154,11 @@ const SONG_IDS: [(&str, &str); 18] = [
     ("locatepoints", "song_locate_points"),
     ("button_setlocatepoint", "song_edit_locate"),
     ("button_golocatepoint", "song_go_locate"),
+    ("song_track_slip", "song_track_slip"),
+    ("button_edit_track_slip", "song_edit_track_slip"),
+    ("button_track_slip_minus", "song_track_slip_minus"),
+    ("button_track_slip_reset", "song_track_slip_reset"),
+    ("button_track_slip_plus", "song_track_slip_plus"),
     ("writeprotected", "song_write_protected"),
     ("number_of_songs", "project_songs"),
     ("projectname", "project_name"),
@@ -553,6 +558,8 @@ pub fn led_visible(id: &str) -> bool {
 const LONG_CLICK_DURATION: Duration = Duration::from_millis(50);
 #[cfg(not(test))]
 const LONG_CLICK_DURATION: Duration = Duration::from_secs(2);
+
+const TRACK_SLIP_HOLD_INTERVAL: Duration = Duration::from_millis(200);
 
 struct ArmPress {
     timeout: Option<usize>,
@@ -1415,6 +1422,53 @@ fn schedule_arm_hold(press: &Arc<Mutex<Option<ArmPress>>>, widget: &button::Butt
     }
 }
 
+struct SlipPress {
+    timeout: Option<usize>,
+}
+
+fn cancel_slip_hold(press: &Arc<Mutex<Option<SlipPress>>>) {
+    let state = match press.lock() {
+        Ok(mut press) => press.take(),
+        Err(poisoned) => poisoned.into_inner().take(),
+    };
+    if let Some(state) = state
+        && let Some(handle) = state.timeout
+    {
+        app::remove_timeout3(handle as app::TimeoutHandle);
+    }
+}
+
+fn wire_track_slip_step_button(button: &mut button::Button, direction: i32) {
+    let press = Arc::new(Mutex::new(None::<SlipPress>));
+    let hold_press = press.clone();
+    button.handle(move |widget, event| match event {
+        enums::Event::Push => {
+            cancel_slip_hold(&hold_press);
+            super::step_selected_track_slip(direction);
+            let timeout_press = hold_press.clone();
+            let handle = app::add_timeout3(TRACK_SLIP_HOLD_INTERVAL.as_secs_f64(), move |handle| {
+                super::step_selected_track_slip(direction);
+                app::repeat_timeout3(TRACK_SLIP_HOLD_INTERVAL.as_secs_f64(), handle);
+            });
+            let mut state = match timeout_press.lock() {
+                Ok(state) => state,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            *state = Some(SlipPress {
+                timeout: Some(handle as usize),
+            });
+            true
+        }
+        enums::Event::Released | enums::Event::Leave => {
+            cancel_slip_hold(&hold_press);
+            widget.set_value(false);
+            widget.redraw();
+            true
+        }
+        _ => false,
+    });
+}
+
 fn add_recorder_arm_controls(layout: &mut fluid_ui::RecorderLayout) {
     layout.recordergroup.begin();
     for index in 0..MAX_TRACKS {
@@ -2183,6 +2237,11 @@ fn assign_ids(layout: &mut fluid_ui::HD24Layout) {
             "locatepoints" => set_id(&mut layout.locatepoints, id),
             "button_setlocatepoint" => set_id(&mut layout.button_setlocatepoint, id),
             "button_golocatepoint" => set_id(&mut layout.button_golocatepoint, id),
+            "song_track_slip" => set_id(&mut layout.song_track_slip, id),
+            "button_edit_track_slip" => set_id(&mut layout.button_edit_track_slip, id),
+            "button_track_slip_minus" => set_id(&mut layout.button_track_slip_minus, id),
+            "button_track_slip_reset" => set_id(&mut layout.button_track_slip_reset, id),
+            "button_track_slip_plus" => set_id(&mut layout.button_track_slip_plus, id),
             "writeprotected" => set_id(&mut layout.writeprotected, id),
             "number_of_songs" => set_id(&mut layout.number_of_songs, id),
             "projectname" => set_id(&mut layout.projectname, id),
@@ -2515,6 +2574,17 @@ fn wire_callbacks(layout: &mut fluid_ui::HD24Layout) {
     layout
         .button_golocatepoint
         .set_callback(|_| go_to_locate_point());
+    layout
+        .song_track_slip
+        .set_callback(|_| update_track_slip_controls());
+    layout
+        .button_edit_track_slip
+        .set_callback(|_| edit_track_slip_ui());
+    wire_track_slip_step_button(&mut layout.button_track_slip_minus, -1);
+    layout
+        .button_track_slip_reset
+        .set_callback(|_| reset_selected_track_slip());
+    wire_track_slip_step_button(&mut layout.button_track_slip_plus, 1);
     layout
         .writeprotected
         .set_callback(|_| update_song_write_protection());

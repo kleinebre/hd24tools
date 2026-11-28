@@ -123,6 +123,174 @@ fn test_audio() -> (
     (audio, fst, reads)
 }
 
+fn sine_sample(wample: u32) -> i32 {
+    let phase = f64::from(wample) * 2.0 * std::f64::consts::PI / 100.0;
+    (phase.sin() * 8_000_000.0).round() as i32
+}
+
+fn sine_source(slip: i32) -> SongWampleSource {
+    let mut data = vec![0u8; 13 * SECTOR_SIZE];
+    for block in 0..4 {
+        let block_start = ((1 + block * TEST_BLOCK_SECTORS) as usize) * SECTOR_SIZE;
+        for track in 0..TEST_TRACKS {
+            let track_start = block_start + track as usize * TEST_TRACK_BYTES;
+            for wample in 0..TEST_WAMPLES_PER_BLOCK {
+                let absolute = block * TEST_WAMPLES_PER_BLOCK + wample;
+                let offset = track_start + wample as usize * TEST_BYTES_PER_SAMPLE;
+                assert!(encode_be_sample(
+                    sine_sample(absolute),
+                    24,
+                    &mut data[offset..offset + TEST_BYTES_PER_SAMPLE]
+                ));
+            }
+        }
+    }
+    let (counting, _) = CountingSource::new(data);
+    let mut entry = song(TEST_TRACKS as u8, 48_000, 24, TEST_WAMPLES_PER_BLOCK * 4);
+    entry.track_slips[1] = slip;
+    let audio =
+        SongAudio::new(superblock(TEST_BLOCK_SECTORS), entry, allocation(&[(1, 4)])).unwrap();
+    SongWampleSource::new(
+        audio,
+        WordSwapSource::new(Box::new(counting) as Box<dyn SectorSource>),
+    )
+}
+
+#[test]
+fn identical_sine_tracks_are_in_phase_without_track_slip() {
+    let mut source = sine_source(0);
+
+    for wample in 100..140 {
+        assert_eq!(source.read_sample(0, wample).unwrap(), sine_sample(wample));
+        assert_eq!(source.read_sample(1, wample).unwrap(), sine_sample(wample));
+    }
+}
+
+#[test]
+fn track_slip_can_be_changed_live() {
+    let mut source = sine_source(0);
+
+    for wample in 10..20 {
+        assert_eq!(source.read_sample(1, wample).unwrap(), sine_sample(wample));
+    }
+
+    source.set_track_slip(1, 50);
+
+    for wample in 10..20 {
+        assert_eq!(
+            source.read_sample(1, wample).unwrap(),
+            sine_sample(wample + 50)
+        );
+    }
+}
+
+#[test]
+fn track_slip_moves_a_sine_track_half_a_period_out_of_phase() {
+    let mut source = sine_source(50);
+
+    for wample in 10..TEST_WAMPLES_PER_BLOCK + 10 {
+        let first = source.read_sample(0, wample).unwrap();
+        let slipped = source.read_sample(1, wample).unwrap();
+        assert!(
+            (slipped + first).abs() <= 1,
+            "wample {wample}: first={first}, slipped={slipped}"
+        );
+    }
+}
+
+#[test]
+fn signed_track_slip_reads_earlier_or_later_samples() {
+    let (audio, fst, _) = test_audio();
+    let mut slipped = audio.song().clone();
+    slipped.track_slips[1] = -3;
+    let mut source = SongWampleSource::new(
+        SongAudio::new(
+            superblock(TEST_BLOCK_SECTORS),
+            slipped,
+            allocation(&[(1, 4)]),
+        )
+        .unwrap(),
+        fst,
+    );
+
+    assert_eq!(source.read_sample(1, 5).unwrap(), expected_sample(0, 1, 2));
+    assert_eq!(source.read_sample(1, 3).unwrap(), expected_sample(0, 1, 0));
+    assert_eq!(source.read_sample(1, 2).unwrap(), 0);
+}
+
+#[test]
+fn negative_track_slip_across_a_block_boundary_reuses_cached_blocks() {
+    let (audio, fst, reads) = test_audio();
+    let mut slipped = audio.song().clone();
+    slipped.track_slips[1] = -3;
+    let mut source = SongWampleSource::new(
+        SongAudio::new(
+            superblock(TEST_BLOCK_SECTORS),
+            slipped,
+            allocation(&[(1, 4)]),
+        )
+        .unwrap(),
+        fst,
+    );
+
+    source.read_sample(0, TEST_WAMPLES_PER_BLOCK).unwrap();
+    let reads_after_warmup = reads.load(Ordering::SeqCst);
+
+    for wample in TEST_WAMPLES_PER_BLOCK..TEST_WAMPLES_PER_BLOCK + 20 {
+        source.read_sample(0, wample).unwrap();
+        source.read_sample(1, wample).unwrap();
+    }
+
+    assert_eq!(reads.load(Ordering::SeqCst), reads_after_warmup);
+}
+
+#[test]
+fn positive_track_slip_can_cross_an_audio_block_boundary() {
+    let (audio, fst, _) = test_audio();
+    let mut slipped = audio.song().clone();
+    slipped.track_slips[1] = 5;
+    let mut source = SongWampleSource::new(
+        SongAudio::new(
+            superblock(TEST_BLOCK_SECTORS),
+            slipped,
+            allocation(&[(1, 4)]),
+        )
+        .unwrap(),
+        fst,
+    );
+
+    assert_eq!(
+        source.read_sample(1, TEST_WAMPLES_PER_BLOCK - 3).unwrap(),
+        expected_sample(1, 1, 2)
+    );
+}
+
+#[test]
+fn positive_track_slip_across_a_block_boundary_reuses_cached_blocks() {
+    let (audio, fst, reads) = test_audio();
+    let mut slipped = audio.song().clone();
+    slipped.track_slips[1] = TEST_WAMPLES_PER_BLOCK as i32 - 1;
+    let mut source = SongWampleSource::new(
+        SongAudio::new(
+            superblock(TEST_BLOCK_SECTORS),
+            slipped,
+            allocation(&[(1, 4)]),
+        )
+        .unwrap(),
+        fst,
+    );
+
+    source.read_sample(0, 1).unwrap();
+    let reads_after_warmup = reads.load(Ordering::SeqCst);
+
+    for wample in 1..20 {
+        source.read_sample(0, wample).unwrap();
+        source.read_sample(1, wample).unwrap();
+    }
+
+    assert_eq!(reads.load(Ordering::SeqCst), reads_after_warmup);
+}
+
 #[test]
 fn reads_one_full_block_for_all_tracks() {
     let (audio, fst, reads) = test_audio();

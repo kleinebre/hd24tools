@@ -2,11 +2,12 @@ use std::env;
 use std::path::{Path, PathBuf};
 use std::process;
 
-const SOURCES: [&str; 7] = [
+const SOURCES: [&str; 8] = [
     "ui/fluid/dialog_fromto.fl",
     "ui/fluid/dialog_newsong.fl",
     "ui/fluid/dialog_options.fl",
     "ui/fluid/dialog_setlocate.fl",
+    "ui/fluid/dialog_trackslip.fl",
     "ui/fluid/ui_hd24connect.fl",
     "ui/fluid/ui_mixer.fl",
     "ui/fluid/ui_recorder.fl",

@@ -43,6 +43,31 @@ fn parses_tab_commands_with_aliases() {
 }
 
 #[test]
+fn parses_track_slip_commands() {
+    assert_eq!(
+        parse_command("track-slip 3 480").unwrap(),
+        Command::TrackSlip(3, 480)
+    );
+    assert_eq!(
+        parse_command("track-slip 24 -8160").unwrap(),
+        Command::TrackSlip(24, -8160)
+    );
+    assert!(parse_command("track-slip 0 1").is_err());
+    assert!(parse_command("track-slip 25 1").is_err());
+    assert!(parse_command("track-slip 1 nope").is_err());
+    assert!(parse_command("track-slip 1").is_err());
+}
+
+#[test]
+fn snapshot_reports_track_slips() {
+    let snapshot = Snapshot {
+        track_slips: vec![0, 480, -240],
+        ..Snapshot::default()
+    };
+    assert!(snapshot.text().contains("track_slips=0,480,-240\n"));
+}
+
+#[test]
 fn parses_copy_to_hd24_commands() {
     assert_eq!(
         parse_command("to-hd24-file 3 /tmp/source.wav").unwrap(),

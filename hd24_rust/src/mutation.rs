@@ -16,9 +16,10 @@ use crate::fst::{
     MAX_AUDIO_BLOCKS, MAX_PROJECT_ENTRIES, MAX_SONGS_PER_PROJECT, PROJECT_LAST_SONG_OFFSET,
     PROJECT_LONG_NAME_OFFSET, PROJECT_SONG_COUNT_OFFSET, PROJECT_SONG_LIST_OFFSET, ProjectInfo,
     SAMPLE_RATE_OFFSET, SONG_INFO_BYTES, SONG_LENGTH_OFFSET, SONG_LONG_NAME_OFFSET,
-    SONG_SHORT_NAME_OFFSET, SUPERBLOCK_CURRENT_SONGS_OFFSET, SUPERBLOCK_FREE_CLUSTERS_OFFSET,
-    SongEntry, Superblock, VOLUME_OFFSET, WRITE_PROTECT_BIT, WRITE_PROTECT_OFFSET, WordSwapSource,
-    build_empty_song,
+    SONG_MAX_TRACKS, SONG_SHORT_NAME_OFFSET, SUPERBLOCK_CURRENT_SONGS_OFFSET,
+    SUPERBLOCK_FREE_CLUSTERS_OFFSET, SongEntry, Superblock, TRACK_SLIP_OFFSET, VOLUME_OFFSET,
+    WRITE_PROTECT_BIT, WRITE_PROTECT_OFFSET, WordSwapSource, build_empty_song, physical_track_slot,
+    track_slip_limit,
 };
 use crate::sector::{SECTOR_SIZE, SectorSource};
 use crate::{OpenMode, open_sector_source};
@@ -172,6 +173,66 @@ fn set_song_write_protected_on_source(
     source
         .write_sectors(song.song_sector as u64, &song.song_buffer)
         .map(|_| ())
+}
+
+/// Set one logical track's slip in a song's ADATFS metadata.
+///
+/// `project_index` and `song_index` are 1-based, matching the UI.
+/// `track_index` is 0-based and refers to a logical track. `samples` is
+/// clamped to the ADATFS range of +/-170 ms at the song's effective rate.
+/// At 88.2/96 kHz both physical slots of the track pair are updated.
+/// Returns the value actually stored.
+pub fn set_song_track_slip(
+    path: impl AsRef<Path>,
+    project_index: usize,
+    song_index: usize,
+    track_index: usize,
+    samples: i32,
+) -> Result<i32, SectorError> {
+    mutate_with_commit(path, |fst| {
+        set_song_track_slip_on_source(fst, project_index, song_index, track_index, samples)
+    })
+}
+
+pub(crate) fn set_song_track_slip_on_source(
+    source: &mut impl SectorSource,
+    project_index: usize,
+    song_index: usize,
+    track_index: usize,
+    samples: i32,
+) -> Result<i32, SectorError> {
+    if project_index == 0 || song_index == 0 {
+        return Err(SectorError::InvalidMetadata("index is one-based"));
+    }
+    if track_index >= SONG_MAX_TRACKS {
+        return Err(SectorError::InvalidMetadata("track index is out of range"));
+    }
+    if !source.is_writable() {
+        return Err(SectorError::ReadOnly);
+    }
+
+    let mut song = locate_song(source, project_index, song_index)?;
+    if song.song.is_write_protected() {
+        return Err(SectorError::InvalidMetadata("song is write protected"));
+    }
+    let rate = song.song.sample_rate;
+    let limit = track_slip_limit(rate);
+    let stored = samples.clamp(-limit, limit);
+    let primary = physical_track_slot(track_index, rate).ok_or(SectorError::InvalidMetadata(
+        "track index is out of range for this sample rate",
+    ))?;
+    let mut slots = vec![primary];
+    if rate >= 88_200 && primary + 1 < SONG_MAX_TRACKS {
+        slots.push(primary + 1);
+    }
+    for slot in slots {
+        let offset = TRACK_SLIP_OFFSET + slot * 4;
+        song.song_buffer[offset..offset + 4].copy_from_slice(&stored.to_be_bytes());
+    }
+    finalize_metadata_block(&mut song.song_buffer, song.song_sector)?;
+    source
+        .write_sectors(song.song_sector as u64, &song.song_buffer)
+        .map(|_| stored)
 }
 
 /// Re-stamp an existing song's sample rate without resampling audio.

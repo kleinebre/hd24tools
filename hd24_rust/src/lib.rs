@@ -71,8 +71,9 @@ pub use format::{
 pub use fst::{
     BitTable, DriveInfo, DriveUsageTable, FileAllocationEntry, FileAllocationTable,
     LOCATE_LOOP_END, LOCATE_LOOP_START, LOCATE_POINT_COUNT, LOCATE_PUNCH_IN, LOCATE_PUNCH_OUT,
-    LocatePoint, MAX_AUDIO_BLOCKS, ProjectInfo, SongEntry, SongEntryUsageTable, Superblock,
-    WordSwapSource, swap_words_in_place,
+    LocatePoint, MAX_AUDIO_BLOCKS, ProjectInfo, SONG_MAX_TRACKS, SongEntry, SongEntryUsageTable,
+    Superblock, TRACK_SLIP_LIMIT_MS, WordSwapSource, physical_track_slot, swap_words_in_place,
+    track_slip_limit, track_slip_rate,
 };
 pub use header::{
     DEFAULT_HEADER_SECTORS, HeaderSectorSource, RECOVERY_HEADER_SECTORS, open_header_overlay,
@@ -93,8 +94,8 @@ pub use mutation::{
     create_project, create_song, delete_project, delete_song, find_orphan_clusters,
     find_orphan_clusters_on_source, recover_orphan_clusters, recover_orphan_clusters_on_source,
     set_last_project, set_last_song, set_project_name, set_song_length, set_song_locate_point,
-    set_song_locate_position, set_song_name, set_song_sample_rate, set_song_write_protected,
-    set_volume_name, sort_project_songs,
+    set_song_locate_position, set_song_name, set_song_sample_rate, set_song_track_slip,
+    set_song_write_protected, set_volume_name, sort_project_songs,
 };
 pub use pcm::{
     PcmError, convert_be_to_be, convert_be_to_le, decode_be_sample, encode_be_sample,

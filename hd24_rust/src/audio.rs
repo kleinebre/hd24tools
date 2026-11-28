@@ -334,6 +334,10 @@ impl SongAudio {
         &self.song
     }
 
+    pub fn song_mut(&mut self) -> &mut SongEntry {
+        &mut self.song
+    }
+
     pub fn superblock(&self) -> &Superblock {
         &self.superblock
     }
