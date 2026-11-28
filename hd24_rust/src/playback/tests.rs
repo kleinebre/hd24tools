@@ -758,6 +758,17 @@ mod jack_render {
     }
 
     #[test]
+    fn reports_all_input_from_recorder_state() {
+        let mut renderer = renderer(vec![4_194_304], 1);
+        assert!(!renderer.all_input());
+        let mut state = renderer.recorder();
+        state.set_all_input(true);
+        renderer.set_recorder_state(state);
+
+        assert!(renderer.all_input());
+    }
+
+    #[test]
     fn monitors_inputs_when_all_input_is_enabled() {
         let mut renderer = renderer(vec![4_194_304], 1);
         let inputs = vec![vec![0.25; 1]; JACK_TRACK_PORTS];

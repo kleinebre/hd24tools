@@ -5301,6 +5301,105 @@ fn track_slip_hold_repeats_every_fifth_second() {
     });
 }
 
+fn install_input_test_playback(auto_input: bool, all_input: bool) -> Arc<Mutex<PlaybackRenderer>> {
+    let tracks = 2;
+    let mut state = hd24_rust::RecorderState::new(tracks, 48_000);
+    state.set_song_length(48_000);
+    state.set_auto_input(auto_input);
+    state.set_all_input(all_input);
+    state.play();
+    let renderer = Arc::new(Mutex::new(PlaybackRenderer::new(
+        Box::new(LoudWampleSource { tracks }),
+        state,
+        hd24_rust::MixerState::new(tracks, 48_000),
+    )));
+    let source: Arc<Mutex<dyn AudioSource>> = renderer.clone();
+    let mut backend = audio_backend();
+    assert!(backend.start(48_000, source).is_ok());
+    *playback_sessions() = Some(PlaybackSession {
+        backend,
+        renderer: renderer.clone(),
+        name: "null",
+        kind: AudioBackendKind::Null,
+    });
+    renderer
+}
+
+fn stop_input_test_playback(renderer: &Arc<Mutex<PlaybackRenderer>>) {
+    let mut renderer = renderer.lock().unwrap();
+    let mut state = renderer.recorder();
+    state.stop();
+    renderer.set_recorder_state(state);
+    drop(renderer);
+    sync_playback_position();
+}
+
+#[test]
+fn all_input_stays_set_across_playback_timer_sync() {
+    on_gui_thread(|| {
+        fluid_setup::reset_visual_cache();
+        let _app = app::App::default();
+        let _window = build_window(&gui_test_catalog());
+        apply_command(Command::SelectTab(Tab::Recorder));
+        let renderer = install_input_test_playback(false, false);
+        let receiver = app::channel::<Command>().1;
+        while receiver.recv().is_some() {}
+        let mut all_input =
+            app::widget_from_id::<button::Button>("recorder_visual_all_input").unwrap();
+        all_input.set_value(true);
+        all_input.do_callback();
+        apply_command(recv_control_command(&receiver));
+        assert!(recorder::state().all_input);
+        assert_eq!(
+            fluid_setup::visual_button_value("recorder_visual_all_input"),
+            Some(true)
+        );
+        assert!(current_snapshot().all_input);
+        assert!(renderer.lock().unwrap().recorder().all_input);
+        assert!(renderer_state_from_ui(&renderer.lock().unwrap()).all_input);
+
+        sync_playback_position();
+
+        assert!(recorder::state().all_input);
+        assert_eq!(
+            fluid_setup::visual_button_value("recorder_visual_all_input"),
+            Some(true)
+        );
+        assert!(current_snapshot().all_input);
+        stop_input_test_playback(&renderer);
+    });
+}
+
+#[test]
+fn auto_input_stays_set_across_playback_timer_sync() {
+    on_gui_thread(|| {
+        fluid_setup::reset_visual_cache();
+        let _app = app::App::default();
+        let _window = build_window(&gui_test_catalog());
+        apply_command(Command::SelectTab(Tab::Recorder));
+        let renderer = install_input_test_playback(false, false);
+        apply_command(Command::Recorder(RecorderCommand::AutoInput(true)));
+        assert!(recorder::state().auto_input);
+        assert_eq!(
+            fluid_setup::visual_button_value("recorder_visual_auto_input"),
+            Some(true)
+        );
+        assert!(current_snapshot().auto_input);
+        assert!(renderer.lock().unwrap().recorder().auto_input);
+        assert!(renderer_state_from_ui(&renderer.lock().unwrap()).auto_input);
+
+        sync_playback_position();
+
+        assert!(recorder::state().auto_input);
+        assert_eq!(
+            fluid_setup::visual_button_value("recorder_visual_auto_input"),
+            Some(true)
+        );
+        assert!(current_snapshot().auto_input);
+        stop_input_test_playback(&renderer);
+    });
+}
+
 #[test]
 fn recorder_arm_stays_set_across_playback_timer_sync() {
     on_gui_thread(|| {

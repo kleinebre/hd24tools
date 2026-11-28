@@ -675,6 +675,8 @@ fn renderer_state_from_ui(renderer: &PlaybackRenderer) -> hd24_rust::RecorderSta
     state.armed = ui.armed;
     state.selected_track = ui.selected_track.min(state.armed.len().saturating_sub(1));
     state.transport = ui.transport;
+    state.auto_input = ui.auto_input;
+    state.all_input = ui.all_input;
     if state.loop_start >= state.loop_end {
         state.loop_enabled = false;
     }
@@ -4934,6 +4936,11 @@ fn apply_command(command: Command) {
     }
 }
 
+fn apply_input_monitoring(setter: fn(bool), enabled: bool) {
+    setter(enabled);
+    playback_sync_recorder();
+}
+
 fn apply_recorder_command(command: RecorderCommand) {
     match command {
         RecorderCommand::Play => playback_start(),
@@ -4987,8 +4994,12 @@ fn apply_recorder_command(command: RecorderCommand) {
             recorder::jog(delta);
             playback_seek(recorder::position_wample());
         }
-        RecorderCommand::AutoInput(enabled) => recorder::set_auto_input(enabled),
-        RecorderCommand::AllInput(enabled) => recorder::set_all_input(enabled),
+        RecorderCommand::AutoInput(enabled) => {
+            apply_input_monitoring(recorder::set_auto_input, enabled)
+        }
+        RecorderCommand::AllInput(enabled) => {
+            apply_input_monitoring(recorder::set_all_input, enabled)
+        }
         RecorderCommand::PeakMode => fluid_setup::lcd_show_peak_mode(recorder::cycle_peak_mode()),
         RecorderCommand::PeakClear => {
             recorder::clear_peaks();

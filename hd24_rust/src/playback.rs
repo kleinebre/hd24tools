@@ -478,6 +478,11 @@ impl PlaybackRenderer {
 }
 
 impl AudioSource for PlaybackRenderer {
+    #[cfg(jack)]
+    fn all_input(&self) -> bool {
+        self.recorder.all_input
+    }
+
     fn render(&mut self, frames: usize, output: &mut [f32]) -> usize {
         let frames = frames.min(output.len() / 2);
         self.meter_peaks.fill(0.0);

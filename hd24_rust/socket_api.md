@@ -238,7 +238,9 @@ Commands update the shared state and then refresh the generated widgets:
 - `rec-auto-input` and `rec-all-input` are independent monitoring flags. Input
   LEDs follow the C++ matrix: `rec-all-input` lights every track; armed tracks
   show input unless `rec-auto-input` is active during playback; unarmed tracks
-  show input only when `rec-auto-input` is off.
+  show input only when `rec-auto-input` is off. Both flags are copied to the live
+  renderer on playback start and on every change, so they stay set during
+  playback and `rec-all-input` drives JACK all-input monitoring.
 - `rec-peakmode` applies the mode to all tracks and briefly replaces the LCD
   song info with the C++ "No", "Momentary" or "Continuous" peak-hold message;
   the song info returns after 30 recorder polls. Held peaks light only the top
