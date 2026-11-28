@@ -8,7 +8,7 @@ use crate::audio_backend::AudioSource;
 use crate::audio_backend::{JACK_TRACK_PORTS, JackRenderRequest};
 use crate::fst::WordSwapSource;
 use crate::mixer::MixerState;
-use crate::pcm::decode_be_sample;
+use crate::pcm::{decode_be_sample, encode_be_sample};
 use crate::recorder::RecorderState;
 use crate::sector::SectorSource;
 
@@ -54,18 +54,199 @@ pub trait WampleSource: Send {
     fn wamples(&self) -> u32;
 
     fn read_wample(&mut self, track: usize, wample: u32) -> Result<Vec<u8>, PlaybackError>;
+
+    fn read_sample(&mut self, track: usize, wample: u32) -> Result<i32, PlaybackError> {
+        let bits = self.bits();
+        let bytes = self.read_wample(track, wample)?;
+        decode_be_sample(&bytes, bits).ok_or(PlaybackError::InvalidWample)
+    }
 }
 
-#[derive(Clone, Default)]
-struct TrackBlockCache {
+#[derive(Default)]
+struct CachedAudioBlock {
     index: Option<u32>,
     bytes: Vec<u8>,
+    modified: bool,
+}
+
+#[derive(Clone, Copy)]
+enum CacheRole {
+    Previous,
+    Current,
+    Next,
+}
+
+struct AudioBlockRing {
+    buffers: [CachedAudioBlock; 4],
+    previous: usize,
+    current: usize,
+    next: usize,
+    spare: usize,
+}
+
+impl AudioBlockRing {
+    fn new() -> Self {
+        Self {
+            buffers: Default::default(),
+            previous: 0,
+            current: 1,
+            next: 2,
+            spare: 3,
+        }
+    }
+
+    fn ensure_current(
+        &mut self,
+        audio: &SongAudio,
+        source: &mut impl SectorSource,
+        index: u32,
+    ) -> Result<(), PlaybackError> {
+        let blocks = audio.required_blocks();
+        if index >= blocks {
+            return Err(AudioError::BlockOutOfRange {
+                block: index,
+                blocks,
+            }
+            .into());
+        }
+        if self.buffers[self.current].index == Some(index) {
+            return Ok(());
+        }
+        if self.buffers[self.next].index == Some(index) {
+            self.shift_forward(audio, source, index);
+            return Ok(());
+        }
+        if self.buffers[self.previous].index == Some(index) {
+            self.shift_backward(audio, source, index);
+            return Ok(());
+        }
+        self.reset(audio, source, index)
+    }
+
+    fn bytes_for(&self, index: u32) -> Option<&[u8]> {
+        for slot in [self.previous, self.current, self.next] {
+            let block = &self.buffers[slot];
+            if block.index == Some(index) {
+                return Some(&block.bytes);
+            }
+        }
+        None
+    }
+
+    fn read_into_spare(
+        &mut self,
+        audio: &SongAudio,
+        source: &mut impl SectorSource,
+        index: u32,
+    ) -> Result<(), PlaybackError> {
+        audio.read_block_into(source, index, &mut self.buffers[self.spare].bytes)?;
+        self.buffers[self.spare].index = Some(index);
+        self.buffers[self.spare].modified = false;
+        Ok(())
+    }
+
+    fn role_slot(&self, role: CacheRole) -> usize {
+        match role {
+            CacheRole::Previous => self.previous,
+            CacheRole::Current => self.current,
+            CacheRole::Next => self.next,
+        }
+    }
+
+    fn set_role_slot(&mut self, role: CacheRole, slot: usize) {
+        match role {
+            CacheRole::Previous => self.previous = slot,
+            CacheRole::Current => self.current = slot,
+            CacheRole::Next => self.next = slot,
+        }
+    }
+
+    fn assign_role(&mut self, role: CacheRole) {
+        let old = self.role_slot(role);
+        self.buffers[old].index = None;
+        self.set_role_slot(role, self.spare);
+        self.spare = old;
+    }
+
+    fn shift_forward(&mut self, audio: &SongAudio, source: &mut impl SectorSource, index: u32) {
+        let old_previous = self.previous;
+        self.buffers[old_previous].index = None;
+        self.previous = self.current;
+        self.current = self.next;
+        self.next = old_previous;
+        self.prefetch(audio, source, index.checked_add(1), CacheRole::Next);
+    }
+
+    fn shift_backward(&mut self, audio: &SongAudio, source: &mut impl SectorSource, index: u32) {
+        let old_next = self.next;
+        self.buffers[old_next].index = None;
+        self.next = self.current;
+        self.current = self.previous;
+        self.previous = old_next;
+        self.prefetch(audio, source, index.checked_sub(1), CacheRole::Previous);
+    }
+
+    fn reset(
+        &mut self,
+        audio: &SongAudio,
+        source: &mut impl SectorSource,
+        index: u32,
+    ) -> Result<(), PlaybackError> {
+        self.read_into_spare(audio, source, index)?;
+        for role in [CacheRole::Previous, CacheRole::Current, CacheRole::Next] {
+            let slot = self.role_slot(role);
+            self.buffers[slot].index = None;
+        }
+        self.assign_role(CacheRole::Current);
+        self.prefetch(audio, source, index.checked_sub(1), CacheRole::Previous);
+        self.prefetch(audio, source, index.checked_add(1), CacheRole::Next);
+        Ok(())
+    }
+
+    fn prefetch(
+        &mut self,
+        audio: &SongAudio,
+        source: &mut impl SectorSource,
+        index: Option<u32>,
+        role: CacheRole,
+    ) {
+        let Some(index) = index else {
+            return;
+        };
+        if index >= audio.required_blocks() {
+            return;
+        }
+        if self.buffers[self.role_slot(role)].index == Some(index) {
+            return;
+        }
+        if self.read_into_spare(audio, source, index).is_ok() {
+            self.assign_role(role);
+        }
+    }
 }
 
 struct SongWampleSource {
     audio: SongAudio,
     fst: WordSwapSource<Box<dyn SectorSource>>,
-    blocks: Vec<TrackBlockCache>,
+    blocks: AudioBlockRing,
+}
+
+impl SongWampleSource {
+    fn new(audio: SongAudio, fst: WordSwapSource<Box<dyn SectorSource>>) -> Self {
+        Self {
+            audio,
+            fst,
+            blocks: AudioBlockRing::new(),
+        }
+    }
+
+    fn block_position(&self, wample: u32) -> Result<(u32, u32), PlaybackError> {
+        let wamples_per_block = self.audio.wamples_per_block();
+        if wamples_per_block == 0 {
+            return Err(PlaybackError::InvalidWample);
+        }
+        Ok((wample / wamples_per_block, wample % wamples_per_block))
+    }
 }
 
 impl WampleSource for SongWampleSource {
@@ -86,46 +267,28 @@ impl WampleSource for SongWampleSource {
     }
 
     fn read_wample(&mut self, track: usize, wample: u32) -> Result<Vec<u8>, PlaybackError> {
-        let track_index = u32::try_from(track).map_err(|_| PlaybackError::InvalidTrack(track))?;
-        let wamples_per_block = self.audio.wamples_per_block();
-        if wamples_per_block == 0 {
+        let sample = self.read_sample(track, wample)?;
+        let mut bytes = vec![0u8; self.audio.bytes_per_sample()];
+        if !encode_be_sample(sample, self.bits(), &mut bytes) {
             return Err(PlaybackError::InvalidWample);
         }
-        let block_index = wample / wamples_per_block;
-        let within = wample % wamples_per_block;
-        let needs_reload = self
-            .blocks
-            .get(track)
-            .is_none_or(|cache| cache.index != Some(block_index));
-        if needs_reload {
-            let bytes =
-                self.audio
-                    .read_track_block(self.fst.inner_mut(), block_index, track_index)?;
-            let cache = self
-                .blocks
-                .get_mut(track)
-                .ok_or(PlaybackError::InvalidTrack(track))?;
-            cache.index = Some(block_index);
-            cache.bytes = bytes;
+        Ok(bytes)
+    }
+
+    fn read_sample(&mut self, track: usize, wample: u32) -> Result<i32, PlaybackError> {
+        let track_index = u32::try_from(track).map_err(|_| PlaybackError::InvalidTrack(track))?;
+        let (block_index, within) = self.block_position(wample)?;
+        if wample >= self.audio.song().wamples || block_index >= self.audio.required_blocks() {
+            return Ok(0);
         }
-        let bytes_per_sample = self.audio.bytes_per_sample();
-        let sample_bytes = usize::try_from(self.audio.chanmult())
-            .ok()
-            .and_then(|value| value.checked_mul(bytes_per_sample))
-            .ok_or(PlaybackError::InvalidWample)?;
-        let start = usize::try_from(within)
-            .ok()
-            .and_then(|value| value.checked_mul(sample_bytes))
-            .ok_or(PlaybackError::InvalidWample)?;
-        let cache = self
+        self.blocks
+            .ensure_current(&self.audio, self.fst.inner_mut(), block_index)?;
+        let bytes = self
             .blocks
-            .get(track)
-            .ok_or(PlaybackError::InvalidTrack(track))?;
-        let bytes = cache
-            .bytes
-            .get(start..start.saturating_add(bytes_per_sample))
+            .bytes_for(block_index)
             .ok_or(PlaybackError::InvalidWample)?;
-        Ok(bytes.to_vec())
+        let sample = self.audio.block_track_sample(bytes, track_index, within)?;
+        decode_be_sample(sample, self.bits()).ok_or(PlaybackError::InvalidWample)
     }
 }
 
@@ -151,23 +314,36 @@ impl WampleSource for SilentWampleSource {
     fn read_wample(&mut self, _track: usize, _wample: u32) -> Result<Vec<u8>, PlaybackError> {
         Ok(vec![0; 3])
     }
+
+    fn read_sample(&mut self, _track: usize, _wample: u32) -> Result<i32, PlaybackError> {
+        Ok(0)
+    }
 }
 
 pub struct PlaybackRenderer {
     source: Box<dyn WampleSource>,
     recorder: RecorderState,
     mixer: MixerState,
+    tracks: usize,
+    sample_scale: f32,
+    frame_samples: Vec<f32>,
     meter_peaks: Vec<f32>,
     master_peaks: [f32; 2],
 }
 
 impl PlaybackRenderer {
     pub fn new(source: Box<dyn WampleSource>, recorder: RecorderState, mixer: MixerState) -> Self {
-        let meter_peaks = vec![0.0; source.tracks()];
+        let tracks = source.tracks();
+        let sample_scale = 2f32.powi(i32::from(source.bits()) - 1);
+        let frame_samples = vec![0.0; tracks];
+        let meter_peaks = vec![0.0; tracks];
         Self {
             source,
             recorder,
             mixer,
+            tracks,
+            sample_scale,
+            frame_samples,
             meter_peaks,
             master_peaks: [0.0, 0.0],
         }
@@ -180,9 +356,8 @@ impl PlaybackRenderer {
         let tracks = audio.logical_channels() as usize;
         let mut recorder = RecorderState::new(tracks, output_rate);
         recorder.set_song_length(entry.wamples);
-        let blocks = vec![TrackBlockCache::default(); tracks];
         Ok(Self::new(
-            Box::new(SongWampleSource { audio, fst, blocks }),
+            Box::new(SongWampleSource::new(audio, fst)),
             recorder,
             MixerState::new(24, output_rate),
         ))
@@ -228,23 +403,20 @@ impl PlaybackRenderer {
         self.mixer = mixer;
     }
 
-    fn read_frame(&mut self, position: u32) -> Option<Vec<f32>> {
-        let bits = self.source.bits();
-        let tracks = self.source.tracks();
-        let bytes_per_sample = usize::from(bits.saturating_add(7) / 8);
-        let scale = 2f32.powi(i32::from(bits) - 1);
-        let mut samples = Vec::with_capacity(tracks);
-        for track in 0..tracks {
-            let bytes = self.source.read_wample(track, position).ok()?;
-            let bytes = bytes.get(..bytes_per_sample)?;
-            let sample = decode_be_sample(bytes, bits)?;
-            let amplitude = (sample as f32 / scale).abs();
+    fn read_frame(&mut self, position: u32) -> bool {
+        self.frame_samples.clear();
+        for track in 0..self.tracks {
+            let Ok(sample) = self.source.read_sample(track, position) else {
+                return false;
+            };
+            let value = sample as f32 / self.sample_scale;
+            let amplitude = value.abs();
             if let Some(peak) = self.meter_peaks.get_mut(track) {
                 *peak = (*peak).max(amplitude);
             }
-            samples.push(sample as f32 / scale);
+            self.frame_samples.push(value);
         }
-        (samples.len() == tracks).then_some(samples)
+        self.frame_samples.len() == self.tracks
     }
 }
 
@@ -267,10 +439,10 @@ impl AudioSource for PlaybackRenderer {
                 break;
             }
 
-            let Some(samples) = self.read_frame(position) else {
+            if !self.read_frame(position) {
                 break;
-            };
-            let (left, right) = self.mixer.mix_frame(&samples);
+            }
+            let (left, right) = self.mixer.mix_frame(&self.frame_samples);
             output[rendered * 2] = left;
             output[rendered * 2 + 1] = right;
             self.recorder.advance(1);
@@ -311,10 +483,10 @@ impl AudioSource for PlaybackRenderer {
                 self.recorder.stop();
                 break;
             }
-            let Some(dry) = self.read_frame(position) else {
+            if !self.read_frame(position) {
                 break;
-            };
-            let mut monitored = dry.clone();
+            }
+            let mut monitored = self.frame_samples.clone();
             if request.all_input {
                 for (index, sample) in monitored.iter_mut().enumerate() {
                     *sample = request
@@ -328,7 +500,7 @@ impl AudioSource for PlaybackRenderer {
                     }
                 }
             }
-            for (index, sample) in dry.iter().enumerate() {
+            for (index, sample) in self.frame_samples.iter().enumerate() {
                 let value = if request.all_input {
                     monitored.get(index).copied().unwrap_or(0.0)
                 } else {

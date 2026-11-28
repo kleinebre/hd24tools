@@ -1,101 +1,7 @@
 use super::*;
 use crate::EqBand;
-use crate::error::SectorError;
-use crate::fst::{LOCATE_POINT_COUNT, LocatePoint, SUPERBLOCK_MAGIC, SUPERBLOCK_SIGNATURE};
+use crate::tests::support::{MemorySource, allocation, song, superblock};
 use std::io::Cursor;
-
-struct MemorySource {
-    data: Vec<u8>,
-}
-
-impl MemorySource {
-    fn with_sectors(count: usize) -> Self {
-        Self {
-            data: vec![0u8; count * SECTOR_SIZE],
-        }
-    }
-
-    fn block_mut(&mut self, start_sector: usize, sector_count: usize) -> &mut [u8] {
-        let start = start_sector * SECTOR_SIZE;
-        let end = start + sector_count * SECTOR_SIZE;
-        &mut self.data[start..end]
-    }
-}
-
-impl SectorSource for MemorySource {
-    fn sector_count(&self) -> u64 {
-        (self.data.len() / SECTOR_SIZE) as u64
-    }
-
-    fn is_writable(&self) -> bool {
-        true
-    }
-
-    fn description(&self) -> &'static str {
-        "memory"
-    }
-
-    fn read_sectors(&mut self, start: u64, buffer: &mut [u8]) -> Result<usize, SectorError> {
-        let count = buffer.len() / SECTOR_SIZE;
-        let start = start as usize;
-        let end = start + count;
-        assert!(end <= self.data.len() / SECTOR_SIZE);
-        buffer.copy_from_slice(&self.data[start * SECTOR_SIZE..end * SECTOR_SIZE]);
-        Ok(count)
-    }
-
-    fn write_sectors(&mut self, start: u64, buffer: &[u8]) -> Result<usize, SectorError> {
-        let count = buffer.len() / SECTOR_SIZE;
-        let start = start as usize;
-        let end = start + count;
-        assert!(end <= self.data.len() / SECTOR_SIZE);
-        self.data[start * SECTOR_SIZE..end * SECTOR_SIZE].copy_from_slice(buffer);
-        Ok(count)
-    }
-}
-
-fn superblock(audio_block_sectors: u32) -> Superblock {
-    let mut sector = [0u8; SECTOR_SIZE];
-    sector[0..8].copy_from_slice(SUPERBLOCK_MAGIC);
-    sector[12..16].copy_from_slice(&SUPERBLOCK_SIGNATURE);
-    sector[0x10..0x14].copy_from_slice(&audio_block_sectors.to_be_bytes());
-    sector[0x14..0x18].copy_from_slice(&1u32.to_be_bytes());
-    Superblock::parse(&sector).unwrap()
-}
-
-fn song(physical_channels: u8, sample_rate: u32, bit_depth: u8, wamples: u32) -> SongEntry {
-    SongEntry {
-        audio_blocks: 1,
-        unknown_04: 0,
-        interlace_sample_scale: 0,
-        interlace_sector_scale: 0,
-        interlace_byte_scale: 0,
-        short_name: [0; 8],
-        short_name_tail: [0; 2],
-        unknown_30: 0,
-        physical_channels,
-        sample_rate,
-        bit_depth,
-        wamples,
-        write_protect: 0,
-        track_slips: [0; 24],
-        locate_points: [LocatePoint {
-            timecode: 0,
-            name: [0; 8],
-        }; LOCATE_POINT_COUNT],
-        long_name: [0; 64],
-    }
-}
-
-fn allocation(entries: &[(u32, u32)]) -> FileAllocationTable {
-    let mut buffer = vec![0u8; (entries.len() + 1) * 8];
-    for (index, (start, blocks)) in entries.iter().enumerate() {
-        let offset = index * 8;
-        buffer[offset..offset + 4].copy_from_slice(&start.to_be_bytes());
-        buffer[offset + 4..offset + 8].copy_from_slice(&blocks.to_be_bytes());
-    }
-    FileAllocationTable::parse(&buffer)
-}
 
 fn write_be_sample(buffer: &mut [u8], offset: usize, value: u32) {
     let bytes = value.to_be_bytes();
@@ -150,6 +56,37 @@ fn high_rate_source() -> MemorySource {
     write_be_sample(block, 1542, 0x17_1819);
     write_be_sample(block, 1545, 0x1a_1b1c);
     source
+}
+
+#[test]
+fn read_block_into_reuses_the_existing_buffer() {
+    let audio =
+        SongAudio::new(superblock(3), song(1, 48_000, 24, 3), allocation(&[(1, 1)])).unwrap();
+    let mut source = normal_source();
+    let mut buffer = vec![0u8; audio.block_bytes()];
+    let buffer_ptr = buffer.as_ptr();
+
+    audio.read_block_into(&mut source, 0, &mut buffer).unwrap();
+
+    assert_eq!(buffer.as_ptr(), buffer_ptr);
+    assert_eq!(&buffer[0..3], &[0x01, 0x02, 0x03]);
+}
+
+#[test]
+fn reads_a_track_sample_directly_from_an_audio_block() {
+    let audio =
+        SongAudio::new(superblock(6), song(2, 88_200, 24, 4), allocation(&[(1, 1)])).unwrap();
+    let mut source = high_rate_source();
+    let block = audio.read_block(&mut source, 0).unwrap();
+
+    assert_eq!(
+        audio.block_track_sample(&block, 0, 0).unwrap(),
+        &[0x01, 0x02, 0x03]
+    );
+    assert_eq!(
+        audio.block_track_sample(&block, 0, 2).unwrap(),
+        &[0x07, 0x08, 0x09]
+    );
 }
 
 #[test]

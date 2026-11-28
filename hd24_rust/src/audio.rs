@@ -395,6 +395,17 @@ impl SongAudio {
         source: &mut impl SectorSource,
         block_index: u32,
     ) -> Result<Vec<u8>, AudioError> {
+        let mut buffer = Vec::new();
+        self.read_block_into(source, block_index, &mut buffer)?;
+        Ok(buffer)
+    }
+
+    pub fn read_block_into(
+        &self,
+        source: &mut impl SectorSource,
+        block_index: u32,
+        buffer: &mut Vec<u8>,
+    ) -> Result<(), AudioError> {
         if block_index >= self.required_blocks {
             return Err(AudioError::BlockOutOfRange {
                 block: block_index,
@@ -409,9 +420,43 @@ impl SongAudio {
                 required: self.required_blocks,
                 available: self.available_blocks(),
             })?;
-        let mut buffer = vec![0u8; self.block_bytes];
-        source.read_sectors(sector, &mut buffer)?;
-        Ok(buffer)
+        if buffer.len() != self.block_bytes {
+            buffer.resize(self.block_bytes, 0);
+        }
+        source.read_sectors(sector, buffer)?;
+        Ok(())
+    }
+
+    pub fn block_track_sample<'a>(
+        &self,
+        block: &'a [u8],
+        track: u32,
+        wample: u32,
+    ) -> Result<&'a [u8], AudioError> {
+        self.check_track(track)?;
+        if wample >= self.wamples_per_block {
+            return Err(AudioError::RangeOutOfRange {
+                start: wample,
+                count: 1,
+                total: self.wamples_per_block,
+            });
+        }
+        let track_bytes = self.block_bytes / self.logical_channels as usize;
+        let within = usize::try_from(wample)
+            .ok()
+            .and_then(|value| value.checked_mul(self.bytes_per_sample))
+            .ok_or(AudioError::InvalidGeometry("sample offset overflows"))?;
+        let start = usize::try_from(track)
+            .ok()
+            .and_then(|value| value.checked_mul(track_bytes))
+            .and_then(|value| value.checked_add(within))
+            .ok_or(AudioError::InvalidGeometry("sample offset overflows"))?;
+        let end = start
+            .checked_add(self.bytes_per_sample)
+            .ok_or(AudioError::InvalidGeometry("sample offset overflows"))?;
+        block.get(start..end).ok_or(AudioError::InvalidGeometry(
+            "audio block buffer is too small",
+        ))
     }
 
     pub fn read_track_block(

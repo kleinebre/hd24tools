@@ -1,0 +1,42 @@
+We want to make an update to the hd24connect recorder's caching mechanism.
+It currently has 2 problems:
+1. Caches are kept on a track-by-track basis, which means we trigger many
+short read operations as we read audio; it is expected that it is more
+I/O efficient to read full audioblocks containing all tracks instead.
+2. I think we currently explicitly double-buffer the audio: We have the
+current block and the next expected block. Instead, we should have
+three audio buffers: previous/current/next where "current" holds the
+song cursor/read head and previous/next the former/upcoming audio block.
+Caching audio blocks AROUND the tape head will allow more seamless
+audio playback when the playback direction is reversed. It will also
+provide a buffer around the play head, which will facilitate future
+track slip and record/punch in features.
+Either cache buffer could be Some or None.
+
+Refinements from user comments:
+Reads tend to be sequential, so cached blocks can be recycled. With three
+cached blocks (previous/current/next), advancing beyond the cache boundary
+promotes the old current to previous, the old next to current and reads the
+new next from storage. This is pointer arithmetic, not data copies.
+
+Use a ring buffer of four physical buffers for the three cached blocks. The
+fourth buffer is a spare: the block being read from storage is never one of
+the active previous/current/next blocks while it is being populated. Once the
+read completes, the oldest buffer is recycled by rotating the ring pointers.
+This keeps instant access to head +/- 170 msec while a buffer is being read.
+For 24-track 48 kHz 24-bit audio one audioblock is 8192 wamples, about 170.7
+msec, so head +/- one audioblock is the intended cached window.
+
+Each physical buffer carries a modified flag. Loading a buffer from disk resets
+that buffer's modified flag to false.
+
+The current slot always tracks the song cursor/read head. Entering the cached
+next or previous block rotates the ring and reads only the new outer block, so
+the cached window stays head-1/head/head+1 (except at song edges). This is what
+maintains instant access to head +/- 170 msec during playback, not just after
+the initial load or a seek.
+
+At the start/end of the image there is no previous/next block. Prefetch skips
+block indices outside the image, and samples past the last wample or in a block
+beyond the image decode as silence without a disk read.
+

@@ -1,3 +1,5 @@
+pub(crate) mod support;
+
 use std::fs::File;
 #[cfg(unix)]
 use std::io::{Seek, SeekFrom};

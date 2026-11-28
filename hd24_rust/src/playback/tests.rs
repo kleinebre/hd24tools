@@ -1,8 +1,12 @@
 use super::*;
 use crate::pcm::encode_be_sample;
 use crate::recorder::{RecorderState, TransportState};
+use crate::sector::SECTOR_SIZE;
+use crate::tests::support::{CountingSource, allocation, song, superblock};
 use crate::{EqBand, MixerState};
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 struct FakeWampleSource {
     samples: Vec<i32>,
@@ -70,6 +74,247 @@ fn sine_wamples(frequency: f32, frames: usize, amplitude: f32) -> Vec<i32> {
             (phase.sin() * amplitude * scale) as i32
         })
         .collect()
+}
+
+const TEST_TRACKS: u32 = 3;
+const TEST_BLOCK_SECTORS: u32 = 3;
+const TEST_WAMPLES_PER_BLOCK: u32 = 170;
+const TEST_BYTES_PER_SAMPLE: usize = 3;
+const TEST_TRACK_BYTES: usize = TEST_BLOCK_SECTORS as usize * SECTOR_SIZE / TEST_TRACKS as usize;
+
+fn expected_sample(block: u32, track: u32, wample: u32) -> i32 {
+    (block * 1000 + track * 100 + wample) as i32
+}
+
+fn block_indices(cache: &AudioBlockRing) -> (Option<u32>, Option<u32>, Option<u32>, Option<u32>) {
+    (
+        cache.buffers[cache.previous].index,
+        cache.buffers[cache.current].index,
+        cache.buffers[cache.next].index,
+        cache.buffers[cache.spare].index,
+    )
+}
+
+fn test_audio() -> (
+    SongAudio,
+    WordSwapSource<Box<dyn SectorSource>>,
+    Arc<AtomicUsize>,
+) {
+    let mut data = vec![0u8; 13 * SECTOR_SIZE];
+    for block in 0..4 {
+        let block_start = ((1 + block * TEST_BLOCK_SECTORS) as usize) * SECTOR_SIZE;
+        for track in 0..TEST_TRACKS {
+            let track_start = block_start + track as usize * TEST_TRACK_BYTES;
+            for wample in 0..TEST_WAMPLES_PER_BLOCK {
+                let offset = track_start + wample as usize * TEST_BYTES_PER_SAMPLE;
+                assert!(encode_be_sample(
+                    expected_sample(block, track, wample),
+                    24,
+                    &mut data[offset..offset + TEST_BYTES_PER_SAMPLE]
+                ));
+            }
+        }
+    }
+    let (counting, reads) = CountingSource::new(data);
+    let entry = song(TEST_TRACKS as u8, 48_000, 24, TEST_WAMPLES_PER_BLOCK * 4);
+    let audio =
+        SongAudio::new(superblock(TEST_BLOCK_SECTORS), entry, allocation(&[(1, 4)])).unwrap();
+    let fst = WordSwapSource::new(Box::new(counting) as Box<dyn SectorSource>);
+    (audio, fst, reads)
+}
+
+#[test]
+fn reads_one_full_block_for_all_tracks() {
+    let (audio, fst, reads) = test_audio();
+    let mut source = SongWampleSource::new(audio, fst);
+
+    for wample in 0..TEST_WAMPLES_PER_BLOCK {
+        for track in 0..TEST_TRACKS {
+            let sample = source.read_sample(track as usize, wample).unwrap();
+            assert_eq!(sample, expected_sample(0, track, wample));
+        }
+    }
+
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn keeps_previous_current_and_next_around_a_moving_head() {
+    let (audio, mut fst, reads) = test_audio();
+    let mut cache = AudioBlockRing::new();
+
+    cache.ensure_current(&audio, fst.inner_mut(), 1).unwrap();
+    assert_eq!(block_indices(&cache), (Some(0), Some(1), Some(2), None));
+    assert_eq!(reads.load(Ordering::SeqCst), 3);
+
+    cache.ensure_current(&audio, fst.inner_mut(), 2).unwrap();
+    assert_eq!(block_indices(&cache), (Some(1), Some(2), Some(3), None));
+    assert_eq!(reads.load(Ordering::SeqCst), 4);
+
+    cache.ensure_current(&audio, fst.inner_mut(), 1).unwrap();
+    assert_eq!(block_indices(&cache), (Some(0), Some(1), Some(2), None));
+    assert_eq!(reads.load(Ordering::SeqCst), 5);
+}
+
+#[test]
+fn reanchors_when_reading_outside_the_cached_window() {
+    let (audio, mut fst, reads) = test_audio();
+    let mut cache = AudioBlockRing::new();
+
+    cache.ensure_current(&audio, fst.inner_mut(), 1).unwrap();
+    cache.ensure_current(&audio, fst.inner_mut(), 3).unwrap();
+
+    assert_eq!(block_indices(&cache), (Some(2), Some(3), None, None));
+    assert_eq!(reads.load(Ordering::SeqCst), 5);
+}
+
+#[test]
+fn recycles_the_oldest_ring_buffer_when_advancing() {
+    let (audio, mut fst, reads) = test_audio();
+    let mut cache = AudioBlockRing::new();
+
+    cache.ensure_current(&audio, fst.inner_mut(), 1).unwrap();
+    let old_previous = cache.previous;
+    let old_current = cache.current;
+    let old_next = cache.next;
+    let old_spare = cache.spare;
+
+    cache.ensure_current(&audio, fst.inner_mut(), 2).unwrap();
+
+    assert_eq!(cache.previous, old_current);
+    assert_eq!(cache.current, old_next);
+    assert_eq!(cache.next, old_spare);
+    assert_eq!(cache.spare, old_previous);
+    assert_eq!(block_indices(&cache), (Some(1), Some(2), Some(3), None));
+    assert_eq!(reads.load(Ordering::SeqCst), 4);
+}
+
+#[test]
+fn recycles_the_oldest_ring_buffer_when_rewinding() {
+    let (audio, mut fst, reads) = test_audio();
+    let mut cache = AudioBlockRing::new();
+
+    cache.ensure_current(&audio, fst.inner_mut(), 2).unwrap();
+    let old_previous = cache.previous;
+    let old_current = cache.current;
+    let old_next = cache.next;
+    let old_spare = cache.spare;
+
+    cache.ensure_current(&audio, fst.inner_mut(), 1).unwrap();
+
+    assert_eq!(cache.previous, old_spare);
+    assert_eq!(cache.current, old_previous);
+    assert_eq!(cache.next, old_current);
+    assert_eq!(cache.spare, old_next);
+    assert_eq!(block_indices(&cache), (Some(0), Some(1), Some(2), None));
+    assert_eq!(reads.load(Ordering::SeqCst), 4);
+}
+
+#[test]
+fn resets_a_ring_buffer_modified_flag_when_loaded_from_disk() {
+    let (audio, mut fst, reads) = test_audio();
+    let mut cache = AudioBlockRing::new();
+
+    cache.ensure_current(&audio, fst.inner_mut(), 1).unwrap();
+    assert!(cache.buffers.iter().all(|buffer| !buffer.modified));
+
+    let spare = cache.spare;
+    cache.buffers[spare].modified = true;
+    cache.buffers[cache.current].modified = true;
+
+    cache.read_into_spare(&audio, fst.inner_mut(), 2).unwrap();
+
+    assert!(!cache.buffers[spare].modified);
+    assert!(cache.buffers[cache.current].modified);
+    assert_eq!(reads.load(Ordering::SeqCst), 4);
+}
+
+#[test]
+fn reads_past_the_end_of_the_image_as_silence() {
+    let (audio, fst, reads) = test_audio();
+    let mut source = SongWampleSource::new(audio, fst);
+
+    source.read_sample(0, 0).unwrap();
+    let reads_after_load = reads.load(Ordering::SeqCst);
+
+    for wample in 4 * TEST_WAMPLES_PER_BLOCK..5 * TEST_WAMPLES_PER_BLOCK {
+        for track in 0..TEST_TRACKS {
+            assert_eq!(source.read_sample(track as usize, wample).unwrap(), 0);
+        }
+    }
+
+    assert_eq!(reads.load(Ordering::SeqCst), reads_after_load);
+}
+
+#[test]
+fn edge_block_reads_keep_the_available_neighbours() {
+    let (audio, fst, reads) = test_audio();
+    let mut source = SongWampleSource::new(audio, fst);
+
+    source.read_sample(0, 0).unwrap();
+    let first_window = block_indices(&source.blocks);
+    source.read_sample(0, TEST_WAMPLES_PER_BLOCK / 4).unwrap();
+    assert_eq!(block_indices(&source.blocks), first_window);
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+
+    let last_head = 3 * TEST_WAMPLES_PER_BLOCK + TEST_WAMPLES_PER_BLOCK / 2;
+    source.read_sample(0, last_head).unwrap();
+    let last_window = block_indices(&source.blocks);
+    source.read_sample(0, last_head + 1).unwrap();
+    assert_eq!(block_indices(&source.blocks), last_window);
+    assert_eq!(reads.load(Ordering::SeqCst), 4);
+}
+
+#[test]
+fn drops_stale_neighbours_after_a_non_adjacent_seek() {
+    let (audio, mut fst, reads) = test_audio();
+    let mut cache = AudioBlockRing::new();
+
+    cache.ensure_current(&audio, fst.inner_mut(), 0).unwrap();
+    cache.ensure_current(&audio, fst.inner_mut(), 3).unwrap();
+
+    assert_eq!(block_indices(&cache), (Some(2), Some(3), None, None));
+    assert_eq!(reads.load(Ordering::SeqCst), 4);
+}
+
+#[test]
+fn keeps_the_next_block_when_reading_backwards() {
+    let (audio, fst, reads) = test_audio();
+    let mut source = SongWampleSource::new(audio, fst);
+
+    source.read_sample(0, TEST_WAMPLES_PER_BLOCK).unwrap();
+    assert_eq!(reads.load(Ordering::SeqCst), 3);
+
+    source.read_sample(0, TEST_WAMPLES_PER_BLOCK - 1).unwrap();
+
+    assert_eq!(reads.load(Ordering::SeqCst), 3);
+    assert!(source.blocks.bytes_for(0).is_some());
+    assert!(source.blocks.bytes_for(1).is_some());
+}
+
+#[test]
+fn keeps_head_plus_minus_one_block_cached_as_the_head_moves() {
+    let (audio, fst, reads) = test_audio();
+    let mut source = SongWampleSource::new(audio, fst);
+
+    source
+        .read_sample(0, TEST_WAMPLES_PER_BLOCK + TEST_WAMPLES_PER_BLOCK / 2)
+        .unwrap();
+    assert_eq!(reads.load(Ordering::SeqCst), 3);
+    assert!(source.blocks.bytes_for(0).is_some());
+    assert!(source.blocks.bytes_for(2).is_some());
+
+    let next_head = 2 * TEST_WAMPLES_PER_BLOCK;
+    source.read_sample(0, next_head).unwrap();
+    assert_eq!(reads.load(Ordering::SeqCst), 4);
+    assert!(source.blocks.bytes_for(1).is_some());
+    assert!(source.blocks.bytes_for(3).is_some());
+
+    for track in 0..TEST_TRACKS {
+        let sample = source.read_sample(track as usize, next_head).unwrap();
+        assert_eq!(sample, expected_sample(2, track, 0));
+    }
+    assert_eq!(reads.load(Ordering::SeqCst), 4);
 }
 
 #[test]
