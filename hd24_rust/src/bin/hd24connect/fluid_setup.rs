@@ -1850,6 +1850,7 @@ fn add_mixer_channel(channel: &mut group::Group, track: usize) {
         channel.y(),
     );
     channel.set_size(MIXER_STRIP_PITCH, channel.h());
+    channel.set_frame(enums::FrameType::NoBox);
     let mut strip = begin_mixer_strip(channel, MIXER_STRIP_PITCH);
     let mut select = button::RoundButton::default()
         .with_pos(0, 0)
@@ -1926,7 +1927,6 @@ fn add_mixer_channel(channel: &mut group::Group, track: usize) {
 }
 
 fn add_mixer_master_controls(group: &mut group::Group) {
-    group.set_frame(enums::FrameType::NoBox);
     let mut strip = begin_mixer_strip(group, 30);
     for (id, x) in [
         ("mixer_visual_master_meter_left", 2),

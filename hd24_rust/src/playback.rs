@@ -443,7 +443,21 @@ impl PlaybackRenderer {
     }
 
     pub fn set_mixer(&mut self, mixer: MixerState) {
+        let channel_peaks = self.mixer_channel_peaks();
+        let master_peaks = [
+            self.mixer.master_peak_left(),
+            self.mixer.master_peak_right(),
+        ];
         self.mixer = mixer;
+        self.restore_mixer_peaks(&channel_peaks, master_peaks);
+    }
+
+    fn restore_mixer_peaks(&mut self, channel_peaks: &[f32], master_peaks: [f32; 2]) {
+        for (channel, peak) in self.mixer.channels.iter_mut().zip(channel_peaks) {
+            channel.peak = *peak;
+        }
+        self.mixer.master_peak_left = master_peaks[0];
+        self.mixer.master_peak_right = master_peaks[1];
     }
 
     fn read_frame(&mut self, position: u32) -> bool {

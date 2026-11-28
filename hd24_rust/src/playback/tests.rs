@@ -568,6 +568,33 @@ fn fader_scales_audio_when_soloing_a_channel_during_playback() {
 }
 
 #[test]
+fn set_mixer_preserves_meter_peaks() {
+    let mut renderer = renderer(vec![4_194_304], 1);
+    let mut mixer = MixerState::new(24, 48_000);
+    mixer.bypass = false;
+    mixer.channel_mut(0).unwrap().bypass = false;
+    renderer.set_mixer(mixer);
+    let mut output = vec![0.0; 2];
+    renderer.render(1, &mut output);
+    let peak = renderer.mixer_channel_peaks()[0];
+    let master_left = renderer.mixer.master_peak_left();
+    let master_right = renderer.mixer.master_peak_right();
+    assert!(peak > 0.0);
+    assert!(master_left > 0.0);
+    assert!(master_right > 0.0);
+
+    let mut updated = MixerState::new(24, 48_000);
+    updated.set_fader(0, 42.0).unwrap();
+    renderer.set_mixer(updated);
+
+    let peaks = renderer.mixer_channel_peaks();
+    assert_eq!(peaks[0], peak);
+    assert!(peaks[1..].iter().all(|peak| *peak == 0.0));
+    assert_eq!(renderer.mixer.master_peak_left(), master_left);
+    assert_eq!(renderer.mixer.master_peak_right(), master_right);
+}
+
+#[test]
 fn set_mixer_applies_pan_after_global_bypass_cleared() {
     let mut renderer = renderer(vec![4_194_304], 1);
     let mut mixer = MixerState::new(24, 48_000);
