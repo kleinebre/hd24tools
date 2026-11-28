@@ -1,0 +1,64 @@
+# data file for the Fltk User Interface Designer (fluid)
+version 1.0107 
+header_name {.h} 
+code_name {.cxx}
+class dialog_setlocate {open
+} {
+  Function {make_window()} {open
+  } {
+    Fl_Window editwindow {
+      label {Edit locate point} open
+      xywh {160 247 385 100} type Double color 52
+      modal visible
+    } {
+      Fl_Button button_ok {
+        label OK
+        xywh {235 75 70 20} labelsize 12
+      }
+      Fl_Button button_cancel {
+        label Cancel
+        xywh {310 75 70 20} labelsize 12
+      }
+      Fl_Input hr {
+        label {New locate point:}
+        xywh {150 45 50 20} type Int labelsize 12 textsize 12
+      }
+      Fl_Input min {
+        label {:}
+        xywh {210 45 45 20} type Int labelfont 1 labelsize 12 textsize 12
+      }
+      Fl_Input sec {
+        label {:}
+        xywh {265 45 45 20} type Int labelfont 1 labelsize 12 textsize 12
+      }
+      Fl_Input subsec {
+        label {.}
+        xywh {320 45 60 20} type Int labelfont 1 labelsize 12 textsize 12
+      }
+      Fl_Button button_mode {
+        label Frames
+        xywh {320 25 60 20} labelsize 12 align 18
+      }
+      Fl_Input locname {
+        label {Location Name:}
+        xywh {150 5 115 20} labelsize 12 textsize 12
+      }
+      Fl_Check_Button setasrange {
+        label {Set as start of export range}
+        xywh {25 75 205 20} down_box DOWN_BOX value 1 labelsize 12
+      }
+      Fl_Box {} {
+        label Hr
+        xywh {150 28 50 17} labelsize 12
+      }
+      Fl_Box {} {
+        label Min
+        xywh {210 28 45 17} labelsize 12
+      }
+      Fl_Box {} {
+        label Sec
+        xywh {265 28 45 17} labelsize 12
+      }
+    }
+  }
+} 

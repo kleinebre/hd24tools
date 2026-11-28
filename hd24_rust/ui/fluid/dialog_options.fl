@@ -1,0 +1,121 @@
+# data file for the Fltk User Interface Designer (fluid)
+version 1.0107 
+header_name {.h} 
+code_name {.cxx}
+class dialog_options {open
+} {
+  Function {make_window()} {open
+  } {
+    Fl_Window optionswindow {
+      label {Options} open
+      xywh {396 229 565 280} type Double color 52
+      modal visible
+    } {
+      Fl_Tabs tabs {
+        xywh {0 0 565 280}
+      } {
+        Fl_Group tabCatalog {
+          label Catalog open
+          xywh {0 20 565 260} labelsize 12 hide
+        } {
+          Fl_Choice cat_locpoints {
+            label {Locate points:} open
+            xywh {95 25 305 20} down_box BORDER_BOX labelsize 12 textsize 12
+          } {
+            MenuItem {} {
+              label {Do not list locate points in the catalog}
+              xywh {0 0 36 21} labelsize 12
+            }
+            MenuItem {} {
+              label {List non-zero locate points in the catalog}
+              xywh {10 10 36 21} labelsize 12
+            }
+            MenuItem {} {
+              label {List all locate points in the catalog}
+              xywh {20 20 36 21} labelsize 12
+            }
+          }
+          Fl_Choice cat_songsize {
+            label {Song size:} open
+            xywh {95 50 305 20} down_box BORDER_BOX labelsize 12 textsize 12
+          } {
+            MenuItem {} {
+              label {Do not list song size in the catalog}
+              xywh {10 10 36 21} labelsize 12
+            }
+            MenuItem {} {
+              label {List recorded size in the catalog}
+              xywh {20 20 36 21} labelsize 12
+            }
+            MenuItem {} {
+              label {List allocated space in the catalog}
+              xywh {30 30 36 21} labelsize 12
+            }
+            MenuItem {} {
+              label {List both recorded size and allocated space}
+              xywh {40 40 36 21} labelsize 12
+            }
+          }
+        }
+        Fl_Group tabTransfers {
+          label Transfers open selected
+          xywh {0 20 565 260} labelsize 12
+        } {
+          Fl_Input filenameformat {
+            label {Output file name:}
+            xywh {120 25 435 20} labelsize 12 when 1 textsize 12
+          }
+          Fl_Box helptext {
+            label {The following special sequences can be used:
+
+<vol>    The volume label of the drive
+<pn>     Project name
+<sn>     Song name
+<p#>     Project number
+<s#>     Song number
+<t#>     Track number
+<t#+off> Track number, prompt for track offset (for multi-reel recordings)
+<time>   Current date/time (YYYY-MM-DD HH:MI:SS)
+
+Note that part sequence, extension etc. will still be appended to file names.}
+            xywh {10 72 545 208} labelfont 4 labelsize 11 align 21
+          }
+        }
+        Fl_Group tabSafety {
+          label Safety open
+          xywh {0 20 565 260} labelsize 12 align 2 hide
+        } {
+          Fl_Choice safety_fstmode {
+            label {FST mode} open
+            xywh {80 30 440 20} down_box BORDER_BOX labelsize 12 textsize 12
+          } {
+            MenuItem {} {
+              label {Use pure Alesis FST only}
+              xywh {20 20 36 21} labelsize 12
+            }
+            MenuItem {} {
+              label {Permit HD24tools-specific extensions (Header stamping only)}
+              xywh {30 30 36 21} labelsize 12
+            }
+            MenuItem {} {
+              label {Permit HD24tools-specific extensions (Allow data storage on HD24)}
+              xywh {40 40 36 21} labelsize 12
+            }
+          }
+          Fl_Button safety_info {
+            label i
+            xywh {520 30 20 20} box FLAT_BOX color 15 labelfont 5 labelsize 12 labelcolor 7
+          }
+        }
+      }
+      Fl_Button button_ok {
+        label Apply
+        xywh {485 255 70 20} labelsize 12
+      }
+      Fl_Button button_cancel {
+        label Cancel
+        xywh {410 255 70 20} labelsize 12
+      }
+    }
+  }
+} 

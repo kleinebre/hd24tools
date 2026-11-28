@@ -1,0 +1,215 @@
+//! Library for reading and writing HD24/ADAT drives.
+//!
+//! The entry point for callers is [`open_sector_source`], which transparently
+//! opens a raw drive device, a raw drive image, or a "smart" drive image and
+//! returns a common [`SectorSource`].
+
+pub mod aiff;
+pub mod audio;
+pub mod audio_backend;
+pub mod audio_writer;
+pub mod catalog;
+pub mod devices;
+pub mod error;
+pub mod format;
+pub mod fst;
+pub mod header;
+pub mod hexview;
+pub mod image;
+pub mod import;
+pub mod mixer;
+pub mod mutation;
+pub mod pcm;
+pub mod playback;
+pub mod progress;
+pub mod raw;
+pub mod recorder;
+pub mod sector;
+pub mod smart;
+pub mod smpte;
+pub mod syx;
+pub mod transfer;
+pub mod wav;
+
+#[cfg(test)]
+mod tests;
+
+use std::fs::File;
+use std::io::{ErrorKind, Read};
+use std::path::Path;
+
+/// Append the platform separator to a directory string when one is missing.
+pub fn normalize_directory_path(value: &str) -> String {
+    let separator = std::path::MAIN_SEPARATOR.to_string();
+    if value.is_empty() {
+        return separator;
+    }
+    if value.ends_with(std::path::MAIN_SEPARATOR) {
+        return value.to_owned();
+    }
+    format!("{value}{separator}")
+}
+
+pub use aiff::{AIFF_HEADER_BYTES, AiffWriter};
+pub use audio::{AudioError, AudioRange, SongAudio, WavRange};
+pub use audio_backend::{
+    AudioBackend, AudioBackendError, AudioSource, NullAudioBackend, PortAudioBackend,
+};
+#[cfg(jack)]
+pub use audio_backend::{
+    JACK_MASTER_PORTS, JACK_OUTPUT_COUNT, JACK_TRACK_PORTS, JackBackend, JackRenderRequest,
+};
+pub use audio_writer::{AudioContainer, AudioSpec, AudioWriter};
+pub use catalog::{
+    CatalogOpenOptions, DriveCatalog, ProjectCatalog, SongCatalog, last_project_index,
+    last_song_index,
+};
+pub use error::SectorError;
+pub use format::{
+    FormatGeometry, FormatParams, create_smart_hd24_image, format_hd24, geometry_for,
+};
+pub use fst::{
+    BitTable, DriveInfo, DriveUsageTable, FileAllocationEntry, FileAllocationTable,
+    LOCATE_LOOP_END, LOCATE_LOOP_START, LOCATE_POINT_COUNT, LOCATE_PUNCH_IN, LOCATE_PUNCH_OUT,
+    LocatePoint, MAX_AUDIO_BLOCKS, ProjectInfo, SongEntry, SongEntryUsageTable, Superblock,
+    WordSwapSource, swap_words_in_place,
+};
+pub use header::{
+    DEFAULT_HEADER_SECTORS, HeaderSectorSource, RECOVERY_HEADER_SECTORS, open_header_overlay,
+    recover_song_from_power_failure, save_header_file, save_header_file_with_size,
+};
+pub use image::{format_image, save_drive_image};
+pub use import::{
+    ImportError, ImportListOptions, ImportListReport, ImportWavOptions, erase_track,
+    erase_track_on_source, estimate_sectors, import_track_list, import_track_list_with_progress,
+    import_wav_to_track, import_wav_to_track_on_source, read_track_list, silence_track_wamples,
+    silence_track_wamples_on_source, stripe_smpte_track, stripe_smpte_track_on_source,
+};
+pub use mixer::{
+    EQ_BANDS, EqBand, MIXER_CHANNELS, MixError, MixerChannel, MixerState, fader_to_gain,
+    gain_to_fader,
+};
+pub use mutation::{
+    create_project, create_song, delete_project, delete_song, find_orphan_clusters,
+    find_orphan_clusters_on_source, recover_orphan_clusters, recover_orphan_clusters_on_source,
+    set_last_project, set_last_song, set_project_name, set_song_length, set_song_locate_point,
+    set_song_locate_position, set_song_name, set_song_sample_rate, set_song_write_protected,
+    set_volume_name, sort_project_songs,
+};
+pub use pcm::{
+    PcmError, convert_be_to_be, convert_be_to_le, decode_be_sample, encode_be_sample,
+    encode_le_sample, sample_bytes,
+};
+pub use playback::{PlaybackError, PlaybackRenderer};
+pub use progress::{TransferController, TransferProgress};
+pub use raw::RawSectorSource;
+pub use recorder::{RecorderError, RecorderState, TransportState};
+pub use sector::{SECTOR_SIZE, SectorSource};
+pub use smart::{SMART_IMAGE_SIGNATURE, SmartHeader, SmartSectorSource};
+pub use smpte::{
+    FrameRate, LTC_AMPLITUDE, LTC_BITS, LTC_SYNC_WORD, LtcFrame, LtcGenerator, SamplePosition,
+    SmpteError, Timecode, bit_at_sample, level_at_sample, sample_position, sample_value,
+    timecode_at_sample,
+};
+pub use syx::{
+    DecodedSyx, OS_CHECKSUM_END, OS_CHECKSUM_OFFSET, OS_CHECKSUM_TARGET, OS_CODE_OFFSET,
+    SYX_PREFIX, SyxError, apply_os_checksum, decode_syx, encode_syx, os_checksum, pad_to_group,
+    set_os_length,
+};
+pub use transfer::{
+    CopyFormat, CopyOptions, CopyReport, DEFAULT_FILENAME_FORMAT, DEFAULT_SPLIT_BYTES,
+    FilenameParts, MAX_TRACKS, OutputKind, PlannedFile, SPLIT_SIZES, TransferError, copy_to_pc,
+    copy_to_pc_with_progress, format_timestamp, plan_copy, render_filename,
+};
+pub use wav::{WAV_HEADER_BYTES, WavError, WavPcm, WavWriter, read_pcm_wav, read_pcm_wav_file};
+
+/// How a sector source should be opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenMode {
+    ReadOnly,
+    ReadWrite,
+}
+
+/// Open `path` as any supported sector source.
+///
+/// Character devices are rejected before smart-image detection. Smart images
+/// are detected by their signature; everything else is treated as a raw
+/// drive/file. A failed read/write open retries read-only, matching the C++
+/// fallback for devices that cannot be opened for writing.
+pub fn open_sector_source(
+    path: impl AsRef<Path>,
+    mode: OpenMode,
+) -> Result<Box<dyn SectorSource>, SectorError> {
+    if is_character_device(path.as_ref()) {
+        return Err(SectorError::Unsupported("character device"));
+    }
+    match open_sector_source_once(path.as_ref(), mode) {
+        Err(error) if should_retry_read_only(mode, &error) => {
+            open_sector_source_once(path.as_ref(), OpenMode::ReadOnly)
+        }
+        result => result,
+    }
+}
+
+fn open_sector_source_once(
+    path: &Path,
+    mode: OpenMode,
+) -> Result<Box<dyn SectorSource>, SectorError> {
+    if is_smart_image(path)? {
+        return match mode {
+            OpenMode::ReadOnly => Ok(Box::new(SmartSectorSource::open_read_only(path)?)),
+            OpenMode::ReadWrite => Ok(Box::new(SmartSectorSource::open_read_write(path)?)),
+        };
+    }
+
+    match mode {
+        OpenMode::ReadOnly => Ok(Box::new(RawSectorSource::open_read_only(path)?)),
+        OpenMode::ReadWrite => Ok(Box::new(RawSectorSource::open_read_write(path)?)),
+    }
+}
+
+#[cfg(unix)]
+pub(crate) fn is_character_device(path: &Path) -> bool {
+    use std::os::unix::fs::FileTypeExt;
+    std::fs::metadata(path)
+        .map(|metadata| metadata.file_type().is_char_device())
+        .unwrap_or(false)
+}
+
+#[cfg(windows)]
+pub(crate) fn is_character_device(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
+        return false;
+    };
+    let upper = name.to_ascii_uppercase();
+    upper == "NUL"
+        || upper == "CON"
+        || upper == "PRN"
+        || upper == "AUX"
+        || upper.starts_with("COM")
+        || upper.starts_with("LPT")
+}
+
+#[cfg(not(any(unix, windows)))]
+pub(crate) fn is_character_device(_path: &Path) -> bool {
+    false
+}
+
+pub(crate) fn should_retry_read_only(mode: OpenMode, error: &SectorError) -> bool {
+    mode == OpenMode::ReadWrite
+        && matches!(
+            error,
+            SectorError::ReadOnlyDevice | SectorError::Io(_) | SectorError::Unsupported(_)
+        )
+}
+
+/// Return whether `path` starts with the smart image signature.
+pub fn is_smart_image(path: impl AsRef<Path>) -> Result<bool, SectorError> {
+    let mut file = File::open(path)?;
+    let mut signature = [0u8; 8];
+    match file.read_exact(&mut signature) {
+        Ok(()) => Ok(&signature == SMART_IMAGE_SIGNATURE),
+        Err(err) if err.kind() == ErrorKind::UnexpectedEof => Ok(false),
+        Err(err) => Err(err.into()),
+    }
+}

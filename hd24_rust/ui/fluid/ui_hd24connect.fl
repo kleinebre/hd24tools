@@ -1,0 +1,1236 @@
+# data file for the Fltk User Interface Designer (fluid)
+version 1.0107
+header_name {.h}
+code_name {.cxx}
+class HD24Layout {open
+} {
+  Function {make_window()} {open
+  } { {
+    Fl_Window mainwindow {
+      label HD24connect open
+      xywh {326 111 605 530} type Double color 52 align 5 hide
+      
+      
+      
+    } {
+      Fl_Group {} {open
+        xywh {-5 0 1720 540}
+      } {
+        Fl_Group menucanvas {open
+          xywh {0 0 640 24}
+        } {
+          Fl_Menu_Bar menubar {open
+            xywh {0 0 640 24} color 52
+          } {
+            Submenu menufile {
+              label {&File} open
+              xywh {0 0 100 20} labelsize 12
+            } {
+              MenuItem {} {
+                label {&Detect HD24 drives}
+                
+                xywh {0 0 34 21} labelsize 12 divider
+              }
+              MenuItem {} {
+                label {&Open drive image...}
+                
+                xywh {0 0 34 21} labelsize 12
+              }
+              MenuItem {} {
+                label {&Save drive image...}
+                
+                xywh {10 10 34 21} labelsize 12
+              }
+              Submenu {} {
+                label {&Catalog} open
+                xywh {0 0 70 21} labelsize 12
+              } {
+                MenuItem {} {
+                  label {&Export catalog...}
+                  
+                  tooltip {Save the disk directory to a printable text file} xywh {40 40 34 21} labelsize 12
+                }
+                MenuItem {} {
+                  label {&Print catalog}
+                  
+                  tooltip {Save the disk directory to a printable text file} xywh {30 30 34 21} labelsize 12 divider
+                }
+              }
+              Submenu {} {
+                label {&Mixer} open
+                xywh {10 10 70 21} labelsize 12
+              } {
+                MenuItem {} {
+                  label {&Save mixer settings to file,,,}
+                  
+                  tooltip {Save the current mixer settings to a file} xywh {50 50 34 21} labelsize 12
+                }
+                MenuItem {} {
+                  label {&Load mixer settings from file...}
+                  
+                  tooltip {Recall mixer settings from a previously saved mix} xywh {60 60 34 21} labelsize 12 divider
+                }
+                MenuItem {} {
+                  label {&Save mixer settings to HD24 drive,,,}
+                  tooltip {Save the current mix onto the HD24 drive} xywh {60 60 34 21} labelsize 12 deactivate
+                }
+                MenuItem {} {
+                  label {&Load mixer settings from HD24 drive...}
+                  tooltip {Recall mixer settings from a mix previously saved to the current HD24 drive} xywh {70 70 34 21} labelsize 12 deactivate
+                }
+              }
+              Submenu {} {
+                label {&Recovery} open
+                xywh {0 0 70 21} labelsize 12 divider
+              } {
+                MenuItem {} {
+                  label {&Select device...}
+                  
+                  xywh {5 5 34 21} labelsize 12
+                }
+                MenuItem {} {
+                  label {Load &header file...}
+                  
+                  xywh {5 5 34 21} labelsize 12
+                }
+                MenuItem {} {
+                  label {&Create header file...}
+                  
+                  xywh {15 15 34 21} labelsize 12
+                }
+                MenuItem {} {
+                  label {Recover song from &power failure}
+                  
+                  xywh {10 10 36 21} labelsize 12
+                }
+                MenuItem {} {
+                  label {&Wavefix...}
+                  
+                  tooltip {Restore audio that was damaged by drive corruption} xywh {20 20 36 21} labelsize 12
+                }
+              }
+              MenuItem {} {
+                label {E&xit}
+                
+                xywh {0 0 100 20} labelsize 12
+              }
+            }
+            Submenu menutools {
+              label {&Tools} open
+              xywh {10 10 100 20} labelsize 12
+            } {
+              Submenu {} {
+                label {Alter &order of songs in project} open
+                xywh {20 20 100 20} labelsize 12 divider
+              } {
+                MenuItem {} {
+                  label {Sort &Alphabetically}
+                  
+                  xywh {30 30 34 21} labelsize 12
+                }
+              }
+              MenuItem {} {
+                label {&Options...}
+                
+                xywh {30 30 34 21} labelsize 12
+              }
+              MenuItem {} {
+                label {Format...}
+                
+                xywh {0 0 36 21} labelsize 12 divider
+              }
+            }
+            Submenu menuhelp {
+              label {&Help} open
+              xywh {0 0 100 20} labelsize 12
+            } {
+              MenuItem {} {
+                label {&About}
+                
+                xywh {0 0 100 20} labelsize 12
+              }
+              MenuItem {} {
+                label {System &Info}
+                
+                xywh {20 20 100 20} labelsize 12
+              }
+              MenuItem {} {
+                label {Report a &Bug}
+                
+                xywh {0 0 100 20} labelsize 12
+              }
+              MenuItem {} {
+                label {Request a &Feature}
+                
+                xywh {10 10 100 20} labelsize 12
+              }
+              MenuItem {} {
+                label {&Credits}
+                
+                xywh {10 10 100 20} labelsize 12
+              }
+            }
+          }
+        }
+        Fl_Group uicanvas {open
+          xywh {-5 0 1720 540} resizable
+        } {
+          Fl_Group transfercanvas {
+            label Transfer open
+            xywh {10 360 590 150} box UP_BOX color 52 labelfont 1 labelsize 12 align 5
+          } {}
+          Fl_Group statusbar {open
+            xywh {-5 510 725 20} box DOWN_BOX color 23
+          } {
+            Fl_Output backgroundbox {
+              xywh {0 510 605 20} color 52 labelsize 12 textsize 12
+            }
+            Fl_Button stop_transfer {
+              label Cancel
+              
+              xywh {525 510 80 20} labelsize 12 align 16
+              
+            }
+            Fl_Output statusmsg {
+              xywh {0 510 525 20} color 52 labelsize 12 textsize 12
+            }
+          }
+          Fl_Tabs Tabs {
+             open
+            xywh {0 25 610 485}
+            
+          } {
+            Fl_Group tabDrive {
+              label Drive open
+              xywh {0 45 605 465} box UP_BOX color 52 labelfont 1 labelsize 12 align 5 hide
+            } {
+              Fl_Choice drivename {
+                label {Drive name:}
+                xywh {155 80 425 20} down_box BORDER_BOX labelsize 12 textsize 12
+              } {}
+              Fl_Output fsversion {
+                label {FS version:}
+                xywh {305 105 50 20} labelsize 12 textsize 12
+                
+              }
+              Fl_Output number_of_projects {
+                label {Number of projects:}
+                xywh {155 105 70 20} labelsize 12 textsize 12
+                
+              }
+              Fl_Button rename_drive {
+                label {Rename...}
+                
+                xywh {510 105 85 20} labelsize 12 align 16
+              }
+              Fl_Output freespace {
+                label {Free space preview:}
+                xywh {155 130 140 20} labelsize 12 textsize 12
+                
+              }
+              Fl_Choice atrate {
+                label {at }
+                 open
+                xywh {320 130 85 20} down_box BORDER_BOX labelsize 12 textsize 12
+                
+              } {
+                MenuItem {} {
+                  label 44100
+                  xywh {5 5 100 20} value 1 labelsize 12
+                }
+                MenuItem {} {
+                  label 48000
+                  xywh {15 15 100 20} value 1 labelsize 12
+                }
+                MenuItem {} {
+                  label 88200
+                  xywh {25 25 100 20} value 1 labelsize 12
+                }
+                MenuItem {} {
+                  label 96000
+                  xywh {35 35 100 20} value 1 labelsize 12
+                }
+              }
+              Fl_Choice attracks {
+                label {Hz, }
+                 open
+                xywh {435 130 75 20} down_box BORDER_BOX labelsize 12 textsize 12
+                
+              } {
+                MenuItem {} {
+                  label 2
+                  xywh {15 15 100 20} value 1 labelsize 12
+                }
+                MenuItem {} {
+                  label 6
+                  xywh {25 25 100 20} value 1 labelsize 12
+                }
+                MenuItem {} {
+                  label 8
+                  xywh {35 35 100 20} value 1 labelsize 12
+                }
+                MenuItem {} {
+                  label 12
+                  xywh {45 45 100 20} value 1 labelsize 12
+                }
+                MenuItem {} {
+                  label 16
+                  xywh {55 55 100 20} value 1 labelsize 12
+                }
+                MenuItem {} {
+                  label 24
+                  xywh {65 65 100 20} value 1 labelsize 12
+                }
+              }
+              Fl_Box {} {
+                label tracks
+                xywh {510 130 55 20} labelsize 12 align 20
+              }
+              Fl_Group {} {open
+                xywh {25 70 15 15}
+              } {}
+              Fl_Box {} {
+                label {Drive information}
+                xywh {0 58 5 17} labelfont 1 labelsize 12 align 8
+              }
+              Fl_Text_Display catalog {
+                label {Drive contents}
+                xywh {5 190 595 310} box DOWN_BOX labelfont 1 labelsize 12 align 5 textfont 4 textsize 12
+                
+                
+              }
+              Fl_Button delete_driveimage {
+                label Delete
+                
+                xywh {455 105 55 20} labelsize 12 align 16
+              }
+              Fl_Button create_driveimage {
+                label {New Image...}
+                
+                xywh {360 105 95 20} labelsize 12 align 16
+              }
+              Fl_Box {} {
+                label {Songs marked * are write-protected.}
+                xywh {235 175 365 15} labelfont 2 labelsize 12 align 24
+              }
+              Fl_Button help_drive_info {
+                label {?}
+                
+                tooltip {Click here for more information about the drive.} xywh {580 80 20 20} box FLAT_BOX down_box FLAT_BOX color 15 selection_color 15 labelfont 1 labelsize 11 labelcolor 7
+              }
+              Fl_Box {} {
+                label {Drive safety:}
+                xywh {35 155 120 20} labelsize 12 align 24
+              }
+              Fl_Group group_accessmode {open
+                xywh {55 150 510 25}
+              } {
+                Fl_Round_Button drivesafety_readonly {
+                  label {Read only}
+                  
+                  xywh {155 155 100 20} down_box ROUND_DOWN_BOX labelsize 12
+                  
+                }
+                Fl_Round_Button drivesafety_readwrite {
+                  label {Read/write}
+                  
+                  xywh {255 155 100 20} down_box ROUND_DOWN_BOX labelsize 12
+                  
+                }
+                Fl_Button help_drive_safety {
+                  label {?}
+                  
+                  xywh {355 155 20 20} box FLAT_BOX color 15 labelfont 1 labelsize 11 labelcolor 7
+                }
+              }
+            }
+            Fl_Group songinfogroup {
+              label {Project/Song} open
+              xywh {0 45 605 465} box UP_BOX color 52 labelfont 1 labelsize 12 align 5 hide
+            } {
+              Fl_Choice songname {
+                label {Song name:} open
+                xywh {155 155 440 20} down_box BORDER_BOX labelsize 12 textsize 12
+              } {}
+              Fl_Output number_of_tracks {
+                label {Number of tracks:}
+                xywh {155 180 90 20} labelsize 12 textsize 12
+                
+              }
+              Fl_Output sample_rate {
+                label {Sample rate:}
+                
+                xywh {155 230 90 20} labelsize 12 textsize 12
+                
+              }
+              Fl_Output bitdepth {
+                label {Bit depth:}
+                xywh {155 255 90 20} labelsize 12 textsize 12
+                
+              }
+              Fl_Output duration {
+                label {Duration:}
+                xywh {155 205 90 20} labelsize 12 textsize 12
+                
+              }
+              Fl_Button rename_song {
+                label {Rename...}
+                
+                xywh {510 180 85 20} labelsize 12 align 16
+              }
+              Fl_Choice locatepoints {
+                label {Locate points:}
+                 open
+                xywh {155 280 215 20} down_box BORDER_BOX labelsize 12 textsize 12 deactivate
+              } {}
+              Fl_Button button_setlocatepoint {
+                label {Edit...}
+                
+                xywh {370 280 85 20} labelsize 12 align 16 deactivate
+              }
+              Fl_Check_Button writeprotected {
+                label {Song is write protected}
+                
+                xywh {155 320 20 25} down_box DOWN_BOX labelsize 12 align 8
+              }
+              Fl_Button button_golocatepoint {
+                label Go
+                
+                xywh {155 300 175 20} labelsize 12 align 16
+              }
+              Fl_Output number_of_songs {
+                label {Number of songs:}
+                xywh {155 105 85 20} labelsize 12 textsize 12
+                
+              }
+              Fl_Choice projectname {
+                label {Project name:} open
+                xywh {155 80 440 20} down_box BORDER_BOX labelsize 12 textsize 12
+              } {}
+              Fl_Button rename_project {
+                label {Rename...}
+                
+                xywh {510 105 85 20} labelsize 12 align 16
+              }
+              Fl_Box {} {
+                label {Project information}
+                xywh {0 58 5 17} labelfont 1 labelsize 12 align 8
+              }
+              Fl_Box {} {
+                label {Song information}
+                xywh {0 138 5 17} labelfont 1 labelsize 12 align 8
+              }
+              Fl_Output song_messages_label {
+                label {Recovery messages:}
+                xywh {155 345 10 20} type Multiline labelsize 12 textsize 12
+                
+              }
+              Fl_Output song_messages {
+                xywh {155 345 440 40} type Multiline labelsize 12 textsize 12
+                
+              }
+              Fl_Button delete_project {
+                label Delete
+                
+                xywh {455 105 55 20} labelsize 12 align 16
+              }
+              Fl_Button delete_song {
+                label Delete
+                
+                xywh {455 180 55 20} labelsize 12 align 16
+              }
+              Fl_Button create_project {
+                label {New Project...}
+                
+                xywh {360 105 95 20} labelsize 12 align 16
+              }
+              Fl_Button create_song {
+                label {New Song...}
+                
+                xywh {360 180 95 20} labelsize 12 align 16
+              }
+              Fl_Box {} {
+                label Hz
+                xywh {245 230 19 20} labelsize 12 align 20
+              }
+              Fl_Box {} {
+                label {hours:minutes:seconds.frames}
+                xywh {245 205 195 20} labelsize 12 align 20
+              }
+              Fl_Button button_savelocatepoints {
+                label {Save...}
+                
+                tooltip {Save the locate points of the current song to file} xywh {460 280 60 20} labelsize 12 align 16
+              }
+              Fl_Button button_loadlocatepoints {
+                label {Load...}
+                
+                tooltip {Load locate points for the current song from file} xywh {520 280 60 20} labelsize 12 align 16
+              }
+              Fl_Button help_locate_points {
+                label {?}
+                
+                tooltip {Click here for more information about the drive.} xywh {580 280 20 20} box FLAT_BOX down_box FLAT_BOX color 15 selection_color 15 labelfont 1 labelsize 11 labelcolor 7
+              }
+            }
+            Fl_Group tabRecorder {
+              label Recorder
+              xywh {0 45 605 465} color 52 labelfont 1 labelsize 12 hide
+            } {
+              Fl_Group recorder {open
+                xywh {0 45 605 462} color 53 selection_color 53 align 0
+                
+                
+                
+                
+              } {}
+            }
+            Fl_Group tabMixer {
+              label Mixer
+              xywh {0 45 605 465} color 52 labelfont 1 labelsize 12 hide
+            } {
+              Fl_Group mixer {open
+                xywh {0 49 605 456} color 53 selection_color 53 align 0
+                
+              } {}
+            }
+            Fl_Group tabCopyToPC {
+              label {Copy to PC}
+              xywh {5 50 605 455} color 52 labelfont 1 labelsize 12 hide
+            } {
+              Fl_Check_Button track01 {
+                xywh {85 92 20 20} down_box DOWN_BOX value 1 labelsize 12 align 1
+                
+              }
+              Fl_Check_Button track02 {
+                xywh {105 92 20 20} down_box DOWN_BOX value 1 labelsize 12 align 1
+                
+              }
+              Fl_Check_Button track03 {
+                xywh {125 92 20 20} down_box DOWN_BOX value 1 labelsize 12 align 1
+                
+              }
+              Fl_Check_Button track04 {
+                xywh {145 92 20 20} down_box DOWN_BOX value 1 labelsize 12 align 1
+                
+              }
+              Fl_Check_Button track05 {
+                xywh {165 92 20 20} down_box DOWN_BOX value 1 labelsize 12 align 1
+                
+              }
+              Fl_Check_Button track06 {
+                xywh {185 92 20 20} down_box DOWN_BOX value 1 labelsize 12 align 1
+                
+              }
+              Fl_Check_Button track07 {
+                xywh {205 92 20 20} down_box DOWN_BOX value 1 labelsize 12 align 1
+                
+              }
+              Fl_Check_Button track08 {
+                xywh {225 92 20 20} down_box DOWN_BOX value 1 labelsize 12 align 1
+                
+              }
+              Fl_Check_Button track09 {
+                xywh {255 92 20 20} down_box DOWN_BOX value 1 labelsize 12 align 1
+                
+              }
+              Fl_Check_Button track10 {
+                xywh {275 92 20 20} down_box DOWN_BOX value 1 labelsize 12 align 1
+                
+              }
+              Fl_Check_Button track11 {
+                xywh {295 92 20 20} down_box DOWN_BOX value 1 labelsize 12 align 1
+                
+              }
+              Fl_Check_Button track12 {
+                xywh {315 92 20 20} down_box DOWN_BOX value 1 labelsize 12 align 1
+                
+              }
+              Fl_Check_Button track13 {
+                xywh {335 92 20 20} down_box DOWN_BOX value 1 labelsize 12 align 1
+                
+              }
+              Fl_Check_Button track14 {
+                xywh {355 92 20 20} down_box DOWN_BOX value 1 labelsize 12 align 1
+                
+              }
+              Fl_Check_Button track15 {
+                xywh {375 92 20 20} down_box DOWN_BOX value 1 labelsize 12 align 1
+                
+              }
+              Fl_Check_Button track16 {
+                xywh {395 92 20 20} down_box DOWN_BOX value 1 labelsize 12 align 1
+                
+              }
+              Fl_Check_Button track17 {
+                xywh {425 92 20 20} down_box DOWN_BOX value 1 labelsize 12 align 1
+                
+              }
+              Fl_Check_Button track18 {
+                xywh {445 92 20 20} down_box DOWN_BOX value 1 labelsize 12 align 1
+                
+              }
+              Fl_Check_Button track19 {
+                xywh {465 92 20 20} down_box DOWN_BOX value 1 labelsize 12 align 1
+                
+              }
+              Fl_Check_Button track20 {
+                xywh {485 92 20 20} down_box DOWN_BOX value 1 labelsize 12 align 1
+                
+              }
+              Fl_Check_Button track21 {
+                xywh {505 92 20 20} down_box DOWN_BOX value 1 labelsize 12 align 1
+                
+              }
+              Fl_Check_Button track22 {
+                xywh {525 92 20 20} down_box DOWN_BOX value 1 labelsize 12 align 1
+                
+              }
+              Fl_Check_Button track23 {
+                xywh {545 92 20 20} down_box DOWN_BOX value 1 labelsize 12 align 1
+                
+              }
+              Fl_Check_Button track24 {
+                xywh {565 92 20 20} down_box DOWN_BOX value 1 labelsize 12 align 1
+                
+              }
+              Fl_Box {} {
+                label {Tracks:}
+                xywh {15 79 70 16} box FLAT_BOX color 52 labelsize 12 align 20
+              }
+              Fl_Button button_invert_tracks {
+                label Invert
+                
+                xywh {15 92 65 20} labelsize 12 align 16
+              }
+              Fl_Box led1 {
+                label 01
+                xywh {85 80 20 14} box FLAT_BOX color 52 selection_color 0 labelsize 12
+                
+              }
+              Fl_Box led2 {
+                label 02
+                xywh {105 80 20 14} box FLAT_BOX color 52 selection_color 0 labelsize 12
+                
+              }
+              Fl_Box led3 {
+                label 03
+                xywh {125 80 20 14} box FLAT_BOX color 52 selection_color 0 labelsize 12
+                
+              }
+              Fl_Box led4 {
+                label 04
+                xywh {145 80 20 14} box FLAT_BOX color 52 selection_color 0 labelsize 12
+                
+              }
+              Fl_Box led5 {
+                label 05
+                xywh {165 80 20 14} box FLAT_BOX color 52 selection_color 0 labelsize 12
+                
+              }
+              Fl_Box led6 {
+                label 06
+                xywh {185 80 20 14} box FLAT_BOX color 52 selection_color 0 labelsize 12
+                
+              }
+              Fl_Box led7 {
+                label 07
+                xywh {205 80 20 14} box FLAT_BOX color 52 selection_color 0 labelsize 12
+                
+              }
+              Fl_Box led8 {
+                label 08
+                xywh {225 80 20 14} box FLAT_BOX color 52 selection_color 0 labelsize 12
+                
+              }
+              Fl_Box led9 {
+                label 09
+                xywh {255 80 20 14} box FLAT_BOX color 52 selection_color 0 labelsize 12
+                
+              }
+              Fl_Box led10 {
+                label 10
+                xywh {275 80 20 14} box FLAT_BOX color 52 selection_color 0 labelsize 12
+                
+              }
+              Fl_Box led11 {
+                label 11
+                xywh {295 80 20 14} box FLAT_BOX color 52 selection_color 0 labelsize 12
+                
+              }
+              Fl_Box led12 {
+                label 12
+                xywh {315 80 20 14} box FLAT_BOX color 52 selection_color 0 labelsize 12
+                
+              }
+              Fl_Box led13 {
+                label 13
+                xywh {335 80 20 14} box FLAT_BOX color 52 selection_color 0 labelsize 12
+                
+              }
+              Fl_Box led14 {
+                label 14
+                xywh {355 80 20 14} box FLAT_BOX color 52 selection_color 0 labelsize 12
+                
+              }
+              Fl_Box led15 {
+                label 15
+                xywh {375 80 20 14} box FLAT_BOX color 52 selection_color 0 labelsize 12
+                
+              }
+              Fl_Box led16 {
+                label 16
+                xywh {395 80 20 14} box FLAT_BOX color 52 selection_color 0 labelsize 12
+                
+              }
+              Fl_Box led17 {
+                label 17
+                xywh {424 80 20 14} box FLAT_BOX color 52 selection_color 0 labelsize 12
+                
+              }
+              Fl_Box led18 {
+                label 18
+                xywh {444 80 20 14} box FLAT_BOX color 52 selection_color 0 labelsize 12
+                
+              }
+              Fl_Box led19 {
+                label 19
+                xywh {464 80 20 14} box FLAT_BOX color 52 selection_color 0 labelsize 12
+                
+              }
+              Fl_Box led20 {
+                label 20
+                xywh {484 80 20 14} box FLAT_BOX color 52 selection_color 0 labelsize 12
+                
+              }
+              Fl_Box led21 {
+                label 21
+                xywh {504 80 20 14} box FLAT_BOX color 52 selection_color 0 labelsize 12
+                
+              }
+              Fl_Box led22 {
+                label 22
+                xywh {524 80 20 14} box FLAT_BOX color 52 selection_color 0 labelsize 12
+                
+              }
+              Fl_Box led23 {
+                label 23
+                xywh {544 80 20 14} box FLAT_BOX color 52 selection_color 0 labelsize 12
+                
+              }
+              Fl_Box led24 {
+                label 24
+                xywh {564 80 20 14} box FLAT_BOX color 52 selection_color 0 labelsize 12
+                
+              }
+              Fl_Button button_transfertopc {
+                label Transfer
+                
+                xywh {520 480 80 20} labelsize 12 align 16
+                
+              }
+              Fl_Button {} {
+                label {Browse...}
+                
+                xywh {505 175 85 20} labelsize 12 align 16
+              }
+              Fl_Input projectdir {
+                label {Project dir:}
+                
+                xywh {85 175 415 20} labelsize 12 textsize 12
+                
+                
+              }
+              Fl_Output fromtime {
+                label {From:}
+                xywh {265 115 105 20} labelsize 12 textsize 12
+                
+              }
+              Fl_Output totime {
+                label {To:}
+                xywh {395 115 105 20} labelsize 12 textsize 12
+                
+              }
+              Fl_Button fromto {
+                label {Range...}
+                
+                xywh {505 115 85 20} labelsize 12 align 16
+              }
+              Fl_Choice fileformat {
+                label {File format:} open
+                xywh {85 200 160 20} down_box BORDER_BOX labelsize 12 textsize 12
+              } {}
+              Fl_Check_Button autosplit {
+                label {Automatically limit size of exported files}
+                
+                xywh {10 265 20 20} box FLAT_BOX down_box DOWN_BOX value 1 color 52 labelsize 12 align 8
+              }
+              Fl_Input sizelimit {
+                label bytes
+                xywh {425 290 120 20} labelsize 12 align 8 textsize 12
+                
+                
+              }
+              Fl_Box {} {
+                label {Transfer target:}
+                xywh {10 153 305 17} box FLAT_BOX color 52 labelfont 1 labelsize 12 align 20
+              }
+              Fl_Box {} {
+                label {Transfer options:}
+                xywh {10 243 305 17} box FLAT_BOX color 52 labelfont 1 labelsize 12 align 20
+              }
+              Fl_Box {} {
+                label {Note: The actual file size will be a rough approximation of the requested split size.}
+                xywh {30 318 550 17} box FLAT_BOX color 52 labelfont 2 labelsize 12 align 20
+              }
+              Fl_Check_Button customrate {
+                label {Stamp files with a custom sample rate}
+                
+                xywh {10 345 20 20} box FLAT_BOX down_box DOWN_BOX color 52 labelsize 12 align 8
+              }
+              Fl_Choice ratechoice {
+                label {Sample rate:} open
+                xywh {105 370 295 20} down_box BORDER_BOX labelsize 12 textsize 12 deactivate
+                
+              } {
+                MenuItem {} {
+                  label {44100 Hz}
+                  
+                  xywh {25 25 36 21} labelsize 12
+                }
+                MenuItem {} {
+                  label {48000 Hz}
+                  
+                  xywh {35 35 36 21} labelsize 12
+                }
+                MenuItem {} {
+                  label {88200 Hz}
+                  
+                  xywh {45 45 36 21} labelsize 12
+                }
+                MenuItem {} {
+                  label {96000 Hz}
+                  
+                  xywh {55 55 36 21} labelsize 12
+                }
+                MenuItem {} {
+                  label {User defined, specify -->}
+                  
+                  xywh {85 85 36 21} labelsize 12
+                }
+              }
+              Fl_Input stamprate {
+                label Hz
+                xywh {425 370 120 20} labelsize 12 align 8 textsize 12 deactivate
+                
+                
+              }
+              Fl_Choice sizelimitdropdown {
+                label {Split every:} open
+                tooltip 1 xywh {105 290 295 20} down_box BORDER_BOX labelsize 12 textsize 12
+                
+              } {
+                MenuItem {} {
+                  label {650 MB (74 minute CD)}
+                  
+                  xywh {20 20 36 21} labelsize 12
+                }
+                MenuItem {} {
+                  label {700 MB (80 minute CD)}
+                  
+                  xywh {30 30 36 21} labelsize 12
+                }
+                MenuItem {} {
+                  label {1 GiB (Recommended for wave editors)}
+                  
+                  xywh {40 40 36 21} labelsize 12
+                }
+                MenuItem {} {
+                  label {2 GiB (Max. legal WAV size)}
+                  
+                  xywh {50 50 36 21} labelsize 12
+                }
+                MenuItem {} {
+                  label {4 GiB (Max. 32-bit limit)}
+                  
+                  xywh {60 60 36 21} labelsize 12
+                }
+                MenuItem {} {
+                  label {4.7 GB (DVD size)}
+                  
+                  xywh {70 70 36 21} labelsize 12
+                }
+                MenuItem {} {
+                  label {User defined, specify -->}
+                  
+                  xywh {80 80 36 21} labelsize 12
+                }
+              }
+              Fl_Check_Button transfersource_mixleft {
+                label {Mixer Left}
+                
+                xywh {85 115 20 20} down_box DOWN_BOX labelsize 12 align 4
+              }
+              Fl_Check_Button transfersource_mixright {
+                label Right
+                
+                xywh {105 115 20 20} down_box DOWN_BOX labelsize 12 align 8
+              }
+              Fl_Group batch_stuff {
+                label {batch stuff } open
+                xywh {5 390 600 115} align 16 hide deactivate
+              } {
+                Fl_Box {} {
+                  label {Batch transfer list:}
+                  xywh {10 393 305 17} box FLAT_BOX color 52 labelfont 1 labelsize 12 align 20 deactivate
+                }
+                Fl_Output transfer_list {
+                  xywh {10 410 515 90} type Multiline labelsize 12 textsize 12 deactivate
+                  
+                }
+                Fl_Button button_addtobatch {
+                  label {To Batch}
+                  xywh {530 410 70 20} labelsize 12 align 16 deactivate
+                }
+                Fl_Button button_removefrombatch {
+                  label Remove
+                  xywh {530 430 70 20} labelsize 12 align 16 deactivate
+                }
+              }
+              Fl_Output transfersource {
+                label {Transfer source:}
+                xywh {127 57 458 20} box NO_BOX labelfont 1 labelsize 12 textsize 12
+              }
+              Fl_Button help_split_size {
+                label {?}
+                
+                tooltip {Click here for an explanation about file splitting.} xywh {400 290 20 20} box FLAT_BOX down_box FLAT_BOX color 15 selection_color 15 labelfont 1 labelsize 11 labelcolor 7
+              }
+              Fl_Button help_rate_stamp {
+                label {?}
+                
+                tooltip {Click here for an explanation about sample rate stamping} xywh {400 370 20 20} box FLAT_BOX down_box FLAT_BOX color 15 selection_color 15 labelfont 1 labelsize 11 labelcolor 7
+              }
+            }
+            Fl_Group tab_tohd24 {
+              label {Copy to HD24} open
+              xywh {0 45 605 465} color 52 labelfont 1 labelsize 12
+            } {
+              Fl_Button button_transfertohd24 {
+                label Transfer
+                
+                xywh {520 480 80 20} labelsize 12
+              }
+              Fl_Output filename1 {
+                label {01  }
+                
+                xywh {40 50 420 19} labelfont 1 labelsize 12 textsize 12
+                
+              }
+              Fl_Output filename2 {
+                label {02  }
+                
+                xywh {40 69 420 19} labelfont 1 labelsize 12 textsize 12
+                
+              }
+              Fl_Output filename3 {
+                label {03  }
+                
+                xywh {40 88 420 19} labelfont 1 labelsize 12 textsize 12
+                
+              }
+              Fl_Output filename4 {
+                label {04  }
+                
+                xywh {40 107 420 19} labelfont 1 labelsize 12 textsize 12
+                
+              }
+              Fl_Output filename5 {
+                label {05  }
+                
+                xywh {40 126 420 19} labelfont 1 labelsize 12 textsize 12
+                
+              }
+              Fl_Output filename6 {
+                label {06  }
+                
+                xywh {40 145 420 19} labelfont 1 labelsize 12 textsize 12
+                
+              }
+              Fl_Output filename7 {
+                label {07  }
+                
+                xywh {40 164 420 19} labelfont 1 labelsize 12 textsize 12
+                
+              }
+              Fl_Output filename8 {
+                label {08  }
+                
+                xywh {40 183 420 19} labelfont 1 labelsize 12 textsize 12
+                
+              }
+              Fl_Output filename9 {
+                label {09  }
+                
+                xywh {40 202 420 19} labelfont 1 labelsize 12 textsize 12
+                
+              }
+              Fl_Output filename10 {
+                label {10  }
+                
+                xywh {40 221 420 19} labelfont 1 labelsize 12 textsize 12
+                
+              }
+              Fl_Output filename11 {
+                label {11  }
+                
+                xywh {40 240 420 19} labelfont 1 labelsize 12 textsize 12
+                
+              }
+              Fl_Output filename12 {
+                label {12  }
+                
+                xywh {40 259 420 19} labelfont 1 labelsize 12 textsize 12
+                
+              }
+              Fl_Output filename13 {
+                label {13  }
+                
+                xywh {40 278 420 19} labelfont 1 labelsize 12 textsize 12
+                
+              }
+              Fl_Output filename14 {
+                label {14  }
+                
+                xywh {40 297 420 19} labelfont 1 labelsize 12 textsize 12
+                
+              }
+              Fl_Output filename15 {
+                label {15  }
+                
+                xywh {40 316 420 19} labelfont 1 labelsize 12 textsize 12
+                
+              }
+              Fl_Output filename16 {
+                label {16  }
+                
+                xywh {40 335 420 19} labelfont 1 labelsize 12 textsize 12
+                
+              }
+              Fl_Output filename17 {
+                label {17  }
+                
+                xywh {40 354 420 19} labelfont 1 labelsize 12 textsize 12
+                
+              }
+              Fl_Output filename18 {
+                label {18  }
+                
+                xywh {40 373 420 19} labelfont 1 labelsize 12 textsize 12
+                
+              }
+              Fl_Output filename19 {
+                label {19  }
+                
+                xywh {40 392 420 19} labelfont 1 labelsize 12 textsize 12
+                
+              }
+              Fl_Output filename20 {
+                label {20  }
+                
+                xywh {40 411 420 19} labelfont 1 labelsize 12 textsize 12
+                
+              }
+              Fl_Output filename21 {
+                label {21  }
+                
+                xywh {40 430 420 19} labelfont 1 labelsize 12 textsize 12
+                
+              }
+              Fl_Output filename22 {
+                label {22  }
+                
+                xywh {40 449 420 19} labelfont 1 labelsize 12 textsize 12
+                
+              }
+              Fl_Output filename23 {
+                label {23  }
+                
+                xywh {40 468 420 19} labelfont 1 labelsize 12 textsize 12
+                
+              }
+              Fl_Output filename24 {
+                label {24  }
+                
+                xywh {40 487 420 19} labelfont 1 labelsize 12 textsize 12
+                
+              }
+              Fl_Repeat_Button button_moveup {
+                
+                 xywh {520 255 80 20} labelsize 12 align 17
+              }
+              Fl_Repeat_Button button_movedown {
+                
+                 xywh {520 275 80 20} labelsize 12
+              }
+              Fl_Button button_load {
+                label {Load...}
+                 selected
+                xywh {520 51 80 20} labelsize 12
+              }
+              Fl_Button button_clear {
+                label Clear
+                
+                xywh {520 70 80 20} labelsize 12
+              }
+              Fl_Choice trackaction1 {open
+                xywh {460 50 55 19} down_box BORDER_BOX labelsize 11 textsize 11
+                
+              } {}
+              Fl_Choice trackaction2 {open
+                xywh {460 69 55 19} down_box BORDER_BOX labelsize 11 textsize 11
+                
+              } {}
+              Fl_Choice trackaction3 {open
+                xywh {460 88 55 19} down_box BORDER_BOX labelsize 11 textsize 11
+                
+              } {}
+              Fl_Choice trackaction4 {open
+                xywh {460 107 55 19} down_box BORDER_BOX labelsize 11 textsize 11
+                
+              } {}
+              Fl_Choice trackaction5 {open
+                xywh {460 126 55 19} down_box BORDER_BOX labelsize 11 textsize 11
+                
+              } {}
+              Fl_Choice trackaction6 {open
+                xywh {460 145 55 19} down_box BORDER_BOX labelsize 11 textsize 11
+                
+              } {}
+              Fl_Choice trackaction7 {open
+                xywh {460 164 55 19} down_box BORDER_BOX labelsize 11 textsize 11
+                
+              } {}
+              Fl_Choice trackaction8 {open
+                xywh {460 183 55 19} down_box BORDER_BOX labelsize 11 textsize 11
+                
+              } {}
+              Fl_Choice trackaction9 {open
+                xywh {460 202 55 19} down_box BORDER_BOX labelsize 11 textsize 11
+                
+              } {}
+              Fl_Choice trackaction10 {open
+                xywh {460 221 55 19} down_box BORDER_BOX labelsize 11 textsize 11
+                
+              } {}
+              Fl_Choice trackaction11 {open
+                xywh {460 240 55 19} down_box BORDER_BOX labelsize 11 textsize 11
+                
+              } {}
+              Fl_Choice trackaction12 {open
+                xywh {460 259 55 19} down_box BORDER_BOX labelsize 11 textsize 11
+                
+              } {}
+              Fl_Choice trackaction13 {open
+                xywh {460 278 55 19} down_box BORDER_BOX labelsize 11 textsize 11
+                
+              } {}
+              Fl_Choice trackaction14 {open
+                xywh {460 297 55 19} down_box BORDER_BOX labelsize 11 textsize 11
+                
+              } {}
+              Fl_Choice trackaction15 {open
+                xywh {460 316 55 19} down_box BORDER_BOX labelsize 11 textsize 11
+                
+              } {}
+              Fl_Choice trackaction16 {open
+                xywh {460 335 55 19} down_box BORDER_BOX labelsize 11 textsize 11
+                
+              } {}
+              Fl_Choice trackaction17 {open
+                xywh {460 354 55 19} down_box BORDER_BOX labelsize 11 textsize 11
+                
+              } {}
+              Fl_Choice trackaction18 {open
+                xywh {460 373 55 19} down_box BORDER_BOX labelsize 11 textsize 11
+                
+              } {}
+              Fl_Choice trackaction19 {open
+                xywh {460 392 55 19} down_box BORDER_BOX labelsize 11 textsize 11
+                
+              } {}
+              Fl_Choice trackaction20 {open
+                xywh {460 411 55 19} down_box BORDER_BOX labelsize 11 textsize 11
+                
+              } {}
+              Fl_Choice trackaction21 {open
+                xywh {460 430 55 19} down_box BORDER_BOX labelsize 11 textsize 11
+                
+              } {}
+              Fl_Choice trackaction22 {open
+                xywh {460 449 55 19} down_box BORDER_BOX labelsize 11 textsize 11
+                
+              } {}
+              Fl_Choice trackaction23 {open
+                xywh {460 468 55 19} down_box BORDER_BOX labelsize 11 textsize 11
+                
+              } {}
+              Fl_Choice trackaction24 {open
+                xywh {460 487 55 19} down_box BORDER_BOX labelsize 11 textsize 11
+                
+              } {}
+              Fl_Button button_transfertohd24help {
+                label {?}
+                
+                xywh {580 105 20 20} box FLAT_BOX color 15 selection_color 15 labelfont 1 labelsize 11 labelcolor 7
+              }
+              Fl_Output tohd24_startoffset {
+                label Offset
+                xywh {520 125 83 20} box FLAT_BOX labelsize 12 align 5 textsize 12
+                
+              }
+            }
+          }
+          Fl_Group uicanvas_futureversions {open
+            xywh {5 10 1710 530} hide resizable
+          } {
+            Fl_Tabs Future_Tabs {open
+              xywh {10 35 1595 485}
+            } {
+              Fl_Group tab_wave {
+                label Wave open
+                xywh {15 60 595 455} color 52 labelfont 1 labelsize 12 deactivate
+                
+              } {
+                Fl_Box {} {
+                  label {A future version of HD24connect may display a wave form here.
+Initially, the purpose of this wave form would be to make it 
+easier to select an export range.}
+                  xywh {15 68 460 222} align 21
+                }
+              }
+              Fl_Group tab_data {
+                label Data open
+                xywh {15 60 595 455} color 52 labelfont 1 labelsize 12 hide deactivate
+                
+              } {
+                Fl_Box {} {
+                  label {A future version of HD24connect may display a list of data files here. 
+Specifically, this would be a list of files associated with the current
+project and/or song. To make this possible, a single song on the
+HD24 drive may be sacrificed as data area. This tab would then contain
+functionality to import/export/list those files, as well as functionality to 
+create a data area on the drive.
+Without data area on the HD24 drive itself, songs may still be given a 
+unique identifier to allow, for instance, automatically associating a mix 
+on the DAW computer with a song. }
+                  xywh {15 63 505 222} align 21
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

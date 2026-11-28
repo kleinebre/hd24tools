@@ -1,0 +1,85 @@
+hd24tools C++ bug notes
+=======================
+
+Scope
+-----
+Bugs confirmed while comparing the C++ HD24FS formatter with the HD24
+firmware and with real HD24 images. This file only lists confirmed bugs.
+No other confirmed C++ filesystem bugs were found in the code reviewed so far.
+
+BUG-001: useinternalboot() mixes sectors and audio blocks
+---------------------------------------------------------
+
+Status:
+  FIXED in both C++ copies and in the Rust formatter.
+
+Location:
+  hd24tools-code/src/lib/hd24fs.cpp:1726-1729
+
+Affected field:
+  FSINFO_CLUSTERWORDS_IN_TABLE (superblock offset 0x40)
+
+Severity:
+  Medium. Quick-format writes a cluster-word count that can be one too
+  low. The field is used to interpret the drive usage table, so the
+  formatted filesystem can describe fewer clusters than the drive
+  actually has.
+
+Code:
+  __uint32 divider=(1152*32*blockspercluster);
+  __uint32 chunksizemod=allocatableaudioblocks % divider;
+  __uint32 chunksize=((allocatablesectors-chunksizemod)/divider);
+  if (chunksizemod>0) {chunksize++; }
+
+Problem:
+  divider is in audio-block units: 1152 sectors per audio block times
+  32 clusters per chunk, times blocks per cluster.
+  chunksizemod is therefore an audio-block remainder.
+  But it is subtracted from allocatablesectors, which is a sector count.
+  The numerator must be allocatableaudioblocks, not allocatablesectors.
+
+Correct calculation:
+  chunksize = ceil(allocatableaudioblocks / (32 * blockspercluster))
+
+or equivalently:
+  __uint32 wordsperchunk=(32*blockspercluster);
+  __uint32 chunksize=(allocatableaudioblocks+wordsperchunk-1)/wordsperchunk;
+
+Fix applied:
+  Both C++ copies and the Rust formatter now use that calculation. Rust tests
+  cover the two one-word-remainder cases below and the 40 GiB geometry case.
+
+Evidence from real images:
+  The "observed" value below is superblock offset 0x40 from the image.
+  "C++" is the current useinternalboot() result.
+  "Correct" is ceil(allocatableaudioblocks / (1152*32*blockspercluster)).
+
+  image                    bpc  allocatable  C++     correct  observed
+                                audio blocks
+  images/example.h24        9    507569       0x6e2   0x6e3    0x6e3
+  images/longliverec.h24    2    68524        0x42e   0x42f    0x42f
+  testimage2.h24            1    1801         0x39    0x39     0x39
+  smartimage.h24            1    1            0x1     0x1      0x1
+
+  The 40 GB internal template itself contains 0x42f at offset 0x40.
+  useinternalboot() overwrites that correct value with 0x42e.
+
+Reproduction:
+  Run useinternalboot() with the lastsector value from a one-cluster-
+  remainder case such as images/example.h24 (lastsector=0x22eec12f) or
+  images/longliverec.h24 (lastsector=0x04c92d7f), then inspect offset
+  0x40 of the generated superblock.
+
+Regression tests:
+  Add checks for images/example.h24 and images/longliverec.h24.
+  Also keep testimage2.h24 and smartimage.h24 as non-regression cases
+  where the current formula happens to produce the right value.
+
+Notes:
+  The firmware formula is:
+
+    clusterwords = ceil(floor((last_sector - 0x14a46b)/0x480)
+                        / (32 * audio_blocks_per_cluster))
+
+  This is equivalent to ceil(allocatableaudioblocks / (32 * bpc)) and
+  does not involve the 1152-sector audio-block size in the divisor.

@@ -8,7 +8,11 @@ hd24syx2bin utility.
 Once converted, the format seems to be as follows:
 
 byte 0x00-0x07: string 'HD24CODE'
-byte 0x08-0x0b: unknown (checksum?)
+byte 0x08-0x0b: 32-bit big-endian code checksum.
+                The checksum covers the code bytes from 0x30 to
+                the declared file length. It is chosen so that
+                sum32be(code) + checksum = 0x3a342133 modulo 2^32.
+                Verified against OS v1.18, v1.20 and v1.21.
 byte 0x0c-0x0f: version number string (e.g. "1.20")
 byte 0x10-0x13: 32-bit word, value 0
 byte 0x14-0x1b: Release date string (MM/DD/YY)
@@ -19,4 +23,17 @@ byte 0x2c-0x2f: binary file length in byte.
                 for version 1.20, file length is
 		712736 so bytes 0x2c-0x2f are
 		0xae020 or 0x00, 0x0a, 0xe0, 0x20
+
+SYX wrapper
+-----------
+The MIDI wrapper starts with the fixed nine-byte prefix
+
+  f0 00 00 0e 20 00 00 00 01
+
+followed by 8-to-7 encoded groups and a final f7 byte.
+
+The official files pad the decoded data beyond the declared length
+to a whole 7-byte group. That padding is outside the declared length,
+is ignored by the decoder, and contains stale data in the official
+files. hd24bin2syx pads with zero bytes instead.
 

@@ -1,0 +1,171 @@
+ADATFS.txt corrections
+======================
+
+Status
+------
+This file contains confirmed corrections and additions to ADATFS.txt.
+It supplements the original document; it does not replace it.
+
+Sources of evidence:
+  - HD24 firmware image hd24_os_v121.bin
+  - hd24tools C++ implementation in hd24tools-code/src/lib/hd24fs.cpp
+  - Real HD24 images in images/ and the repository root
+
+
+1. General filesystem layout
+----------------------------
+
+The original ADATFS.txt places the Drive Usage Table at offset 0x0800.
+That is incorrect. The correct layout is:
+
+  Offset 0x0000, sector 0:
+    Superblock, 1 sector
+
+  Offset 0x0200, sector 1:
+    Drive info, 1 sector
+
+  Offset 0x0400, sectors 2-4:
+    Song Entry Usage Table, 3 sectors
+    Ends at offset 0x09FF
+
+  Offset 0x0A00, sectors 5-19:
+    Drive Usage Table, 15 sectors
+    Ends at offset 0x27FF
+
+  Offset 0x2800, sector 20:
+    Project info, 99 entries of 512 bytes
+    Ends at offset 0xCDFF
+
+  Offset 0xEE00, sector 119:
+    Song info entries
+
+  Followed by:
+    Undo info
+    Audio data
+    File system backup
+
+Evidence:
+  - Superblock offset 0x38 contains 5, the start sector of the Drive
+    Usage Table.
+  - Superblock offset 0x3C contains 15, the number of Drive Usage
+    sectors.
+  - hd24fs.cpp::savedriveusage() uses driveusagesector=5 and
+    totsectors=15.
+  - The original 0x0800 offset would overlap the last sector of the
+    Song Entry Usage Table.
+
+
+2. Confirmed superblock fields
+------------------------------
+
+Offsets are from the start of the 512-byte superblock after the normal
+32-bit byte swapping has been applied.
+
+  0x00-0x07  ASCII "ADAT FST"
+  0x08-0x0B  Version string, for example "110 "
+  0x0C-0x0F  Signature bytes: 55 AA CC 33
+  0x10       Audio block size in sectors: 0x480 (1152)
+  0x14       Audio blocks per allocation cluster
+  0x18-0x27  Zero in all inspected images
+  0x28       Sectors in superblock: 1
+  0x2C       Sectors in drive info block: 1
+  0x30       Start sector of Song Entry Usage Table: 2
+  0x34       Number of Song Entry Usage sectors: 3
+  0x38       Start sector of Drive Usage Table: 5
+  0x3C       Number of Drive Usage sectors: 15
+  0x40       Number of cluster words in the Drive Usage Table
+  0x44       Number of free clusters on disk
+  0x48       First project sector: 20 (0x14)
+  0x4C       Sectors per project entry: 1
+  0x50       Maximum projects: 99 (0x63)
+  0x54       Maximum songs per project: 99 (0x63)
+  0x58       First song info sector: 119 (0x77)
+  0x5C       Sectors in a song info entry: 2
+  0x60       Sectors in a song allocation entry: 5
+  0x64       Sectors between song entries: 7
+  0x68       Current number of songs on disk
+  0x6C       Total song slots: 0x2649 (9801 = 99*99)
+  0x70       Fixed value 0x10C76 (68726); purpose not confirmed
+  0x74       Undo area size in sectors: 0x128B80
+  0x78       Undo area size in audio blocks: 0x41F (1055)
+  0x7C       First audio data sector: 0x1397F6
+  0x80       Allocatable sectors: 0x84 - 0x14A46B
+  0x84       Highest sector number on disk
+  0x88-0x1F7 Zero / reserved
+  0x1F8-0x1FF Sector checksum information
+
+Notes:
+  - 0x74 equals 0x78 * 0x480:
+      0x41F * 0x480 = 0x128B80
+  - 0x6C equals 0x50 * 0x54:
+      99 * 99 = 9801 = 0x2649
+  - 0x40 * 32 is the number of clusters representable by the 15-sector
+    Drive Usage Table.
+  - 0x44 is the number of those clusters that are currently free.
+
+
+3. Confirmed calculation for offset 0x40
+----------------------------------------
+
+  allocatable_sectors = last_sector - 0x14A46B
+  allocatable_audio_blocks = floor(allocatable_sectors / 0x480)
+  max_clusters = ((15 * 512) - 8) * 8 = 61376
+  blocks_per_cluster = ceil(allocatable_audio_blocks / max_clusters)
+  cluster_words = ceil(allocatable_audio_blocks
+                       / (32 * blocks_per_cluster))
+
+Equivalently:
+
+  cluster_words = ceil(floor((last_sector - 0x14A46B) / 0x480)
+                       / (32 * blocks_per_cluster))
+
+This formula matches all inspected HD24 images.
+
+
+4. Sample superblock values
+---------------------------
+
+  image                    0x14  0x40   0x44     0x68  0x80       0x84
+  images/example.h24       9     0x6E3  0xDC4C   0     0x22DA1CC4 0x22EEC12F
+  images/unquickformat.h24 9     0x6E3  0xDC4C   0     0x22DA1CC4 0x22EEC12F
+  images/longliverec.h24   2     0x42F  0x841F   1     0x04B48914 0x04C92D7F
+  testimage2.h24           1     0x39   0x47     0x15  0x001FA881 0x00344CEC
+  smartimage.h24           1     0x1    0x1      0     0x00000480 0x0014A8EB
+
+testimage2.h24 and smartimage.h24 contain a container header before the
+superblock. Their superblock magic is at file offset 0x400200, not 0x0.
+
+All five images have the same values for the fixed fields:
+
+  0x10 = 0x480
+  0x28 = 1
+  0x2C = 1
+  0x30 = 2
+  0x34 = 3
+  0x38 = 5
+  0x3C = 15
+  0x48 = 0x14
+  0x4C = 1
+  0x50 = 0x63
+  0x54 = 0x63
+  0x58 = 0x77
+  0x5C = 2
+  0x60 = 5
+  0x64 = 7
+  0x6C = 0x2649
+  0x70 = 0x10C76
+  0x74 = 0x128B80
+  0x78 = 0x41F
+  0x7C = 0x1397F6
+
+
+5. Implementation note
+----------------------
+
+The C++ function hd24fs::useinternalboot() previously computed offset 0x40
+with a numerator in sectors instead of audio blocks. This produced a value
+that was one too low on some drives. See BUGS.txt, BUG-001.
+
+The 40 GB internal template in hd24fs.cpp already contained the correct
+value 0x42F at offset 0x40. The recalculation now preserves that value
+instead of overwriting it with 0x42E when lastsector is non-zero.

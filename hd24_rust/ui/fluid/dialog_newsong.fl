@@ -1,0 +1,134 @@
+# data file for the Fltk User Interface Designer (fluid)
+version 1.0107 
+header_name {.h} 
+code_name {.cxx}
+class dialog_newsong {open
+} {
+  Function {make_window()} {open
+  } {
+    Fl_Window newwindow {
+      label {New song} open
+      xywh {212 241 500 180} type Double color 52
+      modal visible
+    } {
+      Fl_Button button_ok {
+        label OK
+        xywh {345 155 70 20} labelsize 12
+      }
+      Fl_Button button_cancel {
+        label Cancel
+        xywh {420 155 70 20} labelsize 12
+      }
+      Fl_Int_Input hr {
+        label {Length: }
+        xywh {100 130 50 20} labelsize 12 textsize 12
+      }
+      Fl_Int_Input min {
+        label {:}
+        xywh {160 130 45 20} labelfont 1 labelsize 12 textsize 12
+      }
+      Fl_Int_Input sec {
+        label {:}
+        xywh {215 130 45 20} labelfont 1 labelsize 12 textsize 12
+      }
+      Fl_Int_Input subsec {
+        label {.}
+        xywh {270 130 60 20} labelfont 1 labelsize 12 textsize 12
+      }
+      Fl_Button button_mode {
+        label Frames
+        xywh {270 110 60 20} labelsize 12 align 18
+      }
+      Fl_Box {} {
+        label Hr
+        xywh {100 113 50 17} labelsize 12
+      }
+      Fl_Box {} {
+        label Min
+        xywh {160 113 45 17} labelsize 12
+      }
+      Fl_Box {} {
+        label Sec
+        xywh {215 113 45 17} labelsize 12
+      }
+      Fl_Input currname {
+        label {Song name:}
+        xywh {100 35 390 20} labelsize 12 when 1 textsize 12
+      }
+      Fl_Choice ratechoice {
+        label {Sample rate:} open
+        xywh {100 60 145 20} down_box BORDER_BOX labelsize 12 textsize 12
+      } {
+        MenuItem {} {
+          label {44100 Hz}
+          xywh {35 35 36 21} labelsize 12
+        }
+        MenuItem {} {
+          label {48000 Hz}
+          xywh {45 45 36 21} labelsize 12
+        }
+        MenuItem {} {
+          label {88200 Hz}
+          xywh {55 55 36 21} labelsize 12
+        }
+        MenuItem {} {
+          label {96000 Hz}
+          xywh {65 65 36 21} labelsize 12
+        }
+      }
+      Fl_Choice numtracks {
+        label {# of Tracks:} open
+        xywh {100 85 145 20} down_box BORDER_BOX labelsize 12 textsize 12
+      } {
+        MenuItem {} {
+          label 1
+          xywh {45 45 36 21} labelsize 12
+        }
+        MenuItem {} {
+          label 2
+          xywh {55 55 36 21} labelsize 12
+        }
+        MenuItem {} {
+          label 3
+          xywh {65 65 36 21} labelsize 12
+        }
+        MenuItem {} {
+          label 4
+          xywh {75 75 36 21} labelsize 12
+        }
+        MenuItem {} {
+          label 6
+          xywh {85 85 36 21} labelsize 12
+        }
+        MenuItem {} {
+          label 8
+          xywh {95 95 36 21} labelsize 12
+        }
+        MenuItem {} {
+          label 9
+          xywh {105 105 36 21} labelsize 12
+        }
+        MenuItem {} {
+          label 12
+          xywh {105 105 36 21} labelsize 12
+        }
+        MenuItem {} {
+          label 16
+          xywh {115 115 36 21} labelsize 12
+        }
+        MenuItem {} {
+          label 18
+          xywh {125 125 36 21} labelsize 12
+        }
+        MenuItem {} {
+          label 24
+          xywh {135 135 36 21} labelsize 12
+        }
+      }
+      Fl_Box {} {
+        label {Please specify the parameters for the new song below:}
+        xywh {5 8 485 19} labelfont 1 labelsize 12 align 20
+      }
+    }
+  }
+} 

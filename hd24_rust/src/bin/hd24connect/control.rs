@@ -1,0 +1,1048 @@
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::thread;
+
+use hd24_rust::CopyFormat;
+
+/// Top-level tabs exposed by the UI control API.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tab {
+    Drive,
+    ProjectSong,
+    Recorder,
+    Mixer,
+    CopyToPc,
+    CopyToHd24,
+}
+
+impl Tab {
+    /// Tab index in FLTK tab order.
+    pub fn index(self) -> usize {
+        match self {
+            Self::Drive => 0,
+            Self::ProjectSong => 1,
+            Self::Recorder => 2,
+            Self::Mixer => 3,
+            Self::CopyToPc => 4,
+            Self::CopyToHd24 => 5,
+        }
+    }
+
+    /// Parse a user-facing tab name.
+    pub fn from_name(value: &str) -> Option<Self> {
+        let normalized = normalize(value);
+        match normalized.as_str() {
+            "drive" => Some(Self::Drive),
+            "project" | "projectsong" | "song" | "projectsongs" => Some(Self::ProjectSong),
+            "recorder" => Some(Self::Recorder),
+            "mixer" => Some(Self::Mixer),
+            "copy" | "copytopc" => Some(Self::CopyToPc),
+            "copytohd24" | "tohd24" | "hd24" => Some(Self::CopyToHd24),
+            _ => None,
+        }
+    }
+}
+
+/// Track selection requested by the Copy to PC controls.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TrackSelection {
+    All,
+    None,
+    Invert,
+    List(Vec<u32>),
+}
+
+/// Mixdown sources requested by the Copy to PC controls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MixdownSelection {
+    None,
+    Left,
+    Right,
+    Both,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PeakMode {
+    #[default]
+    NoHold,
+    Momentary,
+    Continuous,
+}
+
+impl PeakMode {
+    pub fn next(self) -> Self {
+        match self {
+            Self::NoHold => Self::Momentary,
+            Self::Momentary => Self::Continuous,
+            Self::Continuous => Self::NoHold,
+        }
+    }
+
+    pub fn index(self) -> u32 {
+        match self {
+            Self::NoHold => 0,
+            Self::Momentary => 1,
+            Self::Continuous => 2,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::NoHold => "no-hold",
+            Self::Momentary => "momentary",
+            Self::Continuous => "continuous",
+        }
+    }
+}
+
+/// Locate buttons whose function is toggled by `SET LOC`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecorderLocatePoint {
+    /// Loop-start marker (`LOCATEPOS_LOOPSTART` in C++).
+    LoopStart,
+    /// Loop-end marker (`LOCATEPOS_LOOPEND` in C++).
+    LoopEnd,
+    /// Punch-in marker (`LOCATEPOS_PUNCHIN` in C++).
+    PunchIn,
+    /// Punch-out marker (`LOCATEPOS_PUNCHOUT` in C++).
+    PunchOut,
+}
+
+impl RecorderLocatePoint {
+    /// Index into the HD24 locate-point table.
+    pub fn index(self) -> usize {
+        match self {
+            Self::LoopStart => hd24_rust::LOCATE_LOOP_START,
+            Self::LoopEnd => hd24_rust::LOCATE_LOOP_END,
+            Self::PunchIn => hd24_rust::LOCATE_PUNCH_IN,
+            Self::PunchOut => hd24_rust::LOCATE_PUNCH_OUT,
+        }
+    }
+}
+
+/// Transport and track commands for the Recorder tab.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RecorderCommand {
+    /// Start playback.
+    Play,
+    /// Pause playback.
+    Pause,
+    /// Stop playback.
+    Stop,
+    /// Move the playhead to a wample offset.
+    Seek(u32),
+    /// Enable or disable looping.
+    Loop(bool),
+    /// Rewind by five seconds of wamples.
+    Rewind,
+    /// Fast-forward by five seconds of wamples.
+    FastForward,
+    /// Enable or disable set-locate mode.
+    SetLocate(bool),
+    /// Set or seek one locate point, depending on set-locate mode.
+    Locate(RecorderLocatePoint),
+    /// Set a one-based track's record-arm flag.
+    Arm(u32, bool),
+    ArmToggle(u32),
+    ArmAll(bool),
+    ArmRange(u32, u32, bool),
+    Jog(i32),
+    AutoInput(bool),
+    AllInput(bool),
+    /// Cycle the Recorder peak-hold mode.
+    PeakMode,
+    /// Reset held Recorder peaks.
+    PeakClear,
+    /// Show or hide every recorder LED for visual testing.
+    LedTest(bool),
+    /// Render a short stereo preview WAV into a directory.
+    Preview(PathBuf),
+}
+
+/// Channel and settings commands for the Mixer tab.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MixerCommand {
+    /// Select a one-based channel.
+    Select(u32),
+    /// Set a channel fader.
+    Fader(u32, f32),
+    /// Set a channel pan.
+    Pan(u32, f32),
+    /// Set a channel mute flag.
+    Mute(u32, bool),
+    /// Set a channel solo flag.
+    Solo(u32, bool),
+    /// Set a channel bypass flag.
+    Bypass(u32, bool),
+    /// Load a `.mix` file.
+    Load(PathBuf),
+    /// Save a `.mix` file.
+    Save(PathBuf),
+}
+
+/// Settings for the scripted Copy to HD24 transfer API.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TransferSettings {
+    /// Smart image to create for the transfer.
+    pub image: Option<PathBuf>,
+    /// Volume name written to the new image.
+    pub volume_name: String,
+    /// Project name written to the new image.
+    pub project_name: String,
+    /// Song name created in the new project.
+    pub song_name: String,
+    /// Sample rate required of every source WAV.
+    pub sample_rate: u32,
+    /// Number of tracks in the new song.
+    pub logical_tracks: u32,
+    /// Number of song copies to reserve room for.
+    pub copies: u32,
+    /// Path of the loaded track list.
+    pub list: Option<PathBuf>,
+    /// WAV paths loaded from the track list.
+    pub sources: Vec<PathBuf>,
+    /// Replace an existing image during the transfer.
+    pub overwrite: bool,
+}
+
+impl Default for TransferSettings {
+    fn default() -> Self {
+        Self {
+            image: None,
+            volume_name: "Drive Name".to_owned(),
+            project_name: "Proj Name".to_owned(),
+            song_name: "Song Name".to_owned(),
+            sample_rate: 48_000,
+            logical_tracks: 24,
+            copies: 4,
+            list: None,
+            sources: Vec::new(),
+            overwrite: false,
+        }
+    }
+}
+
+/// Commands accepted by the UI control socket.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Command {
+    DriveSafety(bool),
+    SelectTab(Tab),
+    SelectProject(usize),
+    SelectSong(usize),
+    LengthenSong(u32, bool),
+    SaveImage(PathBuf, bool),
+    FormatImage(PathBuf, String, String),
+    SaveHeader(PathBuf, bool),
+    LoadHeader(PathBuf),
+    RecoverSong(u32),
+    Orphans,
+    RecoverOrphans,
+    CopyToPc(PathBuf, bool),
+    ToHd24File(u32, PathBuf),
+    ToHd24Action(u32, u32),
+    ToHd24Transfer,
+    TransferImage(PathBuf, String, String),
+    TransferSong(String, u32, u32),
+    TransferCopies(u32),
+    TransferList(PathBuf),
+    TransferOverwrite(bool),
+    TransferRun,
+    TransferClear,
+    TransferCancel,
+    CopyTracks(TrackSelection),
+    CopyFormat(CopyFormat),
+    CopyRate(Option<u32>),
+    CopyRange(Option<(u32, u32)>),
+    CopySplit(Option<u64>),
+    CopyMix(MixdownSelection),
+    Recorder(RecorderCommand),
+    Mixer(MixerCommand),
+    State,
+    Quit,
+}
+
+/// Parse one line of the control protocol.
+pub fn parse_command(line: &str) -> Result<Command, String> {
+    let line = line.trim();
+    if line.is_empty() {
+        return Err("empty command".to_owned());
+    }
+    let (verb, argument) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+    let argument = argument.trim();
+    match verb.to_ascii_lowercase().as_str() {
+        "state" => Ok(Command::State),
+        "quit" => Ok(Command::Quit),
+        "drive-safety" => parse_bool(argument, "drive-safety").map(Command::DriveSafety),
+        "orphans" => Ok(Command::Orphans),
+        "recover-orphans" => Ok(Command::RecoverOrphans),
+        "tab" => Tab::from_name(argument)
+            .map(Command::SelectTab)
+            .ok_or_else(|| format!("unknown tab: {argument}")),
+        "project" => parse_index(argument).map(Command::SelectProject),
+        "song" => parse_index(argument).map(Command::SelectSong),
+        "lengthen" => parse_lengthen(argument)
+            .map(|(wamples, silence)| Command::LengthenSong(wamples, silence)),
+        "save-image" => parse_path_with_mode(argument)
+            .map(|(path, overwrite)| Command::SaveImage(path, overwrite)),
+        "format-image" => parse_format_image(argument)
+            .map(|(path, volume, project)| Command::FormatImage(path, volume, project)),
+        "save-header" => parse_path_with_mode(argument)
+            .map(|(path, overwrite)| Command::SaveHeader(path, overwrite)),
+        "load-header" => {
+            if argument.is_empty() {
+                Err("load-header requires a path".to_owned())
+            } else {
+                Ok(Command::LoadHeader(PathBuf::from(argument)))
+            }
+        }
+        "recover" => argument
+            .parse::<u32>()
+            .map(Command::RecoverSong)
+            .map_err(|_| format!("invalid recovery length: {argument}")),
+        "copy" => parse_path_with_mode(argument)
+            .map(|(path, overwrite)| Command::CopyToPc(path, overwrite)),
+        "to-hd24-file" => {
+            parse_track_path(argument).map(|(track, path)| Command::ToHd24File(track, path))
+        }
+        "to-hd24-action" => {
+            parse_track_action(argument).map(|(track, action)| Command::ToHd24Action(track, action))
+        }
+        "to-hd24-transfer" => match argument.is_empty() {
+            true => Ok(Command::ToHd24Transfer),
+            false => Err(format!("invalid to-hd24-transfer arguments: {argument}")),
+        },
+        "transfer-image" => parse_transfer_image(argument)
+            .map(|(path, volume, project)| Command::TransferImage(path, volume, project)),
+        "transfer-song" => parse_transfer_song(argument)
+            .map(|(name, rate, tracks)| Command::TransferSong(name, rate, tracks)),
+        "transfer-copies" => parse_transfer_copies(argument).map(Command::TransferCopies),
+        "transfer-list" => parse_path(argument, "transfer-list").map(Command::TransferList),
+        "transfer-overwrite" => {
+            parse_bool(argument, "transfer-overwrite").map(Command::TransferOverwrite)
+        }
+        "transfer-run" => match argument.is_empty() {
+            true => Ok(Command::TransferRun),
+            false => Err(format!("invalid transfer-run arguments: {argument}")),
+        },
+        "transfer-clear" => match argument.is_empty() {
+            true => Ok(Command::TransferClear),
+            false => Err(format!("invalid transfer-clear arguments: {argument}")),
+        },
+        "transfer-cancel" => match argument.is_empty() {
+            true => Ok(Command::TransferCancel),
+            false => Err(format!("invalid transfer-cancel arguments: {argument}")),
+        },
+        "copy-tracks" => parse_track_selection(argument).map(Command::CopyTracks),
+        "copy-format" => CopyFormat::from_name(argument)
+            .map(Command::CopyFormat)
+            .ok_or_else(|| format!("invalid copy format: {argument}")),
+        "copy-rate" => parse_copy_rate(argument).map(Command::CopyRate),
+        "copy-range" => parse_copy_range(argument).map(Command::CopyRange),
+        "copy-split" => parse_copy_split(argument).map(Command::CopySplit),
+        "copy-mix" => parse_copy_mix(argument).map(Command::CopyMix),
+        "play" | "rec-play" => Ok(Command::Recorder(RecorderCommand::Play)),
+        "pause" | "rec-pause" => Ok(Command::Recorder(RecorderCommand::Pause)),
+        "stop" | "rec-stop" => Ok(Command::Recorder(RecorderCommand::Stop)),
+        "rec-seek" => {
+            parse_wample(argument).map(|wample| Command::Recorder(RecorderCommand::Seek(wample)))
+        }
+        "rec-loop" => parse_bool(argument, "rec-loop")
+            .map(|enabled| Command::Recorder(RecorderCommand::Loop(enabled))),
+        "rec-rew" => match argument.is_empty() {
+            true => Ok(Command::Recorder(RecorderCommand::Rewind)),
+            false => Err(format!("invalid rec-rew arguments: {argument}")),
+        },
+        "rec-ffwd" => match argument.is_empty() {
+            true => Ok(Command::Recorder(RecorderCommand::FastForward)),
+            false => Err(format!("invalid rec-ffwd arguments: {argument}")),
+        },
+        "rec-setloc" => parse_bool(argument, "rec-setloc")
+            .map(|enabled| Command::Recorder(RecorderCommand::SetLocate(enabled))),
+        "rec-locate" => match argument {
+            "loopstart" => Ok(Command::Recorder(RecorderCommand::Locate(
+                RecorderLocatePoint::LoopStart,
+            ))),
+            "loopend" => Ok(Command::Recorder(RecorderCommand::Locate(
+                RecorderLocatePoint::LoopEnd,
+            ))),
+            "punchin" => Ok(Command::Recorder(RecorderCommand::Locate(
+                RecorderLocatePoint::PunchIn,
+            ))),
+            "punchout" => Ok(Command::Recorder(RecorderCommand::Locate(
+                RecorderLocatePoint::PunchOut,
+            ))),
+            _ => Err(format!("invalid rec-locate point: {argument}")),
+        },
+        "rec-arm" => parse_track_bool(argument, "rec-arm")
+            .map(|(track, enabled)| Command::Recorder(RecorderCommand::Arm(track, enabled))),
+        "rec-arm-toggle" => parse_track(argument, "rec-arm-toggle")
+            .map(|track| Command::Recorder(RecorderCommand::ArmToggle(track))),
+        "rec-arm-all" => parse_bool(argument, "rec-arm-all")
+            .map(|armed| Command::Recorder(RecorderCommand::ArmAll(armed))),
+        "rec-arm-range" => {
+            parse_track_range_bool(argument, "rec-arm-range").map(|(start, end, armed)| {
+                Command::Recorder(RecorderCommand::ArmRange(start, end, armed))
+            })
+        }
+        "rec-jog" => parse_i32(argument, "rec-jog")
+            .map(|delta| Command::Recorder(RecorderCommand::Jog(delta))),
+        "rec-auto-input" => parse_bool(argument, "rec-auto-input")
+            .map(|enabled| Command::Recorder(RecorderCommand::AutoInput(enabled))),
+        "rec-all-input" => parse_bool(argument, "rec-all-input")
+            .map(|enabled| Command::Recorder(RecorderCommand::AllInput(enabled))),
+        "rec-peakmode" => match argument.is_empty() {
+            true => Ok(Command::Recorder(RecorderCommand::PeakMode)),
+            false => Err(format!("invalid rec-peakmode arguments: {argument}")),
+        },
+        "rec-peakclear" => match argument.is_empty() {
+            true => Ok(Command::Recorder(RecorderCommand::PeakClear)),
+            false => Err(format!("invalid rec-peakclear arguments: {argument}")),
+        },
+        "rec-leds" => parse_bool(argument, "rec-leds")
+            .map(|enabled| Command::Recorder(RecorderCommand::LedTest(enabled))),
+        "rec-preview" => parse_path(argument, "rec-preview")
+            .map(|path| Command::Recorder(RecorderCommand::Preview(path))),
+        "mix-select" => parse_track(argument, "mix-select")
+            .map(|track| Command::Mixer(MixerCommand::Select(track))),
+        "mix-fader" => parse_track_float(argument, "mix-fader")
+            .map(|(track, value)| Command::Mixer(MixerCommand::Fader(track, value))),
+        "mix-pan" => parse_track_float(argument, "mix-pan")
+            .map(|(track, value)| Command::Mixer(MixerCommand::Pan(track, value))),
+        "mix-mute" => parse_track_bool(argument, "mix-mute")
+            .map(|(track, value)| Command::Mixer(MixerCommand::Mute(track, value))),
+        "mix-solo" => parse_track_bool(argument, "mix-solo")
+            .map(|(track, value)| Command::Mixer(MixerCommand::Solo(track, value))),
+        "mix-bypass" => parse_track_bool(argument, "mix-bypass")
+            .map(|(track, value)| Command::Mixer(MixerCommand::Bypass(track, value))),
+        "mix-load" => {
+            parse_path(argument, "mix-load").map(|path| Command::Mixer(MixerCommand::Load(path)))
+        }
+        "mix-save" => {
+            parse_path(argument, "mix-save").map(|path| Command::Mixer(MixerCommand::Save(path)))
+        }
+        _ => Err(format!("unknown command: {verb}")),
+    }
+}
+
+/// Current UI selection, exposed through the control socket.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Snapshot {
+    pub tab: String,
+    pub tab_visible: bool,
+    pub project: Option<usize>,
+    pub song: Option<usize>,
+    pub project_count: usize,
+    pub song_count: usize,
+    pub transport: String,
+    pub position_wample: u32,
+    pub loop_enabled: bool,
+    pub set_locate: bool,
+    pub auto_input: bool,
+    pub all_input: bool,
+    pub peak_mode: PeakMode,
+    pub peak_track_mode: PeakMode,
+    pub selected_channel: usize,
+    pub mixer_bypass: bool,
+    pub master_fader: String,
+    pub status_message: String,
+    pub drive_write_enabled: bool,
+    pub audio_backend: String,
+    pub audio_running: bool,
+    pub copy_format: CopyFormat,
+    pub transfer_image: String,
+    pub transfer_volume: String,
+    pub transfer_project: String,
+    pub transfer_song: String,
+    pub transfer_rate: u32,
+    pub transfer_tracks: u32,
+    pub transfer_copies: u32,
+    pub transfer_list: String,
+    pub transfer_sources: usize,
+    pub transfer_overwrite: bool,
+    pub transfer_running: bool,
+    pub transfer_percent: u32,
+    pub transfer_cancelled: bool,
+}
+
+impl Default for Snapshot {
+    fn default() -> Self {
+        Self {
+            tab: String::new(),
+            tab_visible: false,
+            project: None,
+            song: None,
+            project_count: 0,
+            song_count: 0,
+            transport: "STOP".to_owned(),
+            position_wample: 0,
+            loop_enabled: false,
+            set_locate: false,
+            auto_input: false,
+            all_input: false,
+            peak_mode: PeakMode::default(),
+            peak_track_mode: PeakMode::default(),
+            selected_channel: 0,
+            mixer_bypass: true,
+            master_fader: "90".to_owned(),
+            status_message: String::new(),
+            drive_write_enabled: false,
+            audio_backend: "none".to_owned(),
+            audio_running: false,
+            copy_format: CopyFormat::Wav24,
+            transfer_image: "none".to_owned(),
+            transfer_volume: "Drive Name".to_owned(),
+            transfer_project: "Proj Name".to_owned(),
+            transfer_song: "Song Name".to_owned(),
+            transfer_rate: 48_000,
+            transfer_tracks: 24,
+            transfer_copies: 4,
+            transfer_list: "none".to_owned(),
+            transfer_sources: 0,
+            transfer_overwrite: false,
+            transfer_running: false,
+            transfer_percent: 0,
+            transfer_cancelled: false,
+        }
+    }
+}
+
+impl Snapshot {
+    /// Copy the scripted transfer settings into this snapshot.
+    pub fn with_transfer(mut self, settings: &TransferSettings) -> Self {
+        self.transfer_image = path_text(settings.image.as_deref());
+        self.transfer_volume = settings.volume_name.clone();
+        self.transfer_project = settings.project_name.clone();
+        self.transfer_song = settings.song_name.clone();
+        self.transfer_rate = settings.sample_rate;
+        self.transfer_tracks = settings.logical_tracks;
+        self.transfer_copies = settings.copies;
+        self.transfer_list = path_text(settings.list.as_deref());
+        self.transfer_sources = settings.sources.len();
+        self.transfer_overwrite = settings.overwrite;
+        self
+    }
+
+    /// Render the snapshot as newline-separated `key=value` pairs.
+    pub fn text(&self) -> String {
+        let project = self
+            .project
+            .map_or_else(|| "none".to_owned(), |value| value.to_string());
+        let song = self
+            .song
+            .map_or_else(|| "none".to_owned(), |value| value.to_string());
+        format!(
+            "tab={}\ntab_visible={}\nproject={project}\nsong={song}\nprojects={}\nsongs={}\n\
+              transport={}\nposition_wample={}\nloop_enabled={}\nset_locate={}\n\
+              auto_input={}\nall_input={}\npeak_mode={}\n\
+              peak_track_mode={}\nselected_channel={}\n\
+              mixer_bypass={}\nmaster_fader={}\nstatus_message={}\n\
+               drive_write_enabled={}\naudio_backend={}\naudio_running={}\n\
+               copy_format={}\ntransfer_image={}\ntransfer_volume={}\n\
+              transfer_project={}\ntransfer_song={}\ntransfer_rate={}\ntransfer_tracks={}\n\
+             transfer_copies={}\ntransfer_list={}\ntransfer_sources={}\n\
+             transfer_overwrite={}\ntransfer_running={}\ntransfer_percent={}\n\
+             transfer_cancelled={}\n",
+            self.tab,
+            self.tab_visible,
+            self.project_count,
+            self.song_count,
+            self.transport,
+            self.position_wample,
+            self.loop_enabled,
+            self.set_locate,
+            self.auto_input,
+            self.all_input,
+            self.peak_mode.name(),
+            self.peak_track_mode.name(),
+            self.selected_channel,
+            self.mixer_bypass,
+            self.master_fader,
+            self.status_message,
+            self.drive_write_enabled,
+            self.audio_backend,
+            self.audio_running,
+            self.copy_format.name(),
+            self.transfer_image,
+            self.transfer_volume,
+            self.transfer_project,
+            self.transfer_song,
+            self.transfer_rate,
+            self.transfer_tracks,
+            self.transfer_copies,
+            self.transfer_list,
+            self.transfer_sources,
+            self.transfer_overwrite,
+            self.transfer_running,
+            self.transfer_percent,
+            self.transfer_cancelled
+        )
+    }
+}
+
+fn path_text(path: Option<&Path>) -> String {
+    path.map_or_else(
+        || "none".to_owned(),
+        |value| value.to_string_lossy().into_owned(),
+    )
+}
+
+/// A running Unix-socket control server.
+#[derive(Debug)]
+pub struct SocketServer {
+    path: PathBuf,
+}
+
+impl Drop for SocketServer {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// Start a control server that forwards commands to the UI thread.
+pub fn start_socket_server<S, C, T>(
+    path: impl AsRef<Path>,
+    send: S,
+    cancel: C,
+    snapshot: T,
+) -> Result<SocketServer, String>
+where
+    S: Fn(Command) + Send + 'static,
+    C: Fn() + Send + 'static,
+    T: Fn() -> Snapshot + Send + 'static,
+{
+    let path = path.as_ref().to_path_buf();
+    let listener = UnixListener::bind(&path)
+        .map_err(|error| format!("Cannot bind control socket {}: {error}", path.display()))?;
+    thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            handle_client(stream, &send, &cancel, &snapshot);
+        }
+    });
+    Ok(SocketServer { path })
+}
+
+fn handle_client<S, C, T>(mut stream: UnixStream, send: &S, cancel: &C, snapshot: &T)
+where
+    S: Fn(Command),
+    C: Fn(),
+    T: Fn() -> Snapshot,
+{
+    let Ok(reader_stream) = stream.try_clone() else {
+        return;
+    };
+    let reader = BufReader::new(reader_stream);
+    for line in reader.lines().map_while(Result::ok) {
+        match parse_command(&line) {
+            Ok(Command::State) => {
+                let _ = stream.write_all(snapshot().text().as_bytes());
+            }
+            Ok(Command::Quit) => {
+                send(Command::Quit);
+                let _ = writeln!(stream, "ok");
+                break;
+            }
+            Ok(Command::TransferCancel) => {
+                cancel();
+                send(Command::TransferCancel);
+                let _ = writeln!(stream, "ok");
+            }
+            Ok(command) => {
+                send(command);
+                let _ = writeln!(stream, "ok");
+            }
+            Err(error) => {
+                let _ = writeln!(stream, "error: {error}");
+            }
+        }
+        let _ = stream.flush();
+    }
+}
+
+fn parse_track_path(argument: &str) -> Result<(u32, PathBuf), String> {
+    let (track, path) = argument
+        .split_once(char::is_whitespace)
+        .ok_or_else(|| "to-hd24-file requires a track and path".to_owned())?;
+    let track = parse_track(track, "to-hd24")?;
+    let path = path.trim();
+    if path.is_empty() {
+        return Err("to-hd24-file requires a path".to_owned());
+    }
+    Ok((track, PathBuf::from(path)))
+}
+
+fn parse_transfer_image(argument: &str) -> Result<(PathBuf, String, String), String> {
+    let tokens = parse_tokens(argument, "transfer-image")?;
+    if tokens.len() != 3 {
+        return Err("transfer-image requires a path, volume and project".to_owned());
+    }
+    Ok((
+        PathBuf::from(&tokens[0]),
+        tokens[1].clone(),
+        tokens[2].clone(),
+    ))
+}
+
+fn parse_transfer_song(argument: &str) -> Result<(String, u32, u32), String> {
+    let tokens = parse_tokens(argument, "transfer-song")?;
+    if tokens.len() != 3 {
+        return Err("transfer-song requires a name, rate and track count".to_owned());
+    }
+    let rate = parse_transfer_rate(&tokens[1])?;
+    let tracks = parse_track(&tokens[2], "transfer-song")?;
+    Ok((tokens[0].clone(), rate, tracks))
+}
+
+fn parse_transfer_copies(argument: &str) -> Result<u32, String> {
+    let tokens = parse_tokens(argument, "transfer-copies")?;
+    if tokens.len() != 1 {
+        return Err("transfer-copies requires one positive integer".to_owned());
+    }
+    let copies = tokens[0]
+        .parse::<u32>()
+        .map_err(|_| format!("invalid copy count: {}", tokens[0]))?;
+    if copies == 0 {
+        return Err("copy count must be greater than zero".to_owned());
+    }
+    Ok(copies)
+}
+
+fn parse_transfer_rate(value: &str) -> Result<u32, String> {
+    let rate = value
+        .parse::<u32>()
+        .map_err(|_| format!("invalid transfer rate: {value}"))?;
+    if matches!(rate, 44_100 | 48_000 | 88_200 | 96_000) {
+        return Ok(rate);
+    }
+    Err(format!("invalid transfer rate: {value}"))
+}
+
+fn parse_tokens(argument: &str, name: &str) -> Result<Vec<String>, String> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut quote = None;
+    let mut started = false;
+    for character in argument.chars() {
+        if let Some(marker) = quote {
+            if character == marker {
+                quote = None;
+            } else {
+                current.push(character);
+            }
+            continue;
+        }
+        match character {
+            '"' | '\'' => {
+                quote = Some(character);
+                started = true;
+            }
+            character if character.is_whitespace() => {
+                if started {
+                    tokens.push(std::mem::take(&mut current));
+                    started = false;
+                }
+            }
+            character => {
+                current.push(character);
+                started = true;
+            }
+        }
+    }
+    if quote.is_some() {
+        return Err(format!("unterminated quote in {name} arguments"));
+    }
+    if started {
+        tokens.push(current);
+    }
+    Ok(tokens)
+}
+
+fn parse_track_action(argument: &str) -> Result<(u32, u32), String> {
+    let (track, action) = argument
+        .split_once(char::is_whitespace)
+        .ok_or_else(|| "to-hd24-action requires a track and action".to_owned())?;
+    let track = parse_track(track, "to-hd24")?;
+    Ok((track, parse_action_index(action)?))
+}
+
+fn parse_action_index(value: &str) -> Result<u32, String> {
+    if let Ok(index) = value.trim().parse::<u32>() {
+        return validate_action_index(index);
+    }
+    let normalized = normalize(value);
+    let channel = normalized
+        .strip_prefix("tr")
+        .or_else(|| normalized.strip_prefix("track"))
+        .and_then(|value| value.trim_start_matches('.').parse::<u32>().ok());
+    if let Some(channel) = channel {
+        return validate_action_index(channel + 2);
+    }
+    match normalized.as_str() {
+        "erase" => Ok(0),
+        "smpte" => Ok(1),
+        "mono" => Ok(2),
+        _ => Err(format!("invalid track action: {value}")),
+    }
+}
+
+fn validate_action_index(index: u32) -> Result<u32, String> {
+    if index <= 26 {
+        return Ok(index);
+    }
+    Err(format!("track action out of range: {index}"))
+}
+
+fn parse_index(value: &str) -> Result<usize, String> {
+    value
+        .parse::<usize>()
+        .map_err(|_| format!("invalid index: {value}"))
+}
+
+fn parse_lengthen(argument: &str) -> Result<(u32, bool), String> {
+    let mut parts = argument.split_whitespace();
+    let Some(wamples) = parts.next() else {
+        return Err("lengthen requires a length in wamples".to_owned());
+    };
+    let Some(mode) = parts.next() else {
+        return Err("lengthen requires silence or keep".to_owned());
+    };
+    if parts.next().is_some() {
+        return Err(format!("invalid lengthen arguments: {argument}"));
+    }
+    let wamples = wamples
+        .parse::<u32>()
+        .map_err(|_| format!("invalid length: {wamples}"))?;
+    let silence = match mode.to_ascii_lowercase().as_str() {
+        "silence" | "1" => true,
+        "keep" | "0" => false,
+        _ => return Err(format!("invalid lengthen mode: {mode}")),
+    };
+    Ok((wamples, silence))
+}
+
+fn parse_path_with_mode(argument: &str) -> Result<(PathBuf, bool), String> {
+    let (mode, path) = argument
+        .split_once(char::is_whitespace)
+        .ok_or_else(|| "command requires a mode (new|overwrite) and path".to_owned())?;
+    let path = path.trim();
+    if path.is_empty() {
+        return Err("command requires a path".to_owned());
+    }
+    let overwrite = match mode.to_ascii_lowercase().as_str() {
+        "new" => false,
+        "overwrite" => true,
+        _ => return Err(format!("invalid save-image mode: {mode}")),
+    };
+    Ok((PathBuf::from(path), overwrite))
+}
+
+fn parse_format_image(argument: &str) -> Result<(PathBuf, String, String), String> {
+    let mut parts = argument.split_whitespace();
+    let Some(path) = parts.next() else {
+        return Err("format-image requires a path".to_owned());
+    };
+    let Some(volume) = parts.next() else {
+        return Err("format-image requires a volume name".to_owned());
+    };
+    let Some(project) = parts.next() else {
+        return Err("format-image requires a project name".to_owned());
+    };
+    if parts.next().is_some() {
+        return Err(format!("invalid format-image arguments: {argument}"));
+    }
+    Ok((PathBuf::from(path), volume.to_owned(), project.to_owned()))
+}
+
+fn parse_track_selection(argument: &str) -> Result<TrackSelection, String> {
+    let value = argument.trim();
+    match value.to_ascii_lowercase().as_str() {
+        "all" => return Ok(TrackSelection::All),
+        "none" => return Ok(TrackSelection::None),
+        "invert" => return Ok(TrackSelection::Invert),
+        "" => return Err("copy-tracks requires a selection".to_owned()),
+        _ => {}
+    }
+    let mut tracks = Vec::new();
+    for entry in value.split(',') {
+        let number = entry
+            .trim()
+            .parse::<u32>()
+            .map_err(|_| format!("invalid track number: {entry}"))?;
+        if number == 0 || number > 24 {
+            return Err(format!("track number out of range: {number}"));
+        }
+        tracks.push(number);
+    }
+    Ok(TrackSelection::List(tracks))
+}
+
+fn parse_copy_rate(argument: &str) -> Result<Option<u32>, String> {
+    let value = argument.trim();
+    if value.eq_ignore_ascii_case("none") {
+        return Ok(None);
+    }
+    let rate = value
+        .parse::<u32>()
+        .map_err(|_| format!("invalid copy rate: {argument}"))?;
+    if rate == 0 {
+        return Err("copy rate must be greater than zero".to_owned());
+    }
+    Ok(Some(rate))
+}
+
+fn parse_copy_range(argument: &str) -> Result<Option<(u32, u32)>, String> {
+    let value = argument.trim();
+    if value.eq_ignore_ascii_case("none") {
+        return Ok(None);
+    }
+    let mut parts = value.split_whitespace();
+    let Some(start) = parts.next() else {
+        return Err("copy-range requires start and end wamples".to_owned());
+    };
+    let Some(end) = parts.next() else {
+        return Err("copy-range requires start and end wamples".to_owned());
+    };
+    if parts.next().is_some() {
+        return Err(format!("invalid copy-range arguments: {argument}"));
+    }
+    let start = start
+        .parse::<u32>()
+        .map_err(|_| format!("invalid range start: {start}"))?;
+    let end = end
+        .parse::<u32>()
+        .map_err(|_| format!("invalid range end: {end}"))?;
+    Ok(Some((start, end)))
+}
+
+fn parse_copy_split(argument: &str) -> Result<Option<u64>, String> {
+    let value = argument.trim();
+    if value.eq_ignore_ascii_case("off") || value.eq_ignore_ascii_case("none") {
+        return Ok(None);
+    }
+    if value.eq_ignore_ascii_case("on") {
+        return Ok(Some(hd24_rust::DEFAULT_SPLIT_BYTES));
+    }
+    let bytes = value
+        .parse::<u64>()
+        .map_err(|_| format!("invalid copy split size: {argument}"))?;
+    if bytes == 0 {
+        return Err("copy split size must be greater than zero".to_owned());
+    }
+    Ok(Some(bytes))
+}
+
+fn parse_copy_mix(argument: &str) -> Result<MixdownSelection, String> {
+    match argument.trim().to_ascii_lowercase().as_str() {
+        "none" | "off" => Ok(MixdownSelection::None),
+        "left" => Ok(MixdownSelection::Left),
+        "right" => Ok(MixdownSelection::Right),
+        "both" | "on" => Ok(MixdownSelection::Both),
+        _ => Err(format!("invalid copy mix source: {argument}")),
+    }
+}
+
+fn parse_wample(argument: &str) -> Result<u32, String> {
+    argument
+        .trim()
+        .parse::<u32>()
+        .map_err(|_| format!("invalid wample offset: {argument}"))
+}
+
+fn parse_i32(argument: &str, name: &str) -> Result<i32, String> {
+    argument
+        .trim()
+        .parse::<i32>()
+        .map_err(|_| format!("invalid {name} delta: {argument}"))
+}
+
+fn parse_bool(argument: &str, name: &str) -> Result<bool, String> {
+    match argument.trim().to_ascii_lowercase().as_str() {
+        "on" | "true" | "1" => Ok(true),
+        "off" | "false" | "0" => Ok(false),
+        _ => Err(format!("invalid {name} value: {argument}")),
+    }
+}
+
+fn parse_track(argument: &str, name: &str) -> Result<u32, String> {
+    let track = argument
+        .trim()
+        .parse::<u32>()
+        .map_err(|_| format!("invalid {name} track: {argument}"))?;
+    if track == 0 || track as usize > hd24_rust::MAX_TRACKS {
+        return Err(format!("{name} track out of range: {track}"));
+    }
+    Ok(track)
+}
+
+fn parse_track_parts<'a>(argument: &'a str, name: &str) -> Result<(&'a str, &'a str), String> {
+    let (track, value) = argument
+        .split_once(char::is_whitespace)
+        .ok_or_else(|| format!("{name} requires a track and value"))?;
+    let value = value.trim();
+    if value.is_empty() {
+        return Err(format!("{name} requires a value"));
+    }
+    Ok((track.trim(), value))
+}
+
+fn parse_track_bool(argument: &str, name: &str) -> Result<(u32, bool), String> {
+    let (track, value) = parse_track_parts(argument, name)?;
+    Ok((parse_track(track, name)?, parse_bool(value, name)?))
+}
+
+fn parse_track_range_bool(argument: &str, name: &str) -> Result<(u32, u32, bool), String> {
+    let mut parts = argument.split_whitespace();
+    let start = parts
+        .next()
+        .ok_or_else(|| format!("{name} requires a start track"))?;
+    let end = parts
+        .next()
+        .ok_or_else(|| format!("{name} requires an end track"))?;
+    let value = parts
+        .next()
+        .ok_or_else(|| format!("{name} requires a value"))?;
+    if parts.next().is_some() {
+        return Err(format!("invalid {name} arguments: {argument}"));
+    }
+    Ok((
+        parse_track(start, name)?,
+        parse_track(end, name)?,
+        parse_bool(value, name)?,
+    ))
+}
+
+fn parse_track_float(argument: &str, name: &str) -> Result<(u32, f32), String> {
+    let (track, value) = parse_track_parts(argument, name)?;
+    let number = value
+        .parse::<f32>()
+        .map_err(|_| format!("invalid {name} value: {value}"))?;
+    if !number.is_finite() {
+        return Err(format!("invalid {name} value: {value}"));
+    }
+    Ok((parse_track(track, name)?, number))
+}
+
+fn parse_path(argument: &str, name: &str) -> Result<PathBuf, String> {
+    let value = argument.trim();
+    if value.is_empty() {
+        return Err(format!("{name} requires a path"));
+    }
+    Ok(PathBuf::from(value))
+}
+
+fn normalize(value: &str) -> String {
+    value
+        .chars()
+        .filter(|character| {
+            !character.is_whitespace()
+                && *character != '-'
+                && *character != '_'
+                && *character != '/'
+        })
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+#[cfg(test)]
+#[path = "control/tests.rs"]
+mod tests;

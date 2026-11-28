@@ -1723,13 +1723,11 @@ void hd24fs::useinternalboot(unsigned char* buffer,__uint32 lastsector)
 		__uint32 blockspercluster=rest+((allocatableaudioblocks-(allocatableaudioblocks%maxclusters))/maxclusters);
 		Convert::setint32(buffer,FSINFO_AUDIOBLOCKS_PER_CLUSTER,blockspercluster);
 
-		__uint32 divider=(1152*32*blockspercluster);
-		__uint32 chunksizemod=allocatableaudioblocks % divider;
-		__uint32 chunksize=((allocatablesectors-chunksizemod)/divider);
-		if (chunksizemod>0) {chunksize++; }
+		__uint32 wordsperchunk=(32*blockspercluster);
+		__uint32 chunksize=(allocatableaudioblocks+wordsperchunk-1)/wordsperchunk;
 #if (HD24FSDEBUG_QUICKFORMAT==1)
 		cout << "blocks per cluster="<<blockspercluster
-		     << "divider=1152*32*blockspercluster=" <<divider
+		     << "wordsperchunk=32*blockspercluster=" <<wordsperchunk
 		     << "'chunksize'=" << chunksize
 		    << endl;
 #endif				

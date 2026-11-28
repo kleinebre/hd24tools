@@ -1,0 +1,21 @@
+[package]
+name = "hd24_rust"
+version = "0.1.0"
+edition = "2024"
+default-run = "hd24connect"
+
+[features]
+default = ["gui"]
+gui = ["dep:fltk"]
+
+[dependencies]
+fltk = { version = "1.5.23", features = ["fltk-bundled"], optional = true }
+libc = "0.2.191"
+
+[build-dependencies]
+fl2rust = "0.7"
+
+[[bin]]
+name = "hd24connect"
+path = "src/bin/hd24connect.rs"
+required-features = ["gui"]

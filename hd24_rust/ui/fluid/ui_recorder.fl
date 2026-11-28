@@ -1,0 +1,1467 @@
+# data file for the Fltk User Interface Designer (fluid)
+version 1.0107
+header_name {.h}
+code_name {.cxx}
+class RecorderLayout {open
+} {
+  Function {make_window()} {open
+  } { {
+    Fl_Window recordergroup {open
+      xywh {152 118 615 440} type Double
+      
+    } {
+      Fl_Group resources {open
+        xywh {25 62 560 423} hide deactivate
+      } {
+        Fl_Button button_play_up {
+          tooltip Play  xywh {25 75 50 30} labelsize 11 align 16 deactivate
+        }
+        Fl_Button button_play_dn {
+          tooltip Play  xywh {75 75 50 30} labelsize 11 align 16 deactivate
+        }
+        Fl_Button button_stop_dn {
+          tooltip Play  xywh {295 445 50 30} labelsize 11 align 16 deactivate
+        }
+        Fl_Button button_stop_up {
+          tooltip Play  xywh {345 445 50 30} labelsize 11 align 16 deactivate
+        }
+        Fl_Button button_stop_uplit {
+          tooltip Play  xywh {355 455 50 30} labelsize 11 align 16 deactivate
+        }
+        Fl_Button button_small_up {
+          tooltip arm  xywh {565 195 20 15} deactivate
+        }
+        Fl_Button button_small_dn {
+          tooltip arm  xywh {60 215 20 15} deactivate
+        }
+        Fl_Button button_rew_up {
+          tooltip Play  xywh {35 85 50 30} labelsize 11 align 16 deactivate
+        }
+        Fl_Button button_rew_dn {
+          tooltip Play  xywh {85 85 50 30} labelsize 11 align 16 deactivate
+        }
+        Fl_Button button_ffwd_up {
+          tooltip Play  xywh {45 95 50 30} labelsize 11 align 16 deactivate
+        }
+        Fl_Button button_ffwd_dn {
+          tooltip Play  xywh {95 95 50 30} labelsize 11 align 16 deactivate
+        }
+        Fl_Button button_rec_up {
+          tooltip Play  xywh {55 105 50 30} labelsize 11 align 16 deactivate
+        }
+        Fl_Button button_rec_dn {
+          tooltip Play  xywh {105 105 50 30} labelsize 11 align 16 deactivate
+        }
+        Fl_Button button_mute_up {
+          tooltip Play  xywh {65 115 50 30} labelsize 11 align 16 deactivate
+        }
+        Fl_Button button_mute_dn {
+          tooltip Play  xywh {115 115 50 30} labelsize 11 align 16 deactivate
+        }
+        Fl_Button button_solo_up {
+          tooltip Play  xywh {75 125 50 30} labelsize 11 align 16 deactivate
+        }
+        Fl_Button button_solo_dn {
+          tooltip Play  xywh {125 125 50 30} labelsize 11 align 16 deactivate
+        }
+        Fl_Button button_lrc_led_up {
+          tooltip Play  xywh {85 135 50 30} labelsize 11 align 16 deactivate
+        }
+        Fl_Button button_lrc_led_dn {
+          tooltip Play  xywh {135 135 50 30} labelsize 11 align 16 deactivate
+        }
+        Fl_Button button_lrc_led_on_up {
+          tooltip Play  xywh {85 135 50 30} labelsize 11 align 16 deactivate
+        }
+        Fl_Button button_lrc_led_on_dn {
+          tooltip Play  xywh {135 135 50 30} labelsize 11 align 16 deactivate
+        }
+        Fl_Button button_lrc_up {
+          tooltip Play  xywh {85 135 50 30} labelsize 11 align 16 deactivate
+        }
+        Fl_Button button_lrc_dn {
+          tooltip Play  xywh {135 135 50 30} labelsize 11 align 16 deactivate
+        }
+        Fl_Box i7seg0 {
+           xywh {325 276 20 34} hide
+          
+        }
+        Fl_Box i7seg1 {
+           xywh {325 276 20 34} hide
+          
+        }
+        Fl_Box i7seg2 {
+           xywh {325 276 20 34} hide
+          
+        }
+        Fl_Box i7seg3 {
+           xywh {325 276 20 34} hide
+          
+        }
+        Fl_Box i7seg4 {
+           xywh {325 276 20 34} hide
+          
+        }
+        Fl_Box i7seg5 {
+           xywh {325 276 20 34} hide
+          
+        }
+        Fl_Box i7seg6 {
+           xywh {325 276 20 34} hide
+          
+        }
+        Fl_Box i7seg7 {
+           xywh {325 276 20 34} hide
+          
+        }
+        Fl_Box i7seg8 {
+           xywh {325 276 20 34} hide
+          
+        }
+        Fl_Box i7seg9 {
+           xywh {325 276 20 34} hide
+          
+        }
+        Fl_Group dispfontgroup {
+          label font open
+          xywh {565 28 70 52} hide deactivate
+        } {
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label A
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label B
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label C
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label D
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label E
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label F
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label G
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label H
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label I
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label J
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label K
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label L
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label M
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label N
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label O
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label P
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label Q
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label R
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label S
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label T
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label U
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label V
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label W
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label X
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label Y
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label Z
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label label
+             xywh {580 43 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label writeprotect
+             xywh {590 53 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label writeenable
+             xywh {600 63 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label {arrow left}
+             xywh {600 63 35 17} hide
+            
+          }
+          Fl_Box {} {
+            label {arrow right}
+             xywh {610 73 35 17} hide
+            
+          }
+        }
+      }
+      Fl_Slider locationslider {
+        
+        xywh {10 208 595 17} type Horizontal selection_color 41 labelsize 12 align 4 maximum 1000 step 1
+        
+      }
+      Fl_Box {} {
+        xywh {305 226 300 149} box DOWN_BOX color 8
+      }
+      Fl_Button button_setlocate {
+        label {SET LOC}
+        
+        tooltip {Set Locate} xywh {420 290 50 20} type Toggle box FLAT_BOX down_box FLAT_BOX color 16 selection_color 18 labelfont 1 labelsize 9 labelcolor 7 align 5
+        
+      }
+      Fl_Button button_loopmode {
+        label {AUTO LOOP}
+        
+        tooltip {Auto Loop} xywh {310 250 50 20} type Toggle box FLAT_BOX down_box FLAT_BOX color 16 selection_color 18 labelfont 1 labelsize 9 labelcolor 7 align 5
+        
+      }
+      Fl_Repeat_Button button_rew {
+        
+        tooltip Rewind  xywh {310 330 50 30} box FLAT_BOX labelsize 11 align 16
+        
+      }
+      Fl_Repeat_Button button_ffwd {
+        
+        tooltip {F Fwd}  xywh {370 330 50 30} box FLAT_BOX labelsize 11 align 16
+        
+      }
+      Fl_Button button_stop {
+        
+        tooltip Stop  xywh {430 330 50 30} box FLAT_BOX labelsize 11 align 16
+        
+        
+      }
+      Fl_Button button_play {
+        
+        tooltip Play  xywh {490 330 50 30} box FLAT_BOX labelsize 11 align 16
+        
+      }
+      Fl_Box {} {
+        xywh {475 231 127 84} box BORDER_BOX color 0
+      }
+      Fl_Button button_loopstart {
+        label {LOOP START}
+        
+        tooltip {Loop Start} xywh {485 250 50 20} box FLAT_BOX down_box FLAT_BOX color 16 selection_color 18 labelfont 1 labelsize 9 labelcolor 7 align 1
+        
+      }
+      Fl_Button button_loopend {
+        label {LOOP END}
+        
+        tooltip {Loop End} xywh {550 250 50 20} box FLAT_BOX down_box FLAT_BOX color 16 selection_color 18 labelfont 1 labelsize 9 labelcolor 7 align 9
+        
+      }
+      Fl_Button button_locate0 {
+        label {LOC 0}
+        
+        tooltip {Locate 0} xywh {420 250 50 20} box FLAT_BOX color 16 selection_color 18 labelfont 1 labelsize 9 labelcolor 7 align 5
+        
+      }
+      Fl_Button button_rec {
+        
+        tooltip Record  xywh {550 330 50 30} type Toggle box FLAT_BOX labelsize 11
+        
+      }
+      Fl_Group channelcanvas {open
+        xywh {10 15 595 140} box DOWN_BOX color 0
+      } {
+        Fl_Group tc1 {open
+          xywh {15 15 15 135}
+          
+        } {}
+        Fl_Group tc2 {open
+          xywh {15 15 15 135}
+          
+        } {}
+        Fl_Group tc3 {open
+          xywh {15 15 15 135}
+          
+        } {}
+        Fl_Group tc4 {open
+          xywh {15 15 15 135}
+          
+        } {}
+        Fl_Group tc5 {open
+          xywh {15 15 15 135}
+          
+        } {}
+        Fl_Group tc6 {open
+          xywh {15 15 15 135}
+          
+        } {}
+        Fl_Group tc7 {open
+          xywh {15 15 15 135}
+          
+        } {}
+        Fl_Group tc8 {open
+          xywh {15 15 15 135}
+          
+        } {}
+        Fl_Group trackinfo1 {open
+          xywh {15 15 15 135}
+          
+        } {}
+        Fl_Group tc9 {open
+          xywh {15 15 15 135}
+          
+        } {}
+        Fl_Group tc10 {open
+          xywh {15 15 15 135}
+          
+        } {}
+        Fl_Group tc11 {open
+          xywh {15 15 15 135}
+          
+        } {}
+        Fl_Group tc12 {open
+          xywh {15 15 15 135}
+          
+        } {}
+        Fl_Group tc13 {open
+          xywh {15 15 15 135}
+          
+        } {}
+        Fl_Group tc14 {open
+          xywh {15 15 15 135}
+          
+        } {}
+        Fl_Group tc15 {open
+          xywh {15 15 15 135}
+          
+        } {}
+        Fl_Group tc16 {open
+          xywh {15 15 15 135}
+          
+        } {}
+        Fl_Group trackinfo2 {open
+          xywh {15 15 15 135}
+          
+        } {}
+        Fl_Group tc17 {open
+          xywh {15 15 15 135}
+          
+        } {}
+        Fl_Group tc18 {open
+          xywh {15 15 15 135}
+          
+        } {}
+        Fl_Group tc19 {open
+          xywh {15 15 15 135}
+          
+        } {}
+        Fl_Group tc20 {open
+          xywh {15 15 15 135}
+          
+        } {}
+        Fl_Group tc21 {open
+          xywh {15 15 15 135}
+          
+        } {}
+        Fl_Group tc22 {open
+          xywh {15 15 15 135}
+          
+        } {}
+        Fl_Group tc23 {open
+          xywh {15 15 15 135}
+          
+        } {}
+        Fl_Group tc24 {open
+          xywh {15 15 15 135}
+          
+        } {}
+        Fl_Group {} {open
+          xywh {35 40 15 15}
+        } {}
+      }
+      Fl_Button arm1 {
+        
+        tooltip arm xywh {40 155 20 15} labelsize 8 labelcolor 7
+        
+      }
+      Fl_Button arm2 {
+        
+        tooltip arm xywh {60 155 15 15}
+        
+      }
+      Fl_Button arm3 {
+        
+        tooltip arm xywh {75 155 15 15}
+        
+      }
+      Fl_Button arm4 {
+        
+        tooltip arm xywh {90 155 15 15}
+        
+      }
+      Fl_Button arm5 {
+        
+        tooltip arm xywh {105 155 15 15}
+        
+      }
+      Fl_Button arm6 {
+        
+        tooltip arm xywh {120 155 15 15}
+        
+      }
+      Fl_Button arm7 {
+        
+        tooltip arm xywh {135 155 15 15}
+        
+      }
+      Fl_Button arm8 {
+        
+        tooltip arm xywh {150 155 15 15}
+        
+      }
+      Fl_Button arm9 {
+        
+        tooltip arm xywh {235 155 15 15}
+        
+      }
+      Fl_Button arm10 {
+        
+        tooltip arm xywh {250 155 15 15}
+        
+      }
+      Fl_Button arm11 {
+        
+        tooltip arm xywh {265 155 15 15}
+        
+      }
+      Fl_Button arm12 {
+        
+        tooltip arm xywh {280 155 15 15}
+        
+      }
+      Fl_Button arm13 {
+        
+        tooltip arm xywh {295 155 15 15}
+        
+      }
+      Fl_Button arm14 {
+        
+        tooltip arm xywh {310 155 15 15}
+        
+      }
+      Fl_Button arm15 {
+        
+        tooltip arm xywh {325 155 15 15}
+        
+      }
+      Fl_Button arm16 {
+        
+        tooltip arm xywh {340 155 15 15}
+        
+      }
+      Fl_Button arm17 {
+        
+        tooltip arm xywh {430 155 15 15}
+        
+      }
+      Fl_Button arm18 {
+        
+        tooltip arm xywh {445 155 15 15}
+        
+      }
+      Fl_Button arm19 {
+        
+        tooltip arm xywh {460 155 15 15}
+        
+      }
+      Fl_Button arm20 {
+        
+        tooltip arm xywh {475 155 15 15}
+        
+      }
+      Fl_Button arm21 {
+        
+        tooltip arm xywh {490 155 15 15}
+        
+      }
+      Fl_Button arm22 {
+        
+        tooltip arm xywh {505 155 15 15}
+        
+      }
+      Fl_Button arm23 {
+        
+        tooltip arm xywh {520 155 15 15}
+        
+      }
+      Fl_Button arm24 {
+        
+        tooltip arm xywh {535 155 15 15}
+        
+      }
+      Fl_Button solo1 {
+        
+        xywh {40 175 20 15} selection_color 2
+        
+      }
+      Fl_Button solo2 {
+        
+        xywh {60 175 15 15} selection_color 2
+        
+      }
+      Fl_Button solo3 {
+        
+        xywh {75 175 15 15} selection_color 2
+        
+      }
+      Fl_Button solo4 {
+        
+        xywh {90 175 15 15} selection_color 2
+        
+      }
+      Fl_Button solo5 {
+        
+        xywh {105 175 15 15} selection_color 2
+        
+      }
+      Fl_Button solo6 {
+        
+        xywh {120 175 15 15} selection_color 2
+        
+      }
+      Fl_Button solo7 {
+        
+        xywh {135 175 15 15} selection_color 2
+        
+      }
+      Fl_Button solo8 {
+        
+        xywh {150 175 15 15} selection_color 2
+        
+      }
+      Fl_Button solo9 {
+        
+        xywh {235 175 15 15} selection_color 2
+        
+      }
+      Fl_Button solo10 {
+        
+        xywh {250 175 15 15} selection_color 2
+        
+      }
+      Fl_Button solo11 {
+        
+        xywh {265 175 15 15} selection_color 2
+        
+      }
+      Fl_Button solo12 {
+        
+        xywh {280 175 15 15} selection_color 2
+        
+      }
+      Fl_Button solo13 {
+        
+        xywh {295 175 15 15} selection_color 2
+        
+      }
+      Fl_Button solo14 {
+        
+        xywh {310 175 15 15} selection_color 2
+        
+      }
+      Fl_Button solo15 {
+        
+        xywh {325 175 15 15} selection_color 2
+        
+      }
+      Fl_Button solo16 {
+        
+        xywh {340 175 15 15} selection_color 2
+        
+      }
+      Fl_Button solo17 {
+        
+        xywh {430 175 15 15} selection_color 2
+        
+      }
+      Fl_Button solo18 {
+        
+        xywh {445 175 15 15} selection_color 2
+        
+      }
+      Fl_Button solo19 {
+        
+        xywh {460 175 15 15} selection_color 2
+        
+      }
+      Fl_Button solo20 {
+        
+        xywh {475 175 15 15} selection_color 2
+        
+      }
+      Fl_Button solo21 {
+        
+        xywh {490 175 15 15} selection_color 2
+        
+      }
+      Fl_Button solo22 {
+        
+        xywh {505 175 15 15} selection_color 2
+        
+      }
+      Fl_Button solo23 {
+        
+        xywh {520 175 15 15} selection_color 2
+        
+      }
+      Fl_Button solo24 {
+        
+        xywh {535 175 15 15} selection_color 2
+        
+      }
+      Fl_Button mute1 {
+        
+        xywh {40 192 20 15} selection_color 1
+        
+      }
+      Fl_Button mute2 {
+        
+        xywh {60 192 15 15} selection_color 1
+        
+      }
+      Fl_Button mute3 {
+        
+        xywh {75 192 15 15} selection_color 1
+        
+      }
+      Fl_Button mute4 {
+        
+        xywh {90 192 15 15} selection_color 1
+        
+      }
+      Fl_Button mute5 {
+        
+        xywh {105 192 15 15} selection_color 1
+        
+      }
+      Fl_Button mute6 {
+        
+        xywh {120 192 15 15} selection_color 1
+        
+      }
+      Fl_Button mute7 {
+        
+        xywh {135 192 15 15} selection_color 1
+        
+      }
+      Fl_Button mute8 {
+        
+        xywh {150 192 15 15} selection_color 1
+        
+      }
+      Fl_Button mute9 {
+        
+        xywh {235 192 15 15} selection_color 1
+        
+      }
+      Fl_Button mute10 {
+        
+        xywh {250 192 15 15} selection_color 1
+        
+      }
+      Fl_Button mute11 {
+        
+        xywh {265 192 15 15} selection_color 1
+        
+      }
+      Fl_Button mute12 {
+        
+        xywh {280 192 15 15} selection_color 1
+        
+      }
+      Fl_Button mute13 {
+        
+        xywh {295 192 15 15} selection_color 1
+        
+      }
+      Fl_Button mute14 {
+        
+        xywh {310 192 15 15} selection_color 1
+        
+      }
+      Fl_Button mute15 {
+        
+        xywh {325 192 15 15} selection_color 1
+        
+      }
+      Fl_Button mute16 {
+        
+        xywh {340 192 15 15} selection_color 1
+        
+      }
+      Fl_Button mute17 {
+        
+        xywh {430 192 15 15} selection_color 1
+        
+      }
+      Fl_Button mute18 {
+        
+        xywh {445 192 15 15} selection_color 1
+        
+      }
+      Fl_Button mute19 {
+        
+        xywh {460 192 15 15} selection_color 1
+        
+      }
+      Fl_Button mute20 {
+        
+        xywh {475 192 15 15} selection_color 1
+        
+      }
+      Fl_Button mute21 {
+        
+        xywh {490 192 15 15} selection_color 1
+        
+      }
+      Fl_Button mute22 {
+        
+        xywh {505 192 15 15} selection_color 1
+        
+      }
+      Fl_Button mute23 {
+        
+        xywh {520 192 15 15} selection_color 1
+        
+      }
+      Fl_Button mute24 {
+        
+        xywh {535 192 15 15} selection_color 1
+        
+      }
+      Fl_Box arm_unarm_all {
+        
+        tooltip {Arm tracks} xywh {10 156 10 10} box OVAL_BOX color 1 selection_color 1
+      }
+      Fl_Box recorder_row_solo_label {
+        label S
+        tooltip Solo xywh {10 176 15 14} color 1 selection_color 1 labelfont 1 labelsize 12
+      }
+      Fl_Box recorder_row_mute_label {
+        label M
+        tooltip Mute xywh {10 191 15 14} color 1 selection_color 1 labelfont 1 labelsize 12
+      }
+      Fl_Group infodisplay {open
+        xywh {10 225 295 150} box DOWN_BOX color 0
+      } {
+        Fl_Box ho1 {
+           xywh {12 234 16 26}
+          
+        }
+        Fl_Box ho2 {
+           xywh {27 234 16 26}
+          
+        }
+        Fl_Box mi1 {
+           xywh {55 234 16 26}
+          
+        }
+        Fl_Box mi2 {
+           xywh {70 234 16 26}
+          
+        }
+        Fl_Box se1 {
+           xywh {98 234 16 26}
+          
+        }
+        Fl_Box se2 {
+           xywh {113 234 16 26}
+          
+        }
+        Fl_Box fr1 {
+           xywh {141 234 16 26}
+          
+        }
+        Fl_Box fr2 {
+           xywh {156 234 16 26}
+          
+        }
+        Fl_Box {} {
+          label H
+          xywh {42 247 12 14} labelfont 3 labelsize 11 labelcolor 6
+        }
+        Fl_Box {} {
+          label M
+          xywh {85 247 12 14} labelfont 3 labelsize 11 labelcolor 6
+        }
+        Fl_Box {} {
+          label S
+          xywh {128 247 12 14} labelfont 3 labelsize 11 labelcolor 6
+        }
+        Fl_Box {} {
+          label F
+          xywh {171 247 12 14} labelfont 3 labelsize 11 labelcolor 6
+        }
+        Fl_Box l1c0 {
+           xywh {13 274 20 26}
+          
+        }
+        Fl_Box l1c1 {
+           xywh {31 274 20 26}
+          
+        }
+        Fl_Box l1c2 {
+           xywh {49 274 20 26}
+          
+        }
+        Fl_Box l1c3 {
+           xywh {67 274 20 26}
+          
+        }
+        Fl_Box l1c4 {
+           xywh {85 274 20 26}
+          
+        }
+        Fl_Box l1c5 {
+           xywh {103 274 20 26}
+          
+        }
+        Fl_Box l1c6 {
+           xywh {121 274 20 26}
+          
+        }
+        Fl_Box l1c7 {
+           xywh {139 274 20 26}
+          
+        }
+        Fl_Box l1c8 {
+           xywh {157 274 20 26}
+          
+        }
+        Fl_Box l1c9 {
+           xywh {175 274 20 26}
+          
+        }
+        Fl_Box l1ca {
+           xywh {193 274 20 26}
+          
+        }
+        Fl_Box l1cb {
+           xywh {211 274 20 26}
+          
+        }
+        Fl_Box l1cc {
+           xywh {229 274 20 26}
+          
+        }
+        Fl_Box l1cd {
+           xywh {247 274 20 26}
+          
+        }
+        Fl_Box l1ce {
+           xywh {265 274 20 26}
+          
+        }
+        Fl_Box l1cf {
+           xywh {283 274 20 26}
+          
+        }
+        Fl_Box l2c0 {
+           xywh {12 304 20 26}
+          
+        }
+        Fl_Box l2c1 {
+           xywh {30 304 20 26}
+          
+        }
+        Fl_Box l2c2 {
+           xywh {48 304 20 26}
+          
+        }
+        Fl_Box l2c3 {
+           xywh {66 304 20 26}
+          
+        }
+        Fl_Box l2c4 {
+           xywh {84 304 20 26}
+          
+        }
+        Fl_Box l2c5 {
+           xywh {102 304 20 26}
+          
+        }
+        Fl_Box l2c6 {
+           xywh {120 304 20 26}
+          
+        }
+        Fl_Box l2c7 {
+           xywh {138 304 20 26}
+          
+        }
+        Fl_Box l2c8 {
+           xywh {156 304 20 26}
+          
+        }
+        Fl_Box l2c9 {
+           xywh {174 304 20 26}
+          
+        }
+        Fl_Box l2ca {
+           xywh {192 304 20 26}
+          
+        }
+        Fl_Box l2cb {
+           xywh {210 304 20 26}
+          
+        }
+        Fl_Box l2cc {
+           xywh {228 304 20 26}
+          
+        }
+        Fl_Box l2cd {
+           xywh {246 304 20 26}
+          
+        }
+        Fl_Box l2ce {
+           xywh {264 304 20 26}
+          
+        }
+        Fl_Box l2cf {
+           xywh {282 304 20 26}
+          
+        }
+        Fl_Box autoanythingled {
+          label AUTO
+          xywh {193 233 65 8} box FLAT_BOX color 93 labelfont 1 labelsize 8 hide
+        }
+        Fl_Box autoplayled {
+          label PLAY
+          xywh {215 242 24 8} box FLAT_BOX color 93 labelfont 1 labelsize 8 hide
+        }
+        Fl_Box autortnled {
+          label RTN
+          xywh {240 242 18 8} box FLAT_BOX color 93 labelfont 1 labelsize 8 hide
+        }
+        Fl_Box autorecled {
+          label REC
+          xywh {193 242 21 8} box FLAT_BOX color 1 labelfont 1 labelsize 8 align 16 hide
+        }
+        Fl_Box rehearseled {
+          label REHEARSE
+          xywh {193 251 65 8} box FLAT_BOX color 1 labelfont 1 labelsize 8
+        }
+        Fl_Box pitchled {
+          label PITCH
+          xywh {260 242 40 8} box FLAT_BOX color 6 labelfont 1 labelsize 8 hide
+        }
+      }
+      Fl_Button button_rehearse {
+        label REHEARSE
+        
+        tooltip {Set Locate} xywh {310 290 50 20} type Toggle box FLAT_BOX down_box FLAT_BOX color 47 selection_color 18 labelfont 1 labelsize 9 labelcolor 7 align 5 deactivate
+        
+      }
+      Fl_Button button_punchin {
+        label {PUNCH IN}
+        
+        tooltip {Set Locate} xywh {485 290 50 20} box FLAT_BOX down_box FLAT_BOX color 47 selection_color 18 labelfont 1 labelsize 9 labelcolor 7 align 1
+        
+      }
+      Fl_Button button_punchout {
+        label {PUNCH OUT}
+        
+        tooltip {Set Locate} xywh {550 290 50 20} box FLAT_BOX down_box FLAT_BOX color 47 selection_color 18 labelfont 1 labelsize 9 labelcolor 7 align 9
+        
+      }
+      Fl_Button button_peakmode {
+        label {PEAK
+MODE}
+        
+        tooltip arm xywh {10 375 50 30} color 8 selection_color 8 labelfont 1 labelsize 10 labelcolor 7
+        
+      }
+      Fl_Button button_peakclear {
+        label {PEAK
+CLEAR}
+        
+        tooltip arm xywh {60 375 50 30} color 8 selection_color 8 labelfont 1 labelsize 10 labelcolor 7
+        
+      }
+      Fl_Button button_autoinput {
+        label {AUTO
+INPUT}
+        
+        tooltip arm xywh {110 375 45 30} type Toggle color 8 selection_color 59 labelfont 1 labelsize 10 labelcolor 7
+        
+      }
+      Fl_Button button_allinput {
+        label {ALL
+INPUT}
+        
+        tooltip arm xywh {155 375 45 30} type Toggle color 8 selection_color 59 labelfont 1 labelsize 10 labelcolor 7
+        
+      }
+      Fl_Choice stereoinmap {
+        label {Stereo input mapping} open
+        xywh {463 390 140 20} down_box BORDER_BOX labelsize 12 align 5 textsize 12 deactivate
+      } {
+        MenuItem {} {
+          label Normal
+          xywh {5 5 36 21} labelsize 12
+        }
+        MenuItem {} {
+          label {Swap Left and Right}
+          xywh {15 15 36 21} labelsize 12
+        }
+        MenuItem {} {
+          label {Mix to mono}
+          xywh {15 15 36 21} labelsize 12
+        }
+        MenuItem {} {
+          label {Use Left only}
+          xywh {25 25 36 21} labelsize 12
+        }
+        MenuItem {} {
+          label {Use Right only}
+          xywh {35 35 36 21} labelsize 12
+        }
+      }
+      Fl_Roller {} {
+        label {Drag to Jog}
+        
+        xywh {310 390 110 20} type Horizontal labelsize 12 align 1 minimum -1 step 2
+        
+      }
+    }
+  }
+   {}
+   {public
+  }
+}

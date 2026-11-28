@@ -1,0 +1,702 @@
+//! FLTK view and command handlers for the Recorder tab.
+
+use super::control::PeakMode;
+use super::*;
+use hd24_rust::{
+    LOCATE_LOOP_END, LOCATE_LOOP_START, LOCATE_POINT_COUNT, RecorderError, RecorderState,
+    TransportState,
+};
+use std::sync::{Mutex, MutexGuard, OnceLock};
+
+static RECORDER: OnceLock<Mutex<RecorderState>> = OnceLock::new();
+static SET_LOCATE: OnceLock<Mutex<bool>> = OnceLock::new();
+static LOCATE_WAMPLES: OnceLock<Mutex<Vec<u32>>> = OnceLock::new();
+static LAST_ARM_TRACK: OnceLock<Mutex<Option<usize>>> = OnceLock::new();
+static ARM_RANGE_MARKERS: OnceLock<Mutex<Option<(usize, usize)>>> = OnceLock::new();
+
+/// Song metadata shown on the recorder LCD, mirroring the C++ `song()` display.
+#[derive(Default)]
+struct SongDisplay {
+    id: u32,
+    name: String,
+    tracks: u32,
+    write_protected: bool,
+    present: bool,
+}
+
+static SONG_DISPLAY: OnceLock<Mutex<SongDisplay>> = OnceLock::new();
+
+const PEAK_MAX_HOLD: u32 = 33;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PeakDisplay {
+    pub level: usize,
+    pub peak: usize,
+}
+
+#[derive(Clone, Copy, Default)]
+struct PeakTrack {
+    mode: PeakMode,
+    level: usize,
+    hold_time: u32,
+}
+
+#[derive(Clone)]
+struct PeakState {
+    mode: PeakMode,
+    tracks: Vec<PeakTrack>,
+}
+
+impl Default for PeakState {
+    fn default() -> Self {
+        Self {
+            mode: PeakMode::default(),
+            tracks: vec![PeakTrack::default(); MAX_TRACKS],
+        }
+    }
+}
+
+static PEAK_STATE: OnceLock<Mutex<PeakState>> = OnceLock::new();
+
+fn peak_state() -> MutexGuard<'static, PeakState> {
+    let mutex = PEAK_STATE.get_or_init(|| Mutex::new(PeakState::default()));
+    match mutex.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+fn reset_peak_track(track: &mut PeakTrack) {
+    track.level = 0;
+    track.hold_time = 0;
+}
+
+fn song_display() -> MutexGuard<'static, SongDisplay> {
+    let mutex = SONG_DISPLAY.get_or_init(|| Mutex::new(SongDisplay::default()));
+    match mutex.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+/// Return the LCD song display metadata.
+pub fn lcd_song_info() -> (u32, String, u32, bool, bool) {
+    let info = song_display();
+    (
+        info.id,
+        info.name.clone(),
+        info.tracks,
+        info.write_protected,
+        info.present,
+    )
+}
+
+/// Build the first LCD line, mirroring the C++ `song()` display.
+pub fn lcd_song_line1(id: u32, name: &str) -> String {
+    let short: String = name.chars().take(10).collect();
+    let ending = if name.chars().count() > 10 {
+        "\u{4}"
+    } else {
+        "\""
+    };
+    format!("S{id:02}:\"{short}{ending}")
+}
+
+/// Build the second LCD line with C++ control-byte icons.
+pub fn lcd_status_line2(timecode: &str, write_protected: bool, tracks: u32) -> String {
+    let hours = timecode.get(..8).unwrap_or("00:00:00");
+    let frames = timecode.get(9..11).unwrap_or("00");
+    let protect = if write_protected { "\u{1}" } else { "\u{2}" };
+    format!("{hours}:{frames} {protect}{tracks:02}t")
+}
+
+fn recorder() -> MutexGuard<'static, RecorderState> {
+    let mutex = RECORDER.get_or_init(|| Mutex::new(RecorderState::new(MAX_TRACKS, 48_000)));
+    match mutex.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+fn set_locate_state() -> MutexGuard<'static, bool> {
+    let mutex = SET_LOCATE.get_or_init(|| Mutex::new(false));
+    match mutex.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+fn locate_wamples() -> MutexGuard<'static, Vec<u32>> {
+    let mutex = LOCATE_WAMPLES.get_or_init(|| Mutex::new(vec![0; LOCATE_POINT_COUNT]));
+    match mutex.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+fn last_arm_track_state() -> MutexGuard<'static, Option<usize>> {
+    let mutex = LAST_ARM_TRACK.get_or_init(|| Mutex::new(None));
+    match mutex.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+fn arm_range_marker_state() -> MutexGuard<'static, Option<(usize, usize)>> {
+    let mutex = ARM_RANGE_MARKERS.get_or_init(|| Mutex::new(None));
+    match mutex.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+pub fn last_arm_track() -> Option<usize> {
+    *last_arm_track_state()
+}
+
+pub fn arm_range_markers() -> Option<(usize, usize)> {
+    *arm_range_marker_state()
+}
+
+pub fn reset_arm_history() {
+    *last_arm_track_state() = None;
+    *arm_range_marker_state() = None;
+}
+
+fn record_arm_click(track: usize, markers: Option<(usize, usize)>) {
+    *last_arm_track_state() = Some(track);
+    *arm_range_marker_state() = markers;
+}
+
+fn loop_bounds(wamples: u32, locate_points: &[u32]) -> (u32, u32) {
+    let start = locate_points.get(LOCATE_LOOP_START).copied().unwrap_or(0);
+    let mut end = locate_points
+        .get(LOCATE_LOOP_END)
+        .copied()
+        .unwrap_or(wamples);
+    if end == 0 || end > wamples {
+        end = wamples;
+    }
+    (start.min(end.saturating_sub(1)), end)
+}
+
+pub fn state() -> RecorderState {
+    recorder().clone()
+}
+
+pub fn set_locate_mode(active: bool) {
+    {
+        let mut mode = set_locate_state();
+        *mode = active;
+    }
+    super::fluid_setup::apply_set_locate_highlight(active);
+    refresh();
+}
+
+pub fn set_locate_mode_active() -> bool {
+    *set_locate_state()
+}
+
+pub fn set_locate_points(points: &[u32]) {
+    let mut stored = locate_wamples();
+    stored.clear();
+    stored.extend_from_slice(points);
+    stored.truncate(LOCATE_POINT_COUNT);
+    stored.resize(LOCATE_POINT_COUNT, 0);
+}
+
+pub fn set_locate_point(index: usize, wample: u32) -> bool {
+    let mut stored = locate_wamples();
+    match stored.get_mut(index) {
+        Some(point) => {
+            *point = wample;
+            true
+        }
+        None => false,
+    }
+}
+
+pub fn locate_point(index: usize) -> Option<u32> {
+    locate_wamples().get(index).copied()
+}
+
+pub fn apply_state(state: RecorderState) {
+    *recorder() = state;
+    refresh();
+}
+
+/// Build the Recorder tab widgets.
+#[allow(dead_code)]
+pub fn build_tab() {
+    let mut tab = group::Group::default()
+        .with_pos(0, 45)
+        .with_size(605, 465)
+        .with_label("Recorder");
+    tab.set_frame(enums::FrameType::UpBox);
+    tab.set_color(enums::Color::Light2);
+    tab.set_label_font(enums::Font::HelveticaBold);
+    tab.set_label_size(12);
+    tab.set_align(enums::Align::TopLeft);
+    tab.begin();
+
+    let mut song = output::Output::default()
+        .with_pos(12, 58)
+        .with_size(360, 22)
+        .with_label("Song:");
+    song.set_id("recorder_song");
+    let mut transport = output::Output::default()
+        .with_pos(380, 58)
+        .with_size(100, 22)
+        .with_label("State:");
+    transport.set_id("recorder_transport");
+    let mut position = output::Output::default()
+        .with_pos(490, 58)
+        .with_size(100, 22)
+        .with_label("Wample:");
+    position.set_id("recorder_position");
+
+    let mut play_button = button::Button::default()
+        .with_pos(12, 94)
+        .with_size(70, 24)
+        .with_label("Play");
+    play_button.set_id("recorder_play");
+    play_button.set_callback(|_| send_command(Command::Recorder(RecorderCommand::Play)));
+    let mut pause_button = button::Button::default()
+        .with_pos(88, 94)
+        .with_size(70, 24)
+        .with_label("Pause");
+    pause_button.set_id("recorder_pause");
+    pause_button.set_callback(|_| send_command(Command::Recorder(RecorderCommand::Pause)));
+    let mut stop_button = button::Button::default()
+        .with_pos(164, 94)
+        .with_size(70, 24)
+        .with_label("Stop");
+    stop_button.set_id("recorder_stop");
+    stop_button.set_callback(|_| send_command(Command::Recorder(RecorderCommand::Stop)));
+    let mut loop_toggle = button::CheckButton::default()
+        .with_pos(250, 94)
+        .with_size(70, 24)
+        .with_label("Loop");
+    loop_toggle.set_id("recorder_loop");
+    loop_toggle.set_callback(|widget| set_loop_enabled(widget.value()));
+
+    let mut start = input::Input::default()
+        .with_pos(340, 94)
+        .with_size(100, 24)
+        .with_label("Loop start:");
+    start.set_id("recorder_loop_start");
+    start.set_value("0");
+    start.set_callback(|_| apply_loop_inputs());
+    let mut end = input::Input::default()
+        .with_pos(470, 94)
+        .with_size(120, 24)
+        .with_label("Loop end:");
+    end.set_id("recorder_loop_end");
+    end.set_value("0");
+    end.set_callback(|_| apply_loop_inputs());
+
+    for track in 0..MAX_TRACKS {
+        let column = track % 12;
+        let row = track / 12;
+        let x = 12 + column as i32 * 49;
+        let y = 136 + row as i32 * 34;
+        let mut arm = button::CheckButton::default()
+            .with_pos(x, y)
+            .with_size(45, 24)
+            .with_label(&format!("{:02}", track + 1));
+        arm.set_id(&format!("recorder_arm_{:02}", track + 1));
+        arm.set_tooltip(&format!("Arm track {}", track + 1));
+        arm.set_callback(move |widget| {
+            let _ = set_arm(track, widget.value());
+        });
+    }
+
+    let mut preview = button::Button::default()
+        .with_pos(12, 214)
+        .with_size(180, 26)
+        .with_label("Render stereo preview...");
+    preview.set_id("recorder_preview");
+    preview.set_tooltip("Write a short mixdown WAV without live audio hardware.");
+    preview.set_callback(|_| preview_dialog());
+
+    tab.end();
+    refresh();
+}
+
+/// Refresh all widgets from the stored recorder state.
+pub fn refresh() {
+    let state = recorder();
+    let transport = match state.transport {
+        TransportState::Stopped => "STOP",
+        TransportState::Playing => "PLAY",
+        TransportState::Paused => "PAUSE",
+    };
+    set_output("recorder_transport", transport);
+    set_output("recorder_position", &state.position_wample.to_string());
+    let armed = state.armed.clone();
+    drop(state);
+    for (index, armed) in armed.iter().enumerate() {
+        super::set_check_value(&format!("recorder_arm_{:02}", index + 1), *armed);
+    }
+    super::fluid_setup::sync_recorder();
+}
+
+/// Load song metadata into the recorder state.
+#[cfg(test)]
+pub fn set_song(
+    name: &str,
+    sample_rate: u32,
+    wamples: u32,
+    id: u32,
+    tracks: u32,
+    write_protected: bool,
+) {
+    set_song_with_locate_points(name, sample_rate, wamples, id, tracks, write_protected, &[]);
+}
+
+pub fn set_song_with_locate_points(
+    name: &str,
+    sample_rate: u32,
+    wamples: u32,
+    id: u32,
+    tracks: u32,
+    write_protected: bool,
+    locate_points: &[u32],
+) {
+    let (start, end) = loop_bounds(wamples, locate_points);
+    let mut state = recorder();
+    state.sample_rate = sample_rate.max(1);
+    state.set_logical_channels(tracks as usize);
+    reset_arm_history();
+    state.set_song_length(wamples);
+    state.seek(0);
+    state.stop();
+    let _ = state.set_loop(start, end, false);
+    drop(state);
+    {
+        let mut info = song_display();
+        info.id = id;
+        info.name = name.to_owned();
+        info.tracks = tracks;
+        info.write_protected = write_protected;
+        info.present = true;
+    }
+    set_output("recorder_song", name);
+    set_input("recorder_loop_start", &start.to_string());
+    set_input("recorder_loop_end", &end.to_string());
+    set_locate_points(locate_points);
+    {
+        let mut mode = set_locate_state();
+        *mode = false;
+    }
+    super::fluid_setup::apply_set_locate_highlight(false);
+    super::fluid_setup::lcd_cancel_timed();
+    refresh();
+}
+
+/// Clear the selected song from the recorder state.
+pub fn clear_song() {
+    let mut state = recorder();
+    state.sample_rate = 48_000;
+    state.set_logical_channels(0);
+    reset_arm_history();
+    state.set_song_length(0);
+    state.seek(0);
+    state.stop();
+    state.loop_enabled = false;
+    drop(state);
+    *song_display() = SongDisplay::default();
+    set_output("recorder_song", "");
+    set_locate_points(&[]);
+    {
+        let mut mode = set_locate_state();
+        *mode = false;
+    }
+    super::fluid_setup::apply_set_locate_highlight(false);
+    super::fluid_setup::lcd_cancel_timed();
+    refresh();
+}
+
+/// Start playback.
+pub fn play() {
+    recorder().play();
+    refresh();
+}
+
+/// Pause playback.
+pub fn pause() {
+    recorder().pause();
+    refresh();
+}
+
+/// Stop playback.
+pub fn stop() {
+    recorder().stop();
+    refresh();
+}
+
+/// Move the playhead.
+pub fn seek(wample: u32) {
+    recorder().seek(wample);
+    refresh();
+}
+
+pub fn rewind() {
+    let (rate, position) = {
+        let state = recorder();
+        (state.sample_rate.max(1), state.position_wample)
+    };
+    seek(position.saturating_sub(rate.saturating_mul(5)));
+}
+
+pub fn fast_forward() {
+    let (rate, position) = {
+        let state = recorder();
+        (state.sample_rate.max(1), state.position_wample)
+    };
+    seek(position.saturating_add(rate.saturating_mul(5)));
+}
+
+/// Enable or disable looping.
+pub fn set_loop_enabled(enabled: bool) {
+    recorder().loop_enabled = enabled;
+    refresh();
+}
+
+/// Set the loop start point, preserving the end point and enabled flag.
+pub fn set_loop_start(start: u32) {
+    let (end, enabled) = {
+        let state = recorder();
+        (state.loop_end, state.loop_enabled)
+    };
+    let _ = recorder().set_loop(start, end, enabled);
+    refresh();
+}
+
+/// Set the loop end point, preserving the start point and enabled flag.
+pub fn set_loop_end(end: u32) {
+    let (start, enabled) = {
+        let state = recorder();
+        (state.loop_start, state.loop_enabled)
+    };
+    let _ = recorder().set_loop(start, end, enabled);
+    refresh();
+}
+
+/// Return the loop start point.
+#[cfg(test)]
+pub fn loop_start() -> u32 {
+    recorder().loop_start
+}
+
+pub fn jog(delta: i32) {
+    let (current, length) = {
+        let state = recorder();
+        (state.position_wample, state.song_wamples)
+    };
+    let target = i64::from(current)
+        .saturating_add(i64::from(delta).saturating_mul(300))
+        .clamp(0, i64::from(length)) as u32;
+    seek(target);
+}
+
+/// Set one track's arm flag.
+pub fn set_arm(track: usize, armed: bool) -> Result<(), RecorderError> {
+    recorder().set_arm(track, armed)?;
+    record_arm_click(track, None);
+    refresh();
+    Ok(())
+}
+
+pub fn toggle_arm(track: usize) -> Result<(), RecorderError> {
+    recorder().toggle_arm(track)?;
+    record_arm_click(track, None);
+    refresh();
+    Ok(())
+}
+
+pub fn all_channels_armed() -> bool {
+    recorder().all_channels_armed()
+}
+
+pub fn set_all_armed(armed: bool) {
+    let last = {
+        let state = recorder();
+        (state.logical_channels > 0).then_some(state.logical_channels - 1)
+    };
+    recorder().set_all_armed(armed);
+    if armed {
+        *last_arm_track_state() = last;
+    }
+    *arm_range_marker_state() = None;
+    refresh();
+}
+
+pub fn set_arm_range(start: usize, end: usize, armed: bool) {
+    let (start, end) = (start.min(end), start.max(end));
+    recorder().set_arm_range(start, end, armed);
+    record_arm_click(end, Some((start, end)));
+    refresh();
+}
+
+pub fn set_auto_input(enabled: bool) {
+    recorder().set_auto_input(enabled);
+    refresh();
+}
+
+pub fn auto_input() -> bool {
+    recorder().auto_input
+}
+
+pub fn set_all_input(enabled: bool) {
+    recorder().set_all_input(enabled);
+    refresh();
+}
+
+pub fn all_input() -> bool {
+    recorder().all_input
+}
+
+/// Return the current transport label.
+pub fn transport_label() -> String {
+    match recorder().transport {
+        TransportState::Stopped => "STOP".to_owned(),
+        TransportState::Playing => "PLAY".to_owned(),
+        TransportState::Paused => "PAUSE".to_owned(),
+    }
+}
+
+/// Return the current playhead position.
+pub fn position_wample() -> u32 {
+    recorder().position_wample
+}
+
+/// Return the selected song length.
+pub fn song_wamples() -> u32 {
+    recorder().song_wamples
+}
+
+/// Return whether looping is enabled.
+pub fn loop_enabled() -> bool {
+    recorder().loop_enabled
+}
+
+pub fn peak_mode() -> PeakMode {
+    peak_state().mode
+}
+
+pub fn peak_track_mode(track: usize) -> PeakMode {
+    peak_state()
+        .tracks
+        .get(track)
+        .map_or(PeakMode::default(), |value| value.mode)
+}
+
+pub fn cycle_peak_mode() -> PeakMode {
+    let mut state = peak_state();
+    state.mode = state.mode.next();
+    let mode = state.mode;
+    for track in &mut state.tracks {
+        track.mode = mode;
+        reset_peak_track(track);
+    }
+    mode
+}
+
+pub fn clear_peaks() -> PeakMode {
+    let mut state = peak_state();
+    state.mode = state.mode.next();
+    for track in &mut state.tracks {
+        reset_peak_track(track);
+    }
+    state.mode
+}
+
+pub fn apply_peak_holds(levels: &[usize]) -> Vec<PeakDisplay> {
+    let mut state = peak_state();
+    state
+        .tracks
+        .iter_mut()
+        .enumerate()
+        .map(|(index, track)| {
+            let level = levels.get(index).copied().unwrap_or(0);
+            match track.mode {
+                PeakMode::NoHold => reset_peak_track(track),
+                PeakMode::Momentary => {
+                    if track.hold_time > PEAK_MAX_HOLD {
+                        reset_peak_track(track);
+                    } else {
+                        track.hold_time += 1;
+                    }
+                }
+                PeakMode::Continuous => {}
+            }
+            if level > track.level {
+                track.level = level;
+                track.hold_time = 0;
+            }
+            PeakDisplay {
+                level,
+                peak: track.level,
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+pub fn reset_peak_state() {
+    *peak_state() = PeakState::default();
+}
+
+fn timecode_at(position: u32, rate: u32) -> String {
+    let rate = rate.max(1);
+    let seconds = position / rate;
+    let frames = (position % rate) * 30 / rate;
+    format!(
+        "{:02}:{:02}:{:02}:{:02}",
+        seconds / 3600,
+        (seconds / 60) % 60,
+        seconds % 60,
+        frames
+    )
+}
+
+/// Return the playhead position as an HH:MM:SS:FF timecode string (30 fps).
+pub fn timecode() -> String {
+    let state = recorder();
+    timecode_at(state.position_wample, state.sample_rate)
+}
+
+pub fn song_timecode() -> String {
+    let state = recorder();
+    timecode_at(state.song_wamples, state.sample_rate)
+}
+
+fn apply_loop_inputs() {
+    let start = super::input_value("recorder_loop_start")
+        .parse::<u32>()
+        .unwrap_or(0);
+    let end = super::input_value("recorder_loop_end")
+        .parse::<u32>()
+        .unwrap_or(0);
+    let enabled = recorder().loop_enabled;
+    let _ = recorder().set_loop(start, end, enabled);
+    refresh();
+}
+
+fn preview_dialog() {
+    let mut chooser = dialog::NativeFileChooser::new(dialog::NativeFileChooserType::BrowseDir);
+    match chooser.try_show() {
+        Ok(dialog::NativeFileChooserAction::Success) => {
+            let directory = chooser.filename();
+            if !directory.as_os_str().is_empty() {
+                super::render_preview(Path::new(&directory));
+            }
+        }
+        Ok(_) => {}
+        Err(error) => set_output(
+            "status_message",
+            &format!("Cannot open preview directory: {error}"),
+        ),
+    }
+}

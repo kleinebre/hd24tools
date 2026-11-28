@@ -197,6 +197,7 @@ Offset 64h-67h	7	(number of sectors that song info entries are apart?)
 Offset 68h-6bh		current number of songs on disk
 Offset 78h-7bh	041fh	(number of audio blocks reserved for undo buffer).
 			1055 audio blocks=72 track minutes at 48 khz
+                        (matching page 62 of the ADAT HD24 Reference Manual).
 		Multiply by contents of offset 14h-17h for number of sectors
 		in undo buffer.
 
@@ -452,7 +453,13 @@ offset 58h-B7h		Track slip info for track 1-24
 			of 480 decimal (0x1e0) means 1/100 second
 			(10 ms) of track slip.
 			Track slip is stored as a signed 32-bit number.
-			Valid values for the HD24 are -170..170 msec
+			Valid values for the HD24 are -170..170 msec.
+
+                        At the maximum 24 physical tracks, the 1152-sector
+                        audio block divides into 48 sectors per track.
+                        That’s 48 × 512 = 24,576 bytes, or 8192 24-bit samples
+                        per track. At 48 kHz, 8,192 / 48,000 ≈ 170.7 ms
+                        which closely correlates with track slip limits.
 
 Offset 0b8h-1e3h	Locate point block
 

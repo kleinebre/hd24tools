@@ -1,0 +1,32 @@
+# data file for the Fltk User Interface Designer (fluid)
+version 1.0107 
+header_name {.h} 
+code_name {.cxx}
+class dialog_fromto {open
+} {
+  Function {make_window()} {open
+  } {
+    Fl_Window rangewindow {
+      label {Set range} open selected
+      xywh {315 299 360 85} type Double color 52
+      modal visible
+    } {
+      Fl_Button button_ok {
+        label OK
+        xywh {210 55 70 25}
+      }
+      Fl_Button button_cancel {
+        label Cancel
+        xywh {285 55 70 25}
+      }
+      Fl_Choice fromloc {
+        label {From location:} open
+        xywh {115 5 240 20} down_box BORDER_BOX labelsize 12 textsize 12
+      } {}
+      Fl_Choice toloc {
+        label {To location:} open
+        xywh {115 30 240 20} down_box BORDER_BOX labelsize 12 textsize 12
+      } {}
+    }
+  }
+} 

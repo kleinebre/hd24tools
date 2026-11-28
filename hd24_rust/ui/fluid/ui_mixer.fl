@@ -1,0 +1,255 @@
+# data file for the Fltk User Interface Designer (fluid)
+version 1.0107
+header_name {.h}
+code_name {.cxx}
+class MixerLayout {open
+} {
+  Function {make_window()} {open
+  } { {
+    Fl_Window mixgroup {open
+      xywh {41 257 605 460} type Double
+      
+    } {
+      Fl_Group resources {open
+        xywh {70 52 150 98} hide deactivate
+      } {
+        Fl_Button button_small_up {
+          tooltip arm  xywh {75 52 145 13} deactivate
+        }
+        Fl_Button button_small_dn {
+          tooltip arm  xywh {70 52 5 13} deactivate
+        }
+      }
+      Fl_Group mixergroup {open
+        xywh {-9 0 643 463}
+        
+      } {
+        Fl_Box {} {
+          xywh {-9 354 625 109} box BORDER_BOX
+        }
+        Fl_Box {} {
+          label S
+          tooltip Solo xywh {5 269 10 14} color 1 selection_color 1 labelfont 1 labelsize 12
+        }
+        Fl_Box {} {
+          label M
+          tooltip Mute xywh {5 286 10 14} color 1 selection_color 1 labelfont 1 labelsize 12
+        }
+        Fl_Group channelgroup {open
+          xywh {0 210 584 250} deactivate
+        } {
+          Fl_Group mixerchannel1 {open
+            xywh {17 221 23 231} box BORDER_BOX color 7
+            
+          } {}
+          Fl_Group mixerchannel2 {open
+            xywh {40 221 23 231} box BORDER_BOX color 7
+            
+          } {}
+          Fl_Group mixerchannel3 {open
+            xywh {63 221 23 231} box BORDER_BOX color 7
+            
+          } {}
+          Fl_Group mixerchannel4 {open
+            xywh {86 221 23 231} box BORDER_BOX color 7
+            
+          } {}
+          Fl_Group mixerchannel5 {open
+            xywh {109 221 23 231} box BORDER_BOX color 7
+            
+          } {}
+          Fl_Group mixerchannel6 {open
+            xywh {132 221 23 231} box BORDER_BOX color 7
+            
+          } {}
+          Fl_Group mixerchannel7 {open
+            xywh {155 221 23 231} box BORDER_BOX color 7
+            
+          } {}
+          Fl_Group mixerchannel8 {open
+            xywh {178 221 23 231} box BORDER_BOX color 7
+            
+          } {}
+          Fl_Group mixerchannel9 {open
+            xywh {201 221 23 231} box BORDER_BOX color 7
+            
+          } {}
+          Fl_Group mixerchannel10 {open
+            xywh {224 221 23 231} box BORDER_BOX color 7
+            
+          } {}
+          Fl_Group mixerchannel11 {open
+            xywh {247 221 23 231} box BORDER_BOX color 7
+            
+          } {}
+          Fl_Group mixerchannel12 {open
+            xywh {270 221 23 231} box BORDER_BOX color 7
+            
+          } {}
+          Fl_Group mixerchannel13 {open
+            xywh {293 221 23 231} box BORDER_BOX color 7
+            
+          } {}
+          Fl_Group mixerchannel14 {open
+            xywh {316 221 23 231} box BORDER_BOX color 7
+            
+          } {}
+          Fl_Group mixerchannel15 {open
+            xywh {339 221 23 231} box BORDER_BOX color 7
+            
+          } {}
+          Fl_Group mixerchannel16 {open
+            xywh {362 221 23 231} box BORDER_BOX color 7
+            
+          } {}
+          Fl_Group mixerchannel17 {open
+            xywh {385 221 23 231} box BORDER_BOX color 7
+            
+          } {}
+          Fl_Group mixerchannel18 {open
+            xywh {408 221 23 231} box BORDER_BOX color 7
+            
+          } {}
+          Fl_Group mixerchannel19 {open
+            xywh {431 221 23 231} box BORDER_BOX color 7
+            
+          } {}
+          Fl_Group mixerchannel20 {open
+            xywh {454 221 23 231} box BORDER_BOX color 7
+            
+          } {}
+          Fl_Group mixerchannel21 {open
+            xywh {477 221 23 231} box BORDER_BOX color 7
+            
+          } {}
+          Fl_Group mixerchannel22 {open
+            xywh {500 221 23 231} box BORDER_BOX color 7
+            
+          } {}
+          Fl_Group mixerchannel23 {open
+            xywh {523 221 23 231} box BORDER_BOX color 7
+            
+          } {}
+          Fl_Group mixerchannel24 {open
+            xywh {546 221 23 231} box BORDER_BOX color 7
+            
+          } {}
+        }
+        Fl_Tabs {} {open
+          xywh {10 25 435 195}
+        } {
+          Fl_Group eqgroup {
+            label EQ open
+            xywh {10 45 435 175} labelfont 1 labelsize 10 deactivate
+          } {
+            Fl_Dial gain1 {
+              
+              xywh {20 159 30 30} minimum -20 maximum 20 step 10
+            }
+            Fl_Dial gain2 {
+              
+              xywh {65 159 30 30} minimum -20 maximum 20 step 10
+            }
+            Fl_Dial gain3 {
+              
+              xywh {110 159 30 30} minimum -20 maximum 20 step 10
+            }
+            Fl_Dial gain4 {
+              label GAIN
+              
+              xywh {155 159 30 30} labelfont 1 labelsize 12 align 8 minimum -20 maximum 20 step 10
+            }
+            Fl_Dial freq1 {
+              
+              xywh {20 125 30 30} minimum 20 maximum 200 step 10 value 100
+            }
+            Fl_Dial freq2 {
+              
+              xywh {65 125 30 30} minimum 150 maximum 1000 step 20 value 600
+            }
+            Fl_Dial freq3 {
+              
+              xywh {110 125 30 30} minimum 800 maximum 3000 step 10 value 1600
+            }
+            Fl_Dial freq4 {
+              label FREQ
+              
+              xywh {155 125 30 30} labelfont 1 labelsize 12 align 8 minimum 3000 maximum 12000 step 1 value 6000
+            }
+            Fl_Check_Button eqon1 {
+              label { Low}
+              
+              xywh {15 95 20 15} down_box DOWN_BOX value 1 labelsize 12 align 5
+            }
+            Fl_Check_Button eqon2 {
+              label {Lo/Mid}
+              
+              xywh {60 95 20 15} down_box DOWN_BOX value 1 labelsize 12 align 5
+            }
+            Fl_Check_Button eqon3 {
+              label {Hi/Mid}
+              
+              xywh {105 95 20 15} down_box DOWN_BOX value 1 labelsize 12 align 5
+            }
+            Fl_Check_Button eqon4 {
+              label High
+              
+              xywh {150 95 20 15} down_box DOWN_BOX value 1 labelsize 12 align 5
+            }
+            Fl_Check_Button eqon {
+              label {Enable equalizer (all channels)}
+              
+              xywh {15 50 205 20} down_box DOWN_BOX value 1 labelsize 12
+            }
+            Fl_Check_Button reverbon {
+              label {Reverb (not yet available)}
+              
+              xywh {240 95 175 15} down_box DOWN_BOX value 1 labelsize 12 deactivate
+            }
+            Fl_Check_Button tapesaton {
+              label {Tape emulation}
+              
+              xywh {240 80 175 15} down_box DOWN_BOX value 1 labelsize 12 deactivate
+            }
+            Fl_Output dispgain1 {
+              xywh {15 190 40 15} box FLAT_BOX color 53 labelsize 10 align 0 textsize 10
+            }
+            Fl_Output dispgain2 {
+              xywh {60 190 40 15} box FLAT_BOX color 53 labelsize 10 align 0 textsize 10
+            }
+            Fl_Output dispgain3 {
+              xywh {105 190 40 15} box FLAT_BOX color 53 labelsize 10 align 0 textsize 10
+            }
+            Fl_Output dispgain4 {
+              xywh {150 190 40 15} box FLAT_BOX color 53 labelsize 10 align 0 textsize 10
+            }
+            Fl_Output dispfreq1 {
+              xywh {15 109 40 15} box FLAT_BOX color 53 labelsize 10 align 0 textsize 10
+            }
+            Fl_Output dispfreq2 {
+              xywh {60 109 40 15} box FLAT_BOX color 53 labelsize 10 align 0 textsize 10
+            }
+            Fl_Output dispfreq3 {
+              xywh {105 109 40 15} box FLAT_BOX color 53 labelsize 10 align 0 textsize 10
+            }
+            Fl_Output dispfreq4 {
+              xywh {150 109 40 15} box FLAT_BOX color 53 labelsize 10 align 0 textsize 10
+            }
+          }
+          Fl_Tabs {} {
+            label AUX
+            xywh {10 45 330 175} labelfont 1 labelsize 10 hide
+          } {}
+        }
+        Fl_Button bypass {
+          label {Bypass Mixer}
+          
+          tooltip Solo xywh {10 0 90 20} type Toggle value 1 selection_color 1 labelsize 12
+        }
+        Fl_Group fader_master {open
+          xywh {574 221 20 231} box BORDER_BOX color 7
+        } {}
+      }
+    }
+  }
+}

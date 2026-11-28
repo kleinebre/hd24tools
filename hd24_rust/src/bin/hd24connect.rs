@@ -1,0 +1,4999 @@
+use control::{
+    Command, MixdownSelection, MixerCommand, RecorderCommand, RecorderLocatePoint, Snapshot, Tab,
+    TrackSelection, TransferSettings, start_socket_server,
+};
+use fltk::{
+    app, button, dialog, enums, frame, group, image, input, menu, output, prelude::*, text,
+    valuator, window,
+};
+#[cfg(jack)]
+use hd24_rust::audio_backend::JackBackend;
+use hd24_rust::audio_backend::{AudioBackend, AudioBackendError, AudioSource};
+use hd24_rust::catalog::{
+    CatalogOpenOptions, CatalogOptions, DriveCatalog, ProjectCatalog, SongCatalog,
+    last_project_index, last_song_index,
+};
+use hd24_rust::devices::{detect_fst_drives, system_block_devices};
+use hd24_rust::format::{FormatParams, create_smart_hd24_image, sectors_for_size};
+use hd24_rust::playback::PlaybackRenderer;
+use hd24_rust::recorder::TransportState;
+use hd24_rust::{
+    CopyFormat, CopyOptions, DEFAULT_SPLIT_BYTES, ImportError, ImportListOptions, ImportWavOptions,
+    LOCATE_LOOP_END, LOCATE_LOOP_START, LOCATE_POINT_COUNT, MAX_TRACKS, OpenMode, SPLIT_SIZES,
+    TransferController, TransferError, TransferProgress,
+    copy_to_pc_with_progress as transfer_copy_to_pc, create_project, create_song, delete_project,
+    delete_song, erase_track, find_orphan_clusters, format_image, import_track_list_with_progress,
+    import_wav_to_track, normalize_directory_path, plan_copy, read_track_list,
+    recover_orphan_clusters, recover_song_from_power_failure, save_drive_image, save_header_file,
+    set_last_project, set_last_song, set_project_name, set_song_length, set_song_locate_point,
+    set_song_locate_position, set_song_name, set_song_sample_rate, set_song_write_protected,
+    set_volume_name, sort_project_songs, stripe_smpte_track,
+};
+use std::env;
+use std::ffi::CStr;
+use std::path::{Path, PathBuf};
+use std::process::Command as ProcessCommand;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const USAGE: &str = "\
+Usage: hd24connect [--dev=<path> | <path>] [--force] [--header=<path>]
+
+  --dev=<path>       drive device, drive image, or smart image
+                     (omitted: first detected drive, else last used image)
+  --force            accept a source with invalid HD24 metadata
+  --header=<path>    overlay a header file on the selected source
+   --audio-backend=<auto|null|portaudio|jack>
+                        choose the playback backend; auto tries JACK, falls
+                        back to PortAudio if JACK cannot start, and re-detects
+                        on Stop (Linux)
+
+  --control-socket=<path>
+                     listen for UI control commands on a Unix socket
+  -h, --help         show this help
+ ";
+
+const READ_ONLY_WRITE_MESSAGE: &str = "\
+HD24tools cannot write to your drive because it is\n\
+currently running in read-only mode.\n\
+If you wish to write to the drive anyway, please\n\
+select the Drive tab and switch the 'Drive Safety'\n\
+radio button to read/write mode.";
+const RECOVERY_WRITE_MESSAGE: &str = "\
+HD24tools cannot write to the selected drive while\n\
+recovery mode is active. Metadata edits are limited\n\
+to the header file and ordinary drive writes are disabled.";
+const INVALID_IMAGE_MESSAGE: &str = "\
+File does not appear to be a valid HD24 device image.\n\
+Do you want to try using it anyway?\n\
+Warning: Choosing 'Yes' may result in\n\
+crashes and other unpredictable behavior.";
+const INVALID_DEVICE_MESSAGE: &str = "\
+Device does not appear to be a valid HD24 device.\n\
+Do you want to try using it anyway?\n\
+Warning: Choosing 'Yes' may result in\n\
+crashes and other unpredictable behavior.";
+const LOAD_HEADER_QUESTION: &str = "Do you want to load a header file?";
+const LOAD_HEADER_FAILURE_MESSAGE: &str = "\
+Couldn't load headerfile. Possible causes: \n\
+- Most likely you haven't selected a device or drive image yet.\n\
+- Maybe you have no read access to the file.";
+const CREATE_HEADER_OVERWRITE_MESSAGE: &str =
+    "A file with this name already exists. Do you wish to overwrite it?";
+const CREATE_HEADER_SUCCESS_MESSAGE: &str = "Header file created successfully.";
+const CREATE_HEADER_FAILURE_MESSAGE: &str =
+    "Could not write header file. Access denied? Disk full?";
+const RECOVER_FIRST_SELECT_MESSAGE: &str = "First select the song to recover.";
+const RECOVER_HEADER_FAILURE_MESSAGE: &str =
+    "Couldn't create a temporary header file, cannot continue. Sorry.";
+const CANNOT_OPEN_DEVICE_IMAGE_MESSAGE: &str = "Cannot open HD24 device image.";
+const CANNOT_OPEN_DEVICE_MESSAGE: &str = "Cannot open HD24 device. Access denied?";
+
+const RATE_CHOICES: [u32; 4] = [44_100, 48_000, 88_200, 96_000];
+const TRACK_CHOICES: [u32; 6] = [2, 6, 8, 12, 16, 24];
+const SPLIT_LABELS: [&str; 7] = [
+    "650 MB (74 minute CD)",
+    "700 MB (80 minute CD)",
+    "1 GiB (Recommended for wave editors)",
+    "2 GiB (Max. legal WAV size)",
+    "4 GiB (Max. 32-bit limit)",
+    "4.7 GB (DVD size)",
+    "User defined, specify -->",
+];
+const USER_SPLIT_INDEX: i32 = 6;
+static PRINT_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+const REPORT_BUG_TEXT: &str = "\
+No warranty of any kind is given on this program.\n\n\
+However, if you find any defects or faults in it, they\n\
+will most likely be fixed with high priority in the next\n\
+release, as long as the author is aware of them.\n\n\
+Should you find any defects, please email the author at\n\
+the following e-mail address:\n\n\
+mrjb@@dnd.utwente.nl.\n\n\
+Make sure to include 'hd24' in the subject line.";
+const REQUEST_FEATURE_TEXT: &str = "\
+If you would like a specific feature to be added, please\n\
+please email your request to the author at the following \n\
+e-mail address:\n\n\
+mrjb@@dnd.utwente.nl.\n\n\
+Make sure to include 'hd24 feature request' in the subject line.\n\
+You can increase the priority of the request by donating.";
+const CREDITS_TEXT: &str = "\
+Extra Special thanks go out to: \n\n\
+Randy Bryant for trusting me to use his Mac\n\
+Mike Crute for hosting and builder support\n\
+Cabbage for building various Mac package installers\n\
+Edward van Westerlaak for Windows and Mac/OSX beta testing, hardware support and suggestions\n\
+Erik de Castro Lopo and other contributors for libsndfile\n\
+Ross Bencina, Phil Burk, Bjorn Roche and other contributors for the portaudio library\n\
+Bill Spitzak and others for the Fast Light Toolkit\n\
+Sveinn Kjartansson for providing the means for high sample rate support\n\n\
+Special thanks go out to the Yahoo Groups HD24 community\n\
+for additional beta testing, suggestions and general encouragement.\n\n";
+
+static CURRENT_CATALOG: OnceLock<Mutex<Option<DriveCatalog>>> = OnceLock::new();
+static CURRENT_SNAPSHOT: OnceLock<Mutex<Snapshot>> = OnceLock::new();
+static TRANSFER_SETTINGS: OnceLock<Mutex<TransferSettings>> = OnceLock::new();
+static TRANSFER_RUN: OnceLock<Mutex<TransferRunState>> = OnceLock::new();
+static ACTIVE_TRANSFER: OnceLock<Mutex<Option<TransferController>>> = OnceLock::new();
+static PLAYBACK: OnceLock<Mutex<Option<PlaybackSession>>> = OnceLock::new();
+static AUDIO_BACKEND_KIND: OnceLock<AudioBackendKind> = OnceLock::new();
+
+#[derive(Clone, Debug, Default)]
+struct TransferRunState {
+    label: String,
+    running: bool,
+    percent: u32,
+    cancelled: bool,
+}
+
+struct PlaybackSession {
+    backend: Box<dyn AudioBackend>,
+    renderer: Arc<Mutex<PlaybackRenderer>>,
+    name: &'static str,
+    kind: AudioBackendKind,
+}
+
+fn playback_sessions() -> MutexGuard<'static, Option<PlaybackSession>> {
+    let mutex = PLAYBACK.get_or_init(|| Mutex::new(None));
+    match mutex.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AudioBackendKind {
+    Auto,
+    Null,
+    PortAudio,
+    #[cfg(jack)]
+    Jack,
+}
+
+impl Default for AudioBackendKind {
+    #[cfg(test)]
+    fn default() -> Self {
+        Self::Null
+    }
+
+    #[cfg(all(not(test), jack))]
+    fn default() -> Self {
+        Self::Auto
+    }
+
+    #[cfg(all(not(test), not(jack)))]
+    fn default() -> Self {
+        Self::PortAudio
+    }
+}
+
+fn parse_audio_backend(value: &str) -> Result<AudioBackendKind, String> {
+    match value {
+        "auto" => Ok(AudioBackendKind::Auto),
+        "null" => Ok(AudioBackendKind::Null),
+        "portaudio" => Ok(AudioBackendKind::PortAudio),
+        #[cfg(jack)]
+        "jack" => Ok(AudioBackendKind::Jack),
+        #[cfg(not(jack))]
+        "jack" => Err("JACK support is only available on Linux".to_owned()),
+        other => Err(format!("unknown audio backend: {other}")),
+    }
+}
+
+fn jack_available() -> bool {
+    #[cfg(jack)]
+    {
+        let mut backend = JackBackend::new();
+        backend.is_available()
+    }
+    #[cfg(not(jack))]
+    {
+        false
+    }
+}
+
+fn choose_auto_backend(jack_available: bool) -> AudioBackendKind {
+    #[cfg(jack)]
+    if jack_available {
+        return AudioBackendKind::Jack;
+    }
+    AudioBackendKind::PortAudio
+}
+
+fn backend_kind_after_stop(
+    _current: Option<AudioBackendKind>,
+    requested: AudioBackendKind,
+    jack_available: bool,
+) -> Option<AudioBackendKind> {
+    match requested {
+        AudioBackendKind::Auto => {
+            let next = choose_auto_backend(jack_available);
+            is_jack(next).then_some(next)
+        }
+        AudioBackendKind::Null | AudioBackendKind::PortAudio => None,
+        #[cfg(jack)]
+        AudioBackendKind::Jack => jack_available.then_some(AudioBackendKind::Jack),
+    }
+}
+
+fn is_jack(kind: AudioBackendKind) -> bool {
+    #[cfg(jack)]
+    {
+        kind == AudioBackendKind::Jack
+    }
+    #[cfg(not(jack))]
+    {
+        let _ = kind;
+        false
+    }
+}
+
+fn audio_backend_for(kind: AudioBackendKind) -> Box<dyn AudioBackend> {
+    match kind {
+        AudioBackendKind::Auto => audio_backend_for(choose_auto_backend(jack_available())),
+        AudioBackendKind::Null => Box::new(hd24_rust::audio_backend::NullAudioBackend::new()),
+        AudioBackendKind::PortAudio => Box::new(hd24_rust::audio_backend::PortAudioBackend::new()),
+        #[cfg(jack)]
+        AudioBackendKind::Jack => Box::new(JackBackend::new()),
+    }
+}
+
+struct StartedBackend {
+    backend: Box<dyn AudioBackend>,
+    name: &'static str,
+    kind: AudioBackendKind,
+}
+
+fn backend_candidates_for(
+    requested: AudioBackendKind,
+    jack_available: bool,
+) -> Vec<AudioBackendKind> {
+    if requested != AudioBackendKind::Auto {
+        return vec![requested];
+    }
+    let preferred = choose_auto_backend(jack_available);
+    #[cfg(jack)]
+    if is_jack(preferred) {
+        return vec![preferred, AudioBackendKind::PortAudio];
+    }
+    vec![preferred]
+}
+
+fn start_backend_candidates<F>(
+    candidates: &[AudioBackendKind],
+    sample_rate: u32,
+    source: Arc<Mutex<dyn AudioSource>>,
+    mut create: F,
+) -> Result<StartedBackend, AudioBackendError>
+where
+    F: FnMut(AudioBackendKind) -> Box<dyn AudioBackend>,
+{
+    let mut last_error = AudioBackendError::Unavailable;
+    for &kind in candidates {
+        let mut backend = create(kind);
+        let start_rate = if is_jack(kind) { 0 } else { sample_rate };
+        match backend.start(start_rate, source.clone()) {
+            Ok(()) => {
+                let name = backend.name();
+                return Ok(StartedBackend {
+                    backend,
+                    name,
+                    kind,
+                });
+            }
+            Err(error) => last_error = error,
+        }
+    }
+    Err(last_error)
+}
+
+fn prepare_playback_backend<F>(
+    candidates: &[AudioBackendKind],
+    sample_rate: u32,
+    start_frame: u32,
+    source: Arc<Mutex<dyn AudioSource>>,
+    create: F,
+) -> Result<StartedBackend, AudioBackendError>
+where
+    F: FnMut(AudioBackendKind) -> Box<dyn AudioBackend>,
+{
+    let mut started = start_backend_candidates(candidates, sample_rate, source, create)?;
+    if !is_jack(started.kind) {
+        return Ok(started);
+    }
+    if let Err(error) = started.backend.locate(start_frame) {
+        let _ = started.backend.stop();
+        return Err(error);
+    }
+    if let Err(error) = started.backend.set_transport(true) {
+        let _ = started.backend.stop();
+        return Err(error);
+    }
+    Ok(started)
+}
+
+#[cfg(test)]
+fn audio_backend() -> Box<dyn AudioBackend> {
+    let kind = AUDIO_BACKEND_KIND.get().copied().unwrap_or_default();
+    audio_backend_for(kind)
+}
+
+fn requested_audio_backend() -> AudioBackendKind {
+    AUDIO_BACKEND_KIND.get().copied().unwrap_or_default()
+}
+
+fn playback_is_running() -> bool {
+    match playback_sessions().as_ref() {
+        Some(session) => session.backend.is_running(),
+        None => false,
+    }
+}
+
+fn playback_status() -> (String, bool) {
+    match playback_sessions().as_ref() {
+        Some(session) => (session.name.to_owned(), session.backend.is_running()),
+        None => ("none".to_owned(), false),
+    }
+}
+
+fn playback_is_playing() -> bool {
+    let sessions = playback_sessions();
+    let Some(session) = sessions.as_ref() else {
+        return false;
+    };
+    let Ok(renderer) = renderer_lock(session) else {
+        return false;
+    };
+    renderer.recorder().transport == TransportState::Playing
+}
+
+fn stop_renderer(session: &PlaybackSession) {
+    let Ok(mut renderer) = renderer_lock(session) else {
+        return;
+    };
+    let mut state = renderer.recorder();
+    state.stop();
+    renderer.set_recorder_state(state);
+}
+
+fn start_jack_session(
+    renderer: Arc<Mutex<PlaybackRenderer>>,
+) -> Result<Option<PlaybackSession>, AudioBackendError> {
+    #[cfg(jack)]
+    {
+        let mut backend = JackBackend::new();
+        backend.start(0, renderer.clone())?;
+        backend.set_transport(false)?;
+        Ok(Some(PlaybackSession {
+            backend: Box::new(backend),
+            renderer,
+            name: "jack",
+            kind: AudioBackendKind::Jack,
+        }))
+    }
+    #[cfg(not(jack))]
+    {
+        let _ = renderer;
+        Ok(None)
+    }
+}
+
+fn install_jack_session_after_stop(
+    renderer: Arc<Mutex<PlaybackRenderer>>,
+    requested: AudioBackendKind,
+) -> Result<(), AudioBackendError> {
+    match start_jack_session(renderer) {
+        Ok(Some(session)) => {
+            *playback_sessions() = Some(session);
+            Ok(())
+        }
+        Ok(None) => Ok(()),
+        Err(_error) if requested == AudioBackendKind::Auto => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+fn playback_stop() -> Result<(), AudioBackendError> {
+    let available = jack_available();
+    let requested = requested_audio_backend();
+    let Some(mut session) = playback_sessions().take() else {
+        if backend_kind_after_stop(None, requested, available).is_some_and(is_jack) {
+            let renderer = Arc::new(Mutex::new(PlaybackRenderer::idle()));
+            install_jack_session_after_stop(renderer, requested)?;
+        }
+        return Ok(());
+    };
+    stop_renderer(&session);
+    let keep = backend_kind_after_stop(Some(session.kind), requested, available);
+    if keep.is_some_and(is_jack) {
+        if is_jack(session.kind) {
+            session.backend.set_transport(false)?;
+            *playback_sessions() = Some(session);
+            return Ok(());
+        }
+        session.backend.stop()?;
+        let renderer = session.renderer.clone();
+        install_jack_session_after_stop(renderer, requested)?;
+        return Ok(());
+    }
+    session.backend.stop()
+}
+
+fn transfer_run_state() -> MutexGuard<'static, TransferRunState> {
+    let mutex = TRANSFER_RUN.get_or_init(|| Mutex::new(TransferRunState::default()));
+    match mutex.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+fn active_transfer_controller() -> MutexGuard<'static, Option<TransferController>> {
+    let mutex = ACTIVE_TRANSFER.get_or_init(|| Mutex::new(None));
+    match mutex.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+fn set_transfer_cancel_visible(visible: bool) {
+    let Some(mut widget) = app::widget_from_id::<button::Button>("transfer_cancel") else {
+        return;
+    };
+    if visible {
+        widget.show();
+        return;
+    }
+    widget.hide();
+}
+
+fn begin_transfer(label: &str) -> TransferController {
+    let controller = TransferController::new();
+    let mut state = transfer_run_state();
+    *state = TransferRunState {
+        label: label.to_owned(),
+        running: true,
+        percent: 0,
+        cancelled: false,
+    };
+    drop(state);
+    *active_transfer_controller() = Some(controller.clone());
+    set_button_active("copy_transfer", false);
+    set_button_active("to_hd24_transfer", false);
+    set_transfer_cancel_visible(true);
+    update_snapshot();
+    controller
+}
+
+fn end_transfer() {
+    transfer_run_state().running = false;
+    *active_transfer_controller() = None;
+    set_button_active("copy_transfer", true);
+    set_button_active("to_hd24_transfer", true);
+    set_transfer_cancel_visible(false);
+    update_snapshot();
+}
+
+fn report_transfer_progress(progress: &TransferProgress) {
+    let percent = progress.percent();
+    let label = {
+        let mut state = transfer_run_state();
+        state.percent = percent;
+        state.label.clone()
+    };
+    set_output("status_message", &format!("{label}: {percent}%"));
+    update_snapshot();
+    app::check();
+}
+
+fn request_transfer_cancel() {
+    let controller = active_transfer_controller().clone();
+    if let Some(controller) = controller {
+        controller.cancel();
+    }
+}
+
+fn cancel_active_transfer() {
+    request_transfer_cancel();
+    transfer_run_state().cancelled = true;
+    set_output("status_message", "Transfer cancelled");
+    update_snapshot();
+}
+
+fn renderer_lock<'a>(
+    session: &'a PlaybackSession,
+) -> Result<MutexGuard<'a, PlaybackRenderer>, AudioBackendError> {
+    session
+        .renderer
+        .lock()
+        .map_err(|_| AudioBackendError::LockPoisoned)
+}
+
+fn replace_session_renderer(
+    session: &PlaybackSession,
+    renderer: &Arc<Mutex<PlaybackRenderer>>,
+) -> Result<(), AudioBackendError> {
+    let Ok(mut incoming) = renderer.lock() else {
+        return Err(AudioBackendError::LockPoisoned);
+    };
+    let mut current = renderer_lock(session)?;
+    *current = std::mem::replace(&mut *incoming, PlaybackRenderer::idle());
+    Ok(())
+}
+
+fn renderer_state_from_ui(renderer: &PlaybackRenderer) -> hd24_rust::RecorderState {
+    let ui = recorder::state();
+    let mut state = renderer.recorder();
+    state.position_wample = ui.position_wample.min(state.song_wamples);
+    state.loop_enabled = ui.loop_enabled;
+    state.loop_start = ui.loop_start.min(state.song_wamples);
+    state.loop_end = ui.loop_end.min(state.song_wamples);
+    state.armed = ui.armed;
+    state.selected_track = ui.selected_track.min(state.armed.len().saturating_sub(1));
+    state.transport = ui.transport;
+    if state.loop_start >= state.loop_end {
+        state.loop_enabled = false;
+    }
+    state
+}
+
+fn playback_start() {
+    recorder::play();
+    if playback_is_playing() {
+        playback_sync_recorder();
+        return;
+    }
+    let Some(catalog) = stored_catalog() else {
+        set_output("status_message", "No drive selected");
+        return;
+    };
+    let project = choice_value("project_name").max(0) as usize + 1;
+    let song = choice_value("song_name");
+    if song <= 0 {
+        set_output("status_message", "No song selected");
+        return;
+    }
+
+    let mut renderer = match PlaybackRenderer::open(&catalog.path, project, song as usize) {
+        Ok(renderer) => renderer,
+        Err(error) => {
+            set_output("status_message", &format!("Cannot open playback: {error}"));
+            return;
+        }
+    };
+    let mut state = renderer_state_from_ui(&renderer);
+    state.play();
+    let start_frame = state.position_wample;
+    renderer.set_recorder_state(state);
+    renderer.set_mixer(mixer::state());
+    let sample_rate = renderer.output_rate();
+    let renderer = Arc::new(Mutex::new(renderer));
+
+    if let Some(session) = playback_sessions().as_mut()
+        && is_jack(session.kind)
+        && session.backend.is_running()
+    {
+        if let Err(error) = replace_session_renderer(session, &renderer) {
+            set_output(
+                "status_message",
+                &format!("Cannot reload playback: {error}"),
+            );
+            return;
+        }
+        if let Err(error) = session.backend.locate(start_frame) {
+            set_output(
+                "status_message",
+                &format!("Cannot seek JACK transport: {error}"),
+            );
+            return;
+        }
+        if let Err(error) = session.backend.set_transport(true) {
+            set_output(
+                "status_message",
+                &format!("Cannot start JACK transport: {error}"),
+            );
+            return;
+        }
+        set_output("status_message", "Playing through jack");
+        return;
+    }
+
+    let source: Arc<Mutex<dyn AudioSource>> = renderer.clone();
+    let candidates = backend_candidates_for(requested_audio_backend(), jack_available());
+    let StartedBackend {
+        backend,
+        name,
+        kind,
+    } = match prepare_playback_backend(
+        &candidates,
+        sample_rate,
+        start_frame,
+        source,
+        audio_backend_for,
+    ) {
+        Ok(started) => started,
+        Err(error) => {
+            set_output("status_message", &format!("Cannot start playback: {error}"));
+            return;
+        }
+    };
+    *playback_sessions() = Some(PlaybackSession {
+        backend,
+        renderer,
+        name,
+        kind,
+    });
+    set_output("status_message", &format!("Playing through {name}"));
+}
+
+fn playback_pause() {
+    let mut sessions = playback_sessions();
+    let Some(session) = sessions.as_mut() else {
+        return;
+    };
+    let Ok(mut renderer) = renderer_lock(session) else {
+        return;
+    };
+    let mut state = renderer.recorder();
+    state.pause();
+    renderer.set_recorder_state(state);
+    drop(renderer);
+    if is_jack(session.kind) {
+        let _ = session.backend.set_transport(false);
+    }
+}
+
+fn playback_seek(wample: u32) {
+    let mut sessions = playback_sessions();
+    let Some(session) = sessions.as_mut() else {
+        return;
+    };
+    let Ok(mut renderer) = renderer_lock(session) else {
+        return;
+    };
+    let mut state = renderer.recorder();
+    state.seek(wample);
+    let seek_frame = state.position_wample;
+    renderer.set_recorder_state(state);
+    drop(renderer);
+    if is_jack(session.kind) {
+        let _ = session.backend.locate(seek_frame);
+    }
+}
+
+fn playback_sync_recorder() {
+    let sessions = playback_sessions();
+    let Some(session) = sessions.as_ref() else {
+        return;
+    };
+    let Ok(mut renderer) = renderer_lock(session) else {
+        return;
+    };
+    let state = renderer_state_from_ui(&renderer);
+    renderer.set_recorder_state(state);
+}
+
+pub(crate) fn playback_update_mixer() {
+    let sessions = playback_sessions();
+    let Some(session) = sessions.as_ref() else {
+        return;
+    };
+    let Ok(mut renderer) = renderer_lock(session) else {
+        return;
+    };
+    renderer.set_mixer(mixer::state());
+}
+
+fn playback_renderer_state() -> Option<hd24_rust::RecorderState> {
+    let sessions = playback_sessions();
+    let session = sessions.as_ref()?;
+    let renderer = renderer_lock(session).ok()?;
+    Some(renderer.recorder())
+}
+
+fn playback_meter_peaks() -> Vec<f32> {
+    let sessions = playback_sessions();
+    let Some(session) = sessions.as_ref() else {
+        return Vec::new();
+    };
+    let Ok(renderer) = renderer_lock(session) else {
+        return Vec::new();
+    };
+    renderer.meter_peaks()
+}
+
+fn playback_master_peaks() -> [f32; 2] {
+    let sessions = playback_sessions();
+    let Some(session) = sessions.as_ref() else {
+        return [0.0, 0.0];
+    };
+    let Ok(renderer) = renderer_lock(session) else {
+        return [0.0, 0.0];
+    };
+    renderer.master_peaks()
+}
+
+fn playback_channel_peaks() -> Vec<f32> {
+    let sessions = playback_sessions();
+    let Some(session) = sessions.as_ref() else {
+        return Vec::new();
+    };
+    let Ok(renderer) = renderer_lock(session) else {
+        return Vec::new();
+    };
+    renderer.mixer_channel_peaks()
+}
+
+fn sync_playback_position() {
+    if !playback_is_running() {
+        if playback_sessions().is_some() {
+            let _ = playback_stop();
+        }
+        recorder::stop();
+        recorder::refresh();
+        fluid_setup::sync_recorder_meters(&[]);
+        fluid_setup::sync_copy_track_leds(&[]);
+        fluid_setup::sync_mixer_channel_meters(&[]);
+        fluid_setup::sync_mixer_master_meters([0.0, 0.0]);
+        update_snapshot();
+        return;
+    }
+    let peaks = playback_meter_peaks();
+    let master = playback_master_peaks();
+    let channel_peaks = playback_channel_peaks();
+    let Some(state) = playback_renderer_state() else {
+        recorder::refresh();
+        fluid_setup::sync_recorder_meters(&[]);
+        fluid_setup::sync_copy_track_leds(&[]);
+        fluid_setup::sync_mixer_channel_meters(&[]);
+        fluid_setup::sync_mixer_master_meters([0.0, 0.0]);
+        update_snapshot();
+        return;
+    };
+    let stopped = state.transport == TransportState::Stopped;
+    if stopped {
+        let _ = playback_stop();
+    }
+    recorder::apply_state(state);
+    let display_peaks: &[f32] = if stopped { &[] } else { &peaks };
+    let display_master = if stopped { [0.0, 0.0] } else { master };
+    let mut display_channel_peaks: Vec<f32> = if stopped { Vec::new() } else { channel_peaks };
+    if display_channel_peaks.is_empty() && !display_peaks.is_empty() {
+        // Fallback for older renderer states: show input track peaks on mixer strips.
+        display_channel_peaks = display_peaks.to_vec();
+    }
+    fluid_setup::sync_recorder_meters(display_peaks);
+    fluid_setup::sync_copy_track_leds(display_peaks);
+    fluid_setup::sync_mixer_channel_meters(&display_channel_peaks);
+    fluid_setup::sync_mixer_master_meters(display_master);
+    update_snapshot();
+}
+
+fn install_playback_timer() {
+    app::add_timeout3(0.03, |handle| {
+        sync_playback_position();
+        app::repeat_timeout3(0.03, handle);
+    });
+}
+
+fn main() {
+    match run() {
+        Ok(()) => {}
+        Err(error) => {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+    }
+}
+
+fn run() -> Result<(), String> {
+    let options = parse_args(env::args().skip(1))?;
+    if options.help {
+        println!("{USAGE}");
+        return Ok(());
+    }
+    if let Some(kind) = options.audio_backend {
+        let _ = AUDIO_BACKEND_KIND.set(kind);
+    }
+    let selection = initial_selection(&options);
+    let (catalog, no_drive) = match open_initial_catalog_with_options(&selection, &options)? {
+        Some(catalog) => (catalog, false),
+        None => (DriveCatalog::empty(), true),
+    };
+
+    let application = app::App::default();
+    install_playback_timer();
+    let mut main_window = build_window(&catalog);
+    main_window.show();
+    let (sender, receiver) = app::channel::<Command>();
+    let _socket = match options.control_socket.as_ref() {
+        Some(path) => Some(start_socket_server(
+            path,
+            move |command| sender.send(command),
+            request_transfer_cancel,
+            current_snapshot,
+        )?),
+        None => None,
+    };
+    if no_drive {
+        dialog::alert_default(
+            "No valid HD24 drive is connected to the system.\n\
+             Use the File menu to resolve this problem.",
+        );
+    }
+    while application.wait() {
+        if let Some(command) = receiver.recv() {
+            apply_command(command);
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum InitialSelection {
+    Device(PathBuf),
+    SavedImage(PathBuf),
+    None,
+}
+
+impl InitialSelection {
+    fn path(&self) -> Option<&Path> {
+        match self {
+            Self::Device(path) | Self::SavedImage(path) => Some(path),
+            Self::None => None,
+        }
+    }
+
+    fn is_saved_image(&self) -> bool {
+        matches!(self, Self::SavedImage(_))
+    }
+}
+
+fn choose_initial_selection(
+    options: &Options,
+    detected: Option<PathBuf>,
+    saved_image: Option<PathBuf>,
+) -> InitialSelection {
+    if let Some(path) = &options.device {
+        return InitialSelection::Device(path.clone());
+    }
+    if let Some(path) = detected {
+        return InitialSelection::Device(path);
+    }
+    match saved_image {
+        Some(path) => InitialSelection::SavedImage(path),
+        None => InitialSelection::None,
+    }
+}
+
+fn initial_selection(options: &Options) -> InitialSelection {
+    if let Some(path) = &options.device {
+        return InitialSelection::Device(path.clone());
+    }
+    let detected = detect_fst_drives()
+        .ok()
+        .and_then(|drives| drives.into_iter().next());
+    choose_initial_selection(options, detected, settings::last_image())
+}
+
+fn selected_open_mode() -> OpenMode {
+    if settings::drive_write_enabled() {
+        return OpenMode::ReadWrite;
+    }
+    OpenMode::ReadOnly
+}
+
+fn write_mode_error() -> Option<&'static str> {
+    if let Some(catalog) = stored_catalog()
+        && (catalog.header_path.is_some() || catalog.forced)
+    {
+        return Some(RECOVERY_WRITE_MESSAGE);
+    }
+    if settings::drive_write_enabled() {
+        return None;
+    }
+    Some(READ_ONLY_WRITE_MESSAGE)
+}
+
+fn require_write_mode() -> bool {
+    let Some(message) = write_mode_error() else {
+        return true;
+    };
+    dialog::alert_default(message);
+    false
+}
+
+fn persist_project_selection() {
+    let Some(catalog) = stored_catalog() else {
+        return;
+    };
+    if catalog.path.as_os_str().is_empty() {
+        return;
+    }
+    if write_mode_error().is_some() {
+        return;
+    }
+    let Some(index) = choice_value_opt("project_name") else {
+        return;
+    };
+    if index >= catalog.projects.len() {
+        return;
+    }
+    let _ = set_last_project(&catalog.path, index + 1);
+}
+
+fn persist_song_selection() {
+    let Some(catalog) = stored_catalog() else {
+        return;
+    };
+    if catalog.path.as_os_str().is_empty() {
+        return;
+    }
+    if write_mode_error().is_some() {
+        return;
+    }
+    let Some(project_index) = choice_value_opt("project_name") else {
+        return;
+    };
+    let Some(project) = catalog.projects.get(project_index) else {
+        return;
+    };
+    let Some(song_index) = choice_value_opt("song_name") else {
+        return;
+    };
+    if song_index == 0 || song_index > project.songs.len() {
+        return;
+    }
+    let _ = set_last_song(&catalog.path, project_index + 1, song_index);
+}
+
+fn open_initial_catalog_with_options(
+    selection: &InitialSelection,
+    options: &Options,
+) -> Result<Option<DriveCatalog>, String> {
+    let Some(path) = selection.path() else {
+        return Ok(None);
+    };
+    let catalog_options = CatalogOpenOptions {
+        mode: selected_open_mode(),
+        header_path: options.header.clone(),
+        force: options.force,
+    };
+    match DriveCatalog::open_with_options(path, catalog_options) {
+        Ok(catalog) => {
+            settings::remember_image(&catalog.path);
+            Ok(Some(catalog))
+        }
+        Err(_) if selection.is_saved_image() && !options.force && options.header.is_none() => {
+            Ok(None)
+        }
+        Err(error) => Err(format!("Cannot open {}: {error}", path.display())),
+    }
+}
+
+fn build_window(catalog: &DriveCatalog) -> window::Window {
+    let mut fluid_layout = fluid_ui::HD24Layout::make_window();
+    fluid_setup::setup(&mut fluid_layout);
+    group::Group::set_current(None::<&group::Group>);
+
+    let mut main_window = window::Window::default().with_size(605, 530);
+    main_window.set_label("HD24connect");
+    main_window.set_id("main_window");
+    main_window.set_color(enums::Color::Light2);
+    main_window.begin();
+
+    let mut menu_bar = menu::MenuBar::default().with_pos(0, 0).with_size(640, 24);
+    menu_bar.set_id("main_menu_bar");
+    menu_bar.set_color(enums::Color::Light2);
+    add_menu_item(
+        &mut menu_bar,
+        "&File/&Detect HD24 drives",
+        menu::MenuFlag::MenuDivider,
+    );
+    add_menu_item(
+        &mut menu_bar,
+        "&File/&Open drive image...",
+        menu::MenuFlag::Normal,
+    );
+    add_menu_item(
+        &mut menu_bar,
+        "&File/&Save drive image...",
+        menu::MenuFlag::Normal,
+    );
+    add_menu_item(
+        &mut menu_bar,
+        "&File/&Catalog/&Export catalog...",
+        menu::MenuFlag::Normal,
+    );
+    add_menu_item(
+        &mut menu_bar,
+        "&File/&Catalog/&Print catalog",
+        menu::MenuFlag::MenuDivider,
+    );
+    add_menu_item(
+        &mut menu_bar,
+        "&File/&Mixer/&Save mixer settings to file,,,",
+        menu::MenuFlag::Normal,
+    );
+    add_menu_item(
+        &mut menu_bar,
+        "&File/&Mixer/&Load mixer settings from file...",
+        menu::MenuFlag::MenuDivider,
+    );
+    add_menu_item(
+        &mut menu_bar,
+        "&File/&Mixer/&Save mixer settings to HD24 drive,,,",
+        menu::MenuFlag::Inactive,
+    );
+    add_menu_item(
+        &mut menu_bar,
+        "&File/&Mixer/&Load mixer settings from HD24 drive...",
+        menu::MenuFlag::Inactive,
+    );
+    add_menu_item(
+        &mut menu_bar,
+        "&File/&Recovery",
+        menu::MenuFlag::Submenu | menu::MenuFlag::MenuDivider,
+    );
+    add_menu_item(
+        &mut menu_bar,
+        "&File/&Recovery/&Select device...",
+        menu::MenuFlag::Normal,
+    );
+    add_menu_item(
+        &mut menu_bar,
+        "&File/&Recovery/Load &header file...",
+        menu::MenuFlag::Normal,
+    );
+    add_menu_item(
+        &mut menu_bar,
+        "&File/&Recovery/&Create header file...",
+        menu::MenuFlag::Normal,
+    );
+    add_menu_item(
+        &mut menu_bar,
+        "&File/&Recovery/Recover song from &power failure",
+        menu::MenuFlag::Normal,
+    );
+    add_menu_item(
+        &mut menu_bar,
+        "&File/&Recovery/&Wavefix...",
+        menu::MenuFlag::Normal,
+    );
+    add_menu_item(&mut menu_bar, "&File/E&xit", menu::MenuFlag::Normal);
+    add_menu_item(
+        &mut menu_bar,
+        "&Tools/Alter &order of songs in project",
+        menu::MenuFlag::Submenu | menu::MenuFlag::MenuDivider,
+    );
+    add_menu_item(
+        &mut menu_bar,
+        "&Tools/Alter &order of songs in project/Sort &Alphabetically",
+        menu::MenuFlag::Normal,
+    );
+    add_menu_item(&mut menu_bar, "&Tools/&Options...", menu::MenuFlag::Normal);
+    add_menu_item(
+        &mut menu_bar,
+        "&Tools/Format...",
+        menu::MenuFlag::MenuDivider,
+    );
+    add_menu_item(&mut menu_bar, "&Help/&About", menu::MenuFlag::Normal);
+    add_menu_item(&mut menu_bar, "&Help/System &Info", menu::MenuFlag::Normal);
+    add_menu_item(&mut menu_bar, "&Help/Report a &Bug", menu::MenuFlag::Normal);
+    add_menu_item(
+        &mut menu_bar,
+        "&Help/Request a &Feature",
+        menu::MenuFlag::Normal,
+    );
+    add_menu_item(&mut menu_bar, "&Help/&Credits", menu::MenuFlag::Normal);
+
+    let mut tabs = group::Tabs::default().with_pos(0, 25).with_size(610, 485);
+    tabs.set_id("main_tabs");
+    tabs.begin();
+    fluid_setup::attach_drive(&mut fluid_layout, &mut tabs);
+    fluid_setup::attach_recorder(&mut fluid_layout, &mut tabs);
+    fluid_setup::attach_mixer(&mut fluid_layout, &mut tabs);
+    fluid_setup::attach_copy(&mut fluid_layout, &mut tabs);
+    fluid_setup::attach_to_hd24(&mut fluid_layout, &mut tabs);
+    let _ = tabs.set_value(&fluid_layout.tabDrive);
+    tabs.end();
+    tabs.set_callback(|_| update_snapshot());
+
+    add_status_bar();
+    main_window.end();
+    update_widgets(catalog);
+    main_window
+}
+
+#[allow(dead_code)]
+fn build_drive_tab() {
+    let mut drive_tab = group::Group::default()
+        .with_pos(0, 45)
+        .with_size(605, 465)
+        .with_label("Drive");
+    drive_tab.set_frame(enums::FrameType::UpBox);
+    drive_tab.set_color(enums::Color::Light2);
+    drive_tab.set_label_font(enums::Font::HelveticaBold);
+    drive_tab.set_label_size(12);
+    drive_tab.set_align(enums::Align::TopLeft);
+    drive_tab.begin();
+
+    let mut drive_name = menu::Choice::default()
+        .with_pos(155, 80)
+        .with_size(425, 20)
+        .with_label("Drive name:");
+    drive_name.set_id("drive_name");
+    drive_name.set_down_frame(enums::FrameType::BorderBox);
+    drive_name.set_label_size(12);
+    drive_name.set_text_size(12);
+
+    let mut fs_version = output::Output::default()
+        .with_pos(305, 105)
+        .with_size(50, 20)
+        .with_label("FS version:");
+    fs_version.set_id("drive_version");
+    fs_version.set_label_size(12);
+    fs_version.set_text_size(12);
+    fs_version.clear_visible_focus();
+
+    let mut projects = output::Output::default()
+        .with_pos(155, 105)
+        .with_size(70, 20)
+        .with_label("Number of projects:");
+    projects.set_id("drive_projects");
+    projects.set_label_size(12);
+    projects.set_text_size(12);
+    projects.clear_visible_focus();
+
+    let mut rename = button::Button::default()
+        .with_pos(510, 105)
+        .with_size(85, 20)
+        .with_label("Rename...");
+    rename.set_id("drive_rename");
+    rename.set_label_size(12);
+    rename.deactivate();
+    rename.set_tooltip("Rename the volume label on a writable drive image.");
+    rename.set_callback(|_| rename_drive());
+
+    let mut free_space = output::Output::default()
+        .with_pos(155, 130)
+        .with_size(140, 20)
+        .with_label("Free space preview:");
+    free_space.set_id("drive_free_space");
+    free_space.set_label_size(12);
+    free_space.set_text_size(12);
+    free_space.clear_visible_focus();
+
+    let mut rate = menu::Choice::default()
+        .with_pos(320, 130)
+        .with_size(85, 20)
+        .with_label("at ");
+    rate.set_id("drive_rate");
+    rate.set_down_frame(enums::FrameType::BorderBox);
+    rate.set_label_size(12);
+    rate.set_text_size(12);
+    for choice in RATE_CHOICES {
+        rate.add_choice(&choice.to_string());
+    }
+    rate.set_value(1);
+    rate.set_callback(|_| refresh_free_space());
+
+    let mut tracks = menu::Choice::default()
+        .with_pos(435, 130)
+        .with_size(75, 20)
+        .with_label("Hz, ");
+    tracks.set_id("drive_tracks");
+    tracks.set_down_frame(enums::FrameType::BorderBox);
+    tracks.set_label_size(12);
+    tracks.set_text_size(12);
+    for choice in TRACK_CHOICES {
+        tracks.add_choice(&choice.to_string());
+    }
+    tracks.set_value(5);
+    tracks.set_callback(|_| refresh_free_space());
+
+    let mut _tracks_label = fltk::frame::Frame::default()
+        .with_pos(510, 130)
+        .with_size(55, 20)
+        .with_label("tracks");
+    _tracks_label.set_label_size(12);
+    _tracks_label.set_align(enums::Align::Left | enums::Align::Inside);
+
+    let mut _drive_info = fltk::frame::Frame::default()
+        .with_pos(0, 58)
+        .with_size(5, 17)
+        .with_label("Drive information");
+    _drive_info.set_label_font(enums::Font::HelveticaBold);
+    _drive_info.set_label_size(12);
+    _drive_info.set_align(enums::Align::Right);
+
+    let mut catalog = text::TextDisplay::default()
+        .with_pos(5, 190)
+        .with_size(595, 310)
+        .with_label("Drive contents");
+    catalog.set_id("drive_catalog");
+    catalog.set_frame(enums::FrameType::DownBox);
+    catalog.set_label_font(enums::Font::HelveticaBold);
+    catalog.set_label_size(12);
+    catalog.set_align(enums::Align::TopLeft);
+    catalog.set_text_font(enums::Font::Courier);
+    catalog.set_text_size(12);
+    catalog.set_scrollbar_align(enums::Align::Right);
+    catalog.set_buffer(Some(text::TextBuffer::default()));
+
+    let mut delete_image = button::Button::default()
+        .with_pos(455, 105)
+        .with_size(55, 20)
+        .with_label("Delete");
+    delete_image.set_id("drive_delete_image");
+    delete_image.set_label_size(12);
+    delete_image.deactivate();
+    delete_image.set_tooltip("Requires write support (not ported yet).");
+
+    let mut new_image = button::Button::default()
+        .with_pos(360, 105)
+        .with_size(95, 20)
+        .with_label("New Image...");
+    new_image.set_id("drive_new_image");
+    new_image.set_label_size(12);
+    new_image.deactivate();
+    new_image.set_tooltip("Create and open a new smart drive image.");
+    new_image.set_callback(|_| create_new_image_ui());
+
+    let mut _write_protected_note = fltk::frame::Frame::default()
+        .with_pos(235, 175)
+        .with_size(365, 15)
+        .with_label("Songs marked * are write-protected.");
+    _write_protected_note.set_label_font(enums::Font::HelveticaBold);
+    _write_protected_note.set_label_size(12);
+    _write_protected_note.set_align(enums::Align::Right | enums::Align::Inside);
+
+    let mut drive_help = button::Button::default()
+        .with_pos(580, 80)
+        .with_size(20, 20)
+        .with_label("?");
+    drive_help.set_frame(enums::FrameType::FlatBox);
+    drive_help.set_down_frame(enums::FrameType::FlatBox);
+    drive_help.set_color(enums::Color::Selection);
+    drive_help.set_selection_color(enums::Color::Selection);
+    drive_help.set_label_font(enums::Font::HelveticaBold);
+    drive_help.set_label_size(11);
+    drive_help.set_label_color(enums::Color::Background2);
+    drive_help.set_tooltip("Click here for more information about the drive.");
+    drive_help.set_callback(|_| {
+        dialog::alert_default(
+            "The Drive tab shows the drive name, file-system version, project count,\n\
+             free-space estimate and complete song catalog.",
+        );
+    });
+
+    let mut _safety_label = fltk::frame::Frame::default()
+        .with_pos(35, 155)
+        .with_size(120, 20)
+        .with_label("Drive safety:");
+    _safety_label.set_label_size(12);
+    _safety_label.set_align(enums::Align::Right | enums::Align::Inside);
+
+    let access_mode = group::Group::default().with_pos(55, 150).with_size(510, 25);
+    access_mode.begin();
+
+    let mut readonly = button::RadioRoundButton::default()
+        .with_pos(155, 155)
+        .with_size(100, 20)
+        .with_label("Read only");
+    readonly.set_down_frame(enums::FrameType::RoundDownBox);
+    readonly.set_label_size(12);
+    readonly.toggle(true);
+
+    let mut readwrite = button::RadioRoundButton::default()
+        .with_pos(255, 155)
+        .with_size(100, 20)
+        .with_label("Read/write");
+    readwrite.set_down_frame(enums::FrameType::RoundDownBox);
+    readwrite.set_label_size(12);
+    readwrite.deactivate();
+    readwrite.set_tooltip("Allow metadata writes to the selected image or physical drive.");
+
+    let mut safety_help = button::Button::default()
+        .with_pos(355, 155)
+        .with_size(20, 20)
+        .with_label("?");
+    safety_help.set_frame(enums::FrameType::FlatBox);
+    safety_help.set_color(enums::Color::Selection);
+    safety_help.set_label_font(enums::Font::HelveticaBold);
+    safety_help.set_label_size(11);
+    safety_help.set_label_color(enums::Color::Background2);
+    safety_help.set_tooltip("Click here for more information about drive safety.");
+    safety_help.set_callback(|_| {
+        dialog::alert_default(
+            "Read only opens the selected image or drive without write access.\n\
+             Read/write permits metadata and song-length writes; a failed\n\
+             physical-drive write open falls back to read-only.",
+        );
+    });
+
+    access_mode.end();
+    drive_tab.end();
+}
+
+#[allow(dead_code)]
+fn build_project_song_tab() {
+    let mut tab = group::Group::default()
+        .with_pos(0, 45)
+        .with_size(605, 465)
+        .with_label("Project/Song");
+    tab.set_frame(enums::FrameType::UpBox);
+    tab.set_color(enums::Color::Light2);
+    tab.set_label_font(enums::Font::HelveticaBold);
+    tab.set_label_size(12);
+    tab.set_align(enums::Align::TopLeft);
+    tab.begin();
+
+    let mut project_name = menu::Choice::default()
+        .with_pos(155, 80)
+        .with_size(440, 20)
+        .with_label("Project name:");
+    project_name.set_id("project_name");
+    project_name.set_down_frame(enums::FrameType::BorderBox);
+    project_name.set_label_size(12);
+    project_name.set_text_size(12);
+    project_name.set_callback(|_| refresh_song_choice());
+
+    let mut project_songs = output::Output::default()
+        .with_pos(155, 105)
+        .with_size(85, 20)
+        .with_label("Number of songs:");
+    project_songs.set_id("project_songs");
+    project_songs.set_label_size(12);
+    project_songs.set_text_size(12);
+    project_songs.clear_visible_focus();
+
+    let mut song_name = menu::Choice::default()
+        .with_pos(155, 155)
+        .with_size(440, 20)
+        .with_label("Song name:");
+    song_name.set_id("song_name");
+    song_name.set_down_frame(enums::FrameType::BorderBox);
+    song_name.set_label_size(12);
+    song_name.set_text_size(12);
+    song_name.set_callback(|_| refresh_song_info());
+
+    let mut song_tracks = output::Output::default()
+        .with_pos(155, 180)
+        .with_size(90, 20)
+        .with_label("Number of tracks:");
+    song_tracks.set_id("song_tracks");
+    song_tracks.set_label_size(12);
+    song_tracks.set_text_size(12);
+    song_tracks.clear_visible_focus();
+
+    let mut song_duration = output::Output::default()
+        .with_pos(155, 205)
+        .with_size(90, 20)
+        .with_label("Duration:");
+    song_duration.set_id("song_duration");
+    song_duration.set_label_size(12);
+    song_duration.set_text_size(12);
+    song_duration.clear_visible_focus();
+
+    let mut song_sample_rate = output::Output::default()
+        .with_pos(155, 230)
+        .with_size(90, 20)
+        .with_label("Sample rate:");
+    song_sample_rate.set_id("song_sample_rate");
+    song_sample_rate.set_label_size(12);
+    song_sample_rate.set_text_size(12);
+    song_sample_rate.clear_visible_focus();
+
+    let mut song_bit_depth = output::Output::default()
+        .with_pos(155, 255)
+        .with_size(90, 20)
+        .with_label("Bit depth:");
+    song_bit_depth.set_id("song_bit_depth");
+    song_bit_depth.set_label_size(12);
+    song_bit_depth.set_text_size(12);
+    song_bit_depth.clear_visible_focus();
+
+    let mut locate_points = menu::Choice::default()
+        .with_pos(155, 280)
+        .with_size(215, 20)
+        .with_label("Locate points:");
+    locate_points.set_id("song_locate_points");
+    locate_points.set_down_frame(enums::FrameType::BorderBox);
+    locate_points.set_label_size(12);
+    locate_points.set_text_size(12);
+    locate_points.deactivate();
+
+    disabled_button(
+        155,
+        300,
+        175,
+        20,
+        "Go",
+        "song_go_locate",
+        "Transport support is not ported yet.",
+    );
+
+    let mut write_protected = button::CheckButton::default()
+        .with_pos(155, 320)
+        .with_size(20, 25)
+        .with_label("Song is write protected");
+    write_protected.set_id("song_write_protected");
+    write_protected.set_down_frame(enums::FrameType::DownBox);
+    write_protected.set_label_size(12);
+    write_protected.set_align(enums::Align::Right);
+    write_protected.set_callback(|_| update_song_write_protection());
+    write_protected.deactivate();
+
+    let mut song_messages = output::Output::default()
+        .with_pos(155, 345)
+        .with_size(440, 40)
+        .with_label("Recovery messages:");
+    song_messages.set_id("song_messages");
+    song_messages.set_label_size(12);
+    song_messages.set_text_size(12);
+    song_messages.clear_visible_focus();
+
+    let mut project_rename = button::Button::default()
+        .with_pos(510, 105)
+        .with_size(85, 20)
+        .with_label("Rename...");
+    project_rename.set_id("project_rename");
+    project_rename.set_label_size(12);
+    project_rename.deactivate();
+    project_rename.set_tooltip("Rename the selected project.");
+    project_rename.set_callback(|_| rename_project());
+
+    let mut project_delete = button::Button::default()
+        .with_pos(455, 105)
+        .with_size(55, 20)
+        .with_label("Delete");
+    project_delete.set_id("project_delete");
+    project_delete.set_label_size(12);
+    project_delete.deactivate();
+    project_delete.set_tooltip("Delete the selected empty project.");
+    project_delete.set_callback(|_| delete_project_ui());
+
+    let mut project_create = button::Button::default()
+        .with_pos(360, 105)
+        .with_size(95, 20)
+        .with_label("New Project...");
+    project_create.set_id("project_create");
+    project_create.set_label_size(12);
+    project_create.deactivate();
+    project_create.set_tooltip("Create a new empty project.");
+    project_create.set_callback(|_| create_project_ui());
+
+    let mut song_rename = button::Button::default()
+        .with_pos(510, 180)
+        .with_size(85, 20)
+        .with_label("Rename...");
+    song_rename.set_id("song_rename");
+    song_rename.set_label_size(12);
+    song_rename.deactivate();
+    song_rename.set_tooltip("Rename the selected song.");
+    song_rename.set_callback(|_| rename_song());
+
+    let mut song_delete = button::Button::default()
+        .with_pos(455, 180)
+        .with_size(55, 20)
+        .with_label("Delete");
+    song_delete.set_id("song_delete");
+    song_delete.set_label_size(12);
+    song_delete.deactivate();
+    song_delete.set_tooltip("Delete the selected empty song.");
+    song_delete.set_callback(|_| delete_song_ui());
+
+    let mut song_create = button::Button::default()
+        .with_pos(360, 180)
+        .with_size(95, 20)
+        .with_label("New Song...");
+    song_create.set_id("song_create");
+    song_create.set_label_size(12);
+    song_create.deactivate();
+    song_create.set_tooltip("Create a new empty song.");
+    song_create.set_callback(|_| create_song_ui());
+
+    disabled_button(
+        370,
+        280,
+        85,
+        20,
+        "Edit...",
+        "song_edit_locate",
+        "Requires write support (not ported yet).",
+    );
+
+    disabled_button(
+        460,
+        280,
+        60,
+        20,
+        "Save...",
+        "song_save_locate",
+        "Locate-point file support is not ported yet.",
+    );
+
+    disabled_button(
+        520,
+        280,
+        60,
+        20,
+        "Load...",
+        "song_load_locate",
+        "Locate-point file support is not ported yet.",
+    );
+
+    let mut _project_info = fltk::frame::Frame::default()
+        .with_pos(0, 58)
+        .with_size(5, 17)
+        .with_label("Project information");
+    _project_info.set_label_font(enums::Font::HelveticaBold);
+    _project_info.set_label_size(12);
+    _project_info.set_align(enums::Align::Right);
+
+    let mut _song_info = fltk::frame::Frame::default()
+        .with_pos(0, 138)
+        .with_size(5, 17)
+        .with_label("Song information");
+    _song_info.set_label_font(enums::Font::HelveticaBold);
+    _song_info.set_label_size(12);
+    _song_info.set_align(enums::Align::Right);
+
+    let mut _hz = fltk::frame::Frame::default()
+        .with_pos(245, 230)
+        .with_size(19, 20)
+        .with_label("Hz");
+    _hz.set_label_size(12);
+    _hz.set_align(enums::Align::Left | enums::Align::Inside);
+
+    let mut _duration_hint = fltk::frame::Frame::default()
+        .with_pos(245, 205)
+        .with_size(195, 20)
+        .with_label("hours:minutes:seconds.frames");
+    _duration_hint.set_label_size(12);
+    _duration_hint.set_align(enums::Align::Left | enums::Align::Inside);
+
+    let mut song_help = button::Button::default()
+        .with_pos(580, 280)
+        .with_size(20, 20)
+        .with_label("?");
+    song_help.set_frame(enums::FrameType::FlatBox);
+    song_help.set_down_frame(enums::FrameType::FlatBox);
+    song_help.set_color(enums::Color::Selection);
+    song_help.set_selection_color(enums::Color::Selection);
+    song_help.set_label_font(enums::Font::HelveticaBold);
+    song_help.set_label_size(11);
+    song_help.set_label_color(enums::Color::Background2);
+    song_help.set_tooltip("Click here for more information about the song.");
+    song_help.set_callback(|_| {
+        dialog::alert_default(
+            "The Project/Song tab shows project and song metadata read from the drive.\n\
+             Editing songs and locate points requires write support.",
+        );
+    });
+
+    tab.end();
+}
+
+#[allow(dead_code)]
+fn build_copy_to_pc_tab() {
+    let mut tab = group::Group::default()
+        .with_pos(0, 45)
+        .with_size(605, 465)
+        .with_label("Copy to PC");
+    tab.set_frame(enums::FrameType::UpBox);
+    tab.set_color(enums::Color::Light2);
+    tab.set_label_font(enums::Font::HelveticaBold);
+    tab.set_label_size(12);
+    tab.set_align(enums::Align::TopLeft);
+    tab.begin();
+
+    let mut source = output::Output::default()
+        .with_pos(130, 55)
+        .with_size(450, 20)
+        .with_label("Transfer source:");
+    source.set_id("copy_source");
+    source.set_label_size(12);
+    source.set_text_size(12);
+    source.clear_visible_focus();
+
+    let mut track_label = fltk::frame::Frame::default()
+        .with_pos(10, 92)
+        .with_size(70, 20)
+        .with_label("Tracks:");
+    track_label.set_label_size(12);
+    track_label.set_align(enums::Align::Right | enums::Align::Inside);
+
+    for index in 0..MAX_TRACKS {
+        let gap = if index >= 16 { 12 } else { 0 };
+        let mut led = fltk::frame::Frame::default()
+            .with_pos(85 + index as i32 * 20 + gap, 80)
+            .with_size(20, 14)
+            .with_label(&format!("{:02}", index + 1));
+        led.set_frame(enums::FrameType::FlatBox);
+        led.set_color(enums::Color::Light2);
+        led.set_label_size(12);
+        led.set_align(enums::Align::Center | enums::Align::Inside);
+    }
+
+    let mut invert = button::Button::default()
+        .with_pos(10, 112)
+        .with_size(65, 20)
+        .with_label("Invert");
+    invert.set_id("copy_invert_tracks");
+    invert.set_label_size(12);
+    invert.set_tooltip("Invert the current track selection.");
+    invert.set_callback(|_| set_copy_tracks(&TrackSelection::Invert));
+
+    for index in 0..MAX_TRACKS {
+        let gap = if index >= 16 { 12 } else { 0 };
+        let x = 85 + index as i32 * 20 + gap;
+        let mut checkbox = button::CheckButton::default()
+            .with_pos(x, 92)
+            .with_size(20, 20);
+        let id = format!("copy_track_{:02}", index + 1);
+        checkbox.set_id(&id);
+        checkbox.set_checked(true);
+        checkbox.set_tooltip(&format!("Copy logical track {}.", index + 1));
+    }
+
+    let mut mix_left = button::CheckButton::default()
+        .with_pos(85, 115)
+        .with_size(20, 20)
+        .with_label("Mixer Left");
+    mix_left.set_id("copy_mix_left");
+    mix_left.set_label_size(12);
+    mix_left.set_align(enums::Align::Left);
+    mix_left.set_tooltip("Export the mixer stereo master instead of separate tracks.");
+    mix_left.set_callback(|_| refresh_copy_mix_state());
+
+    let mut mix_right = button::CheckButton::default()
+        .with_pos(105, 115)
+        .with_size(20, 20)
+        .with_label("Right");
+    mix_right.set_id("copy_mix_right");
+    mix_right.set_label_size(12);
+    mix_right.set_align(enums::Align::Right);
+    mix_right.set_tooltip("Export the mixer stereo master instead of separate tracks.");
+    mix_right.set_callback(|_| refresh_copy_mix_state());
+
+    let mut from = menu::Choice::default()
+        .with_pos(265, 115)
+        .with_size(105, 20)
+        .with_label("From:");
+    from.set_id("copy_from");
+    from.set_down_frame(enums::FrameType::BorderBox);
+    from.set_label_size(12);
+    from.set_text_size(12);
+    from.deactivate();
+
+    let mut to = menu::Choice::default()
+        .with_pos(395, 115)
+        .with_size(105, 20)
+        .with_label("To:");
+    to.set_id("copy_to");
+    to.set_down_frame(enums::FrameType::BorderBox);
+    to.set_label_size(12);
+    to.set_text_size(12);
+    to.deactivate();
+
+    let mut range_button = button::Button::default()
+        .with_pos(505, 115)
+        .with_size(80, 20)
+        .with_label("Range...");
+    range_button.set_id("copy_range_dialog");
+    range_button.set_label_size(12);
+    range_button.set_tooltip("Open the FLUID-generated range dialog.");
+    range_button.set_callback(|_| open_range_dialog());
+
+    let mut target_label = fltk::frame::Frame::default()
+        .with_pos(10, 153)
+        .with_size(305, 17)
+        .with_label("Transfer target:");
+    target_label.set_label_font(enums::Font::HelveticaBold);
+    target_label.set_label_size(12);
+
+    let mut directory = input::Input::default()
+        .with_pos(85, 175)
+        .with_size(415, 20)
+        .with_label("Project dir:");
+    directory.set_id("copy_project_dir");
+    directory.set_label_size(12);
+    directory.set_text_size(12);
+    directory.set_value(".");
+
+    let mut browse = button::Button::default()
+        .with_pos(505, 175)
+        .with_size(85, 20)
+        .with_label("Browse...");
+    browse.set_id("copy_browse");
+    browse.set_label_size(12);
+    browse.set_tooltip("Choose the directory that receives the WAV files.");
+    browse.set_callback(|_| choose_copy_directory());
+
+    let mut format = menu::Choice::default()
+        .with_pos(85, 200)
+        .with_size(160, 20)
+        .with_label("File format:");
+    format.set_id("copy_format");
+    format.set_down_frame(enums::FrameType::BorderBox);
+    format.set_label_size(12);
+    format.set_text_size(12);
+    for choice in CopyFormat::ALL {
+        format.add_choice(choice.description());
+    }
+    format.set_value(1);
+
+    let mut custom_rate = button::CheckButton::default()
+        .with_pos(10, 345)
+        .with_size(20, 20)
+        .with_label("Stamp files with a custom sample rate");
+    custom_rate.set_id("copy_custom_rate");
+    custom_rate.set_label_size(12);
+    custom_rate.set_align(enums::Align::Right);
+    custom_rate.set_callback(|_| refresh_copy_rate_state());
+
+    let mut rate_choice = menu::Choice::default()
+        .with_pos(105, 370)
+        .with_size(295, 20)
+        .with_label("Sample rate:");
+    rate_choice.set_id("copy_ratechoice");
+    rate_choice.set_down_frame(enums::FrameType::BorderBox);
+    rate_choice.set_label_size(12);
+    rate_choice.set_text_size(12);
+    for rate in RATE_CHOICES {
+        rate_choice.add_choice(&rate.to_string());
+    }
+    rate_choice.add_choice("user");
+    rate_choice.set_value(1);
+    rate_choice.set_callback(|_| {
+        let value = choice_value("copy_ratechoice") as usize;
+        if let Some(rate) = RATE_CHOICES.get(value) {
+            set_input("copy_sample_rate", &rate.to_string());
+        }
+    });
+
+    let mut stamp_rate = input::Input::default()
+        .with_pos(425, 370)
+        .with_size(120, 20)
+        .with_label("Hz");
+    stamp_rate.set_id("copy_sample_rate");
+    stamp_rate.set_label_size(12);
+    stamp_rate.set_text_size(12);
+    stamp_rate.set_value("48000");
+    stamp_rate.deactivate();
+
+    let mut rate_help = button::Button::default()
+        .with_pos(400, 370)
+        .with_size(20, 20)
+        .with_label("?");
+    rate_help.set_frame(enums::FrameType::FlatBox);
+    rate_help.set_down_frame(enums::FrameType::FlatBox);
+    rate_help.set_color(enums::Color::Selection);
+    rate_help.set_selection_color(enums::Color::Selection);
+    rate_help.set_label_font(enums::Font::HelveticaBold);
+    rate_help.set_label_size(11);
+    rate_help.set_label_color(enums::Color::Background2);
+    rate_help.set_tooltip("Click here for an explanation about sample rate stamping.");
+    rate_help.set_callback(|_| {
+        dialog::alert_default(
+            "A custom rate changes only the WAV header; audio is not resampled. Mixdown files \
+             use the source song's rate.",
+        );
+    });
+
+    let mut options_label = fltk::frame::Frame::default()
+        .with_pos(10, 243)
+        .with_size(305, 17)
+        .with_label("Transfer options:");
+    options_label.set_frame(enums::FrameType::FlatBox);
+    options_label.set_color(enums::Color::Light2);
+    options_label.set_label_font(enums::Font::HelveticaBold);
+    options_label.set_label_size(12);
+    options_label.set_align(enums::Align::Left | enums::Align::Inside);
+
+    let mut autosplit = button::CheckButton::default()
+        .with_pos(10, 265)
+        .with_size(20, 20)
+        .with_label("Automatically limit size of exported files");
+    autosplit.set_id("copy_autosplit");
+    autosplit.set_frame(enums::FrameType::FlatBox);
+    autosplit.set_color(enums::Color::Light2);
+    autosplit.set_label_size(12);
+    autosplit.set_align(enums::Align::Right);
+    autosplit.set_checked(true);
+    autosplit.set_callback(|_| refresh_copy_split_state());
+
+    let mut split_choice = menu::Choice::default()
+        .with_pos(105, 290)
+        .with_size(295, 20)
+        .with_label("Split every:");
+    split_choice.set_id("copy_split_choice");
+    split_choice.set_down_frame(enums::FrameType::BorderBox);
+    split_choice.set_label_size(12);
+    split_choice.set_text_size(12);
+    for label in SPLIT_LABELS {
+        split_choice.add_choice(label);
+    }
+    split_choice.set_value(2);
+    split_choice.set_callback(|_| refresh_copy_split_state());
+
+    let mut split_bytes = input::Input::default()
+        .with_pos(425, 290)
+        .with_size(120, 20)
+        .with_label("bytes");
+    split_bytes.set_id("copy_split_bytes");
+    split_bytes.set_label_size(12);
+    split_bytes.set_text_size(12);
+    split_bytes.set_align(enums::Align::Right);
+    split_bytes.set_value(&DEFAULT_SPLIT_BYTES.to_string());
+    split_bytes.deactivate();
+
+    let mut split_help = button::Button::default()
+        .with_pos(400, 290)
+        .with_size(20, 20)
+        .with_label("?");
+    split_help.set_frame(enums::FrameType::FlatBox);
+    split_help.set_down_frame(enums::FrameType::FlatBox);
+    split_help.set_color(enums::Color::Selection);
+    split_help.set_selection_color(enums::Color::Selection);
+    split_help.set_label_font(enums::Font::HelveticaBold);
+    split_help.set_label_size(11);
+    split_help.set_label_color(enums::Color::Background2);
+    split_help.set_tooltip("Click here for an explanation about file splitting.");
+    split_help.set_callback(|_| {
+        dialog::alert_default(
+            "Splitting is approximate: parts end on audio-block boundaries. Use a size \
+             larger than one block; the byte value counts audio data, not WAV headers.",
+        );
+    });
+
+    let mut split_hint = fltk::frame::Frame::default()
+        .with_pos(30, 318)
+        .with_size(550, 17)
+        .with_label(
+            "Note: The actual file size will be a rough approximation of the requested split size.",
+        );
+    split_hint.set_frame(enums::FrameType::FlatBox);
+    split_hint.set_color(enums::Color::Light2);
+    split_hint.set_label_font(enums::Font::HelveticaItalic);
+    split_hint.set_label_size(12);
+    split_hint.set_align(enums::Align::Left | enums::Align::Inside);
+
+    let mut transfer = button::Button::default()
+        .with_pos(520, 430)
+        .with_size(80, 20)
+        .with_label("Transfer");
+    transfer.set_id("copy_transfer");
+    transfer.set_label_size(12);
+    transfer.set_tooltip("Export the selected tracks to WAV files.");
+    transfer.deactivate();
+    transfer.set_callback(|_| copy_to_pc_ui());
+
+    let mut help = button::Button::default()
+        .with_pos(580, 430)
+        .with_size(20, 20)
+        .with_label("?");
+    help.set_frame(enums::FrameType::FlatBox);
+    help.set_down_frame(enums::FrameType::FlatBox);
+    help.set_color(enums::Color::Selection);
+    help.set_selection_color(enums::Color::Selection);
+    help.set_label_font(enums::Font::HelveticaBold);
+    help.set_label_size(11);
+    help.set_label_color(enums::Color::Background2);
+    help.set_tooltip("Click here for more information about Copy to PC.");
+    help.set_callback(|_| {
+        dialog::alert_default(
+            "Copy to PC exports one mono WAV file per selected track, or a 32-bit float \
+             stereo WAV when a Mixer checkbox is selected. Use the Project/Song tab to choose \
+             the source. Splitting adds '_partN' before the extension; '<pn>', '<sn>', '<s#>', \
+             '<t#>', '<vol>' and '<time>' are available in the filename template.",
+        );
+    });
+
+    tab.end();
+}
+
+fn copy_source_label(catalog: &DriveCatalog) -> String {
+    if catalog.path.as_os_str().is_empty() {
+        return "(No drive selected)".to_owned();
+    }
+    let project_index = choice_value("project_name").max(0) as usize;
+    let Some(project) = catalog.projects.get(project_index) else {
+        return "(No project selected)".to_owned();
+    };
+    let song_value = choice_value("song_name");
+    if song_value <= 0 {
+        return "(All songs in the current project)".to_owned();
+    }
+    project.songs.get((song_value - 1) as usize).map_or_else(
+        || "(No song selected)".to_owned(),
+        |song| format!("{} / {}", project.name, song.name),
+    )
+}
+
+fn refresh_copy_source() {
+    let catalog = stored_catalog();
+    let label = catalog
+        .as_ref()
+        .map_or_else(|| "(No drive selected)".to_owned(), copy_source_label);
+    set_output("copy_source", &label);
+    let active = catalog
+        .is_some_and(|value| !value.path.as_os_str().is_empty() && !value.projects.is_empty());
+    set_button_active("copy_transfer", active);
+    refresh_copy_range();
+}
+
+fn copy_range_points(song: &SongCatalog) -> Vec<(String, u32)> {
+    let mut points = Vec::new();
+    if song.locate_point_wamples.first().copied() != Some(0) {
+        points.push(("START".to_owned(), 0));
+    }
+    for (label, wample) in song.locate_points.iter().zip(&song.locate_point_wamples) {
+        points.push((label.clone(), *wample));
+    }
+    points
+}
+
+fn selected_copy_range_points() -> Vec<(String, u32)> {
+    stored_catalog()
+        .and_then(|catalog| {
+            let project_index = choice_value("project_name").max(0) as usize;
+            let song_value = choice_value("song_name");
+            if song_value <= 0 {
+                return None;
+            }
+            catalog
+                .projects
+                .get(project_index)
+                .and_then(|project| project.songs.get((song_value - 1) as usize))
+                .map(copy_range_points)
+        })
+        .unwrap_or_default()
+}
+
+fn refresh_copy_range() {
+    let (Some(mut from), Some(mut to)) = (
+        app::widget_from_id::<menu::Choice>("copy_from"),
+        app::widget_from_id::<menu::Choice>("copy_to"),
+    ) else {
+        return;
+    };
+    from.clear();
+    to.clear();
+    let points = selected_copy_range_points();
+    if points.is_empty() {
+        from.deactivate();
+        to.deactivate();
+        return;
+    }
+    for (label, _) in &points {
+        from.add_choice(label);
+        to.add_choice(label);
+    }
+    from.activate();
+    to.activate();
+    from.set_value(0);
+    to.set_value((points.len() - 1) as i32);
+}
+
+fn selected_copy_range() -> (Option<u32>, Option<u32>) {
+    let points = selected_copy_range_points();
+    if points.is_empty() {
+        return (None, None);
+    }
+    let selected = |id: &str| {
+        let widget = app::widget_from_id::<menu::Choice>(id)?;
+        if !widget.active() || widget.value() < 0 {
+            return None;
+        }
+        points
+            .get(widget.value() as usize)
+            .map(|(_, wample)| *wample)
+    };
+    (selected("copy_from"), selected("copy_to"))
+}
+
+fn open_range_dialog() {
+    let mut dialog = fluid_ui::dialog_fromto::make_window();
+    let points = selected_copy_range_points();
+    if points.is_empty() {
+        dialog.rangewindow.hide();
+        set_output("status_message", "No locate points for range selection");
+        return;
+    }
+    for (label, _) in &points {
+        dialog.fromloc.add_choice(label);
+        dialog.toloc.add_choice(label);
+    }
+    dialog.fromloc.set_value(choice_value("copy_from").max(0));
+    dialog.toloc.set_value(choice_value("copy_to").max(0));
+
+    let mut rangewindow = dialog.rangewindow.clone();
+    let fromloc = dialog.fromloc.clone();
+    let toloc = dialog.toloc.clone();
+    dialog.button_ok.set_callback(move |_| {
+        if let (Some(mut from), Some(mut to)) = (
+            app::widget_from_id::<menu::Choice>("copy_from"),
+            app::widget_from_id::<menu::Choice>("copy_to"),
+        ) {
+            from.set_value(fromloc.value());
+            to.set_value(toloc.value());
+        }
+        rangewindow.hide();
+    });
+    let mut rangewindow_cancel = dialog.rangewindow.clone();
+    dialog
+        .button_cancel
+        .set_callback(move |_| rangewindow_cancel.hide());
+}
+
+fn selected_copy_tracks() -> Vec<bool> {
+    (0..MAX_TRACKS)
+        .map(|index| {
+            let id = format!("copy_track_{:02}", index + 1);
+            app::widget_from_id::<button::CheckButton>(&id).is_some_and(|widget| widget.value())
+        })
+        .collect()
+}
+
+fn set_copy_tracks(selection: &TrackSelection) {
+    let invert = matches!(selection, TrackSelection::Invert);
+    let selected: Vec<bool> = match selection {
+        TrackSelection::All => vec![true; MAX_TRACKS],
+        TrackSelection::None => vec![false; MAX_TRACKS],
+        TrackSelection::Invert => Vec::new(),
+        TrackSelection::List(numbers) => {
+            let mut values = vec![false; MAX_TRACKS];
+            for number in numbers {
+                let index = number.saturating_sub(1) as usize;
+                if let Some(value) = values.get_mut(index) {
+                    *value = true;
+                }
+            }
+            values
+        }
+    };
+    for index in 0..MAX_TRACKS {
+        let id = format!("copy_track_{:02}", index + 1);
+        let Some(mut widget) = app::widget_from_id::<button::CheckButton>(&id) else {
+            continue;
+        };
+        let value = if invert {
+            !widget.value()
+        } else {
+            selected.get(index).copied().unwrap_or(false)
+        };
+        widget.set_value(value);
+    }
+}
+
+fn refresh_copy_split_state() {
+    let enabled = app::widget_from_id::<button::CheckButton>("copy_autosplit")
+        .is_some_and(|widget| widget.value());
+    if let Some(mut choice) = app::widget_from_id::<menu::Choice>("copy_split_choice") {
+        if enabled {
+            choice.activate();
+        } else {
+            choice.deactivate();
+        }
+    }
+    let user_defined = enabled
+        && app::widget_from_id::<menu::Choice>("copy_split_choice")
+            .is_some_and(|widget| widget.value() == USER_SPLIT_INDEX);
+    if let Some(mut input) = app::widget_from_id::<input::Input>("copy_split_bytes") {
+        if user_defined {
+            input.activate();
+        } else {
+            input.deactivate();
+        }
+    }
+}
+
+fn refresh_copy_mix_state() {
+    let mixed = ["copy_mix_left", "copy_mix_right"].iter().any(|id| {
+        app::widget_from_id::<button::CheckButton>(id).is_some_and(|widget| widget.value())
+    });
+    for index in 0..MAX_TRACKS {
+        let id = format!("copy_track_{:02}", index + 1);
+        if let Some(mut widget) = app::widget_from_id::<button::CheckButton>(&id) {
+            if mixed {
+                widget.deactivate();
+            } else {
+                widget.activate();
+            }
+        }
+    }
+    if let Some(mut widget) = app::widget_from_id::<button::Button>("copy_invert_tracks") {
+        if mixed {
+            widget.deactivate();
+        } else {
+            widget.activate();
+        }
+    }
+    if let Some(mut widget) = app::widget_from_id::<menu::Choice>("copy_format") {
+        if mixed {
+            widget.deactivate();
+        } else {
+            widget.activate();
+        }
+    }
+}
+
+fn set_copy_split(bytes: Option<u64>) {
+    if let Some(mut widget) = app::widget_from_id::<button::CheckButton>("copy_autosplit") {
+        widget.set_value(bytes.is_some());
+    }
+    let size = bytes.unwrap_or(DEFAULT_SPLIT_BYTES);
+    if let Some(mut choice) = app::widget_from_id::<menu::Choice>("copy_split_choice") {
+        let index = SPLIT_SIZES
+            .iter()
+            .position(|value| *value == size)
+            .map_or(USER_SPLIT_INDEX, |position| position as i32);
+        choice.set_value(index);
+    }
+    set_input("copy_split_bytes", &size.to_string());
+    refresh_copy_split_state();
+}
+
+fn set_copy_mix(selection: MixdownSelection) {
+    let (left, right) = match selection {
+        MixdownSelection::None => (false, false),
+        MixdownSelection::Left => (true, false),
+        MixdownSelection::Right => (false, true),
+        MixdownSelection::Both => (true, true),
+    };
+    if let Some(mut widget) = app::widget_from_id::<button::CheckButton>("copy_mix_left") {
+        widget.set_value(left);
+    }
+    if let Some(mut widget) = app::widget_from_id::<button::CheckButton>("copy_mix_right") {
+        widget.set_value(right);
+    }
+    refresh_copy_mix_state();
+}
+
+fn refresh_copy_rate_state() {
+    let checked = app::widget_from_id::<button::CheckButton>("copy_custom_rate")
+        .is_some_and(|widget| widget.value());
+    if let Some(mut input) = app::widget_from_id::<input::Input>("copy_sample_rate") {
+        if checked {
+            input.activate();
+        } else {
+            input.deactivate();
+        }
+    }
+}
+
+fn input_value(id: &str) -> String {
+    app::widget_from_id::<input::Input>(id).map_or_else(String::new, |widget| widget.value())
+}
+
+fn set_input(id: &str, value: &str) {
+    if let Some(mut widget) = app::widget_from_id::<input::Input>(id) {
+        widget.set_value(value);
+    }
+}
+
+fn update_project_dir_from_widget() {
+    let normalized = normalize_directory_path(&input_value("copy_project_dir"));
+    set_input("copy_project_dir", &normalized);
+    settings::remember_project_dir(&normalized);
+}
+
+fn go_to_locate_point() {
+    let Some((_catalog, _project_index, _song_index, song)) = selected_song("seek to locate point")
+    else {
+        return;
+    };
+    let Some(index) = choice_value_opt("song_locate_points") else {
+        return;
+    };
+    let Some(wample) = song.locate_point_wamples.get(index).copied() else {
+        set_output(
+            "status_message",
+            "The selected locate point has no position.",
+        );
+        return;
+    };
+    apply_recorder_command(RecorderCommand::Seek(wample));
+}
+
+fn update_locate_controls() {
+    let active =
+        choice_value_opt("song_locate_points").is_some_and(|index| index < LOCATE_POINT_COUNT);
+    set_button_active("song_edit_locate", active);
+}
+
+fn edit_locate_point_ui() {
+    let Some((catalog, project_index, song_index, song)) = selected_song("edit locate point")
+    else {
+        return;
+    };
+    let Some(locate_index) = choice_value_opt("song_locate_points") else {
+        return;
+    };
+    if locate_index >= LOCATE_POINT_COUNT {
+        return;
+    }
+    if song.write_protected {
+        dialog::alert_default("The selected song is write protected.");
+        return;
+    }
+    let wamples = song
+        .locate_point_wamples
+        .get(locate_index)
+        .copied()
+        .unwrap_or(0);
+    let name = song
+        .locate_point_names
+        .get(locate_index)
+        .map_or("", String::as_str);
+    let max_wamples = song.locate_point_wamples.last().copied().unwrap_or(wamples);
+    let Some(result) =
+        locate_edit::show(locate_index, wamples, name, max_wamples, song.sample_rate)
+    else {
+        return;
+    };
+    apply_locate_edit_result(&catalog, project_index, song_index, locate_index, result);
+}
+
+fn apply_locate_edit_result(
+    catalog: &DriveCatalog,
+    project_index: usize,
+    song_index: usize,
+    locate_index: usize,
+    result: locate_edit::LocateEditResult,
+) {
+    if !require_write_mode() {
+        return;
+    }
+    if let Err(error) = set_song_locate_point(
+        &catalog.path,
+        project_index + 1,
+        song_index,
+        locate_index,
+        result.wamples,
+        &result.name,
+    ) {
+        dialog::alert_default(&format!("Cannot edit locate point: {error}"));
+        return;
+    }
+    refresh_catalog(&catalog.path);
+    set_choice_value("project_name", project_index as i32);
+    set_choice_value("song_name", song_index as i32);
+    refresh_song_info();
+    set_choice_value("song_locate_points", locate_index as i32);
+    update_locate_controls();
+    if result.use_as_range {
+        if locate_index == LOCATE_LOOP_START {
+            set_copy_range_endpoint("copy_from", result.wamples);
+        }
+        if locate_index == LOCATE_LOOP_END {
+            set_copy_range_endpoint("copy_to", result.wamples);
+        }
+    }
+    update_snapshot();
+}
+
+fn set_copy_range_endpoint(id: &str, wamples: u32) {
+    let points = selected_copy_range_points();
+    if let Some(index) = points.iter().position(|(_, value)| *value == wamples) {
+        set_choice_value(id, index as i32);
+    }
+}
+
+fn selected_copy_format() -> CopyFormat {
+    let format_index = choice_value("copy_format").max(0) as usize;
+    CopyFormat::ALL
+        .get(format_index)
+        .copied()
+        .unwrap_or(CopyFormat::Wav24)
+}
+
+fn copy_options_from_widgets() -> Result<CopyOptions, String> {
+    let output_dir = PathBuf::from(input_value("copy_project_dir"));
+    let project = choice_value("project_name").max(0) as usize + 1;
+    let song_value = choice_value("song_name");
+    let song = (song_value > 0).then_some(song_value as usize);
+    let (start_wample, end_wample) = selected_copy_range();
+    let format = selected_copy_format();
+    let mut sample_rate = None;
+    let custom = app::widget_from_id::<button::CheckButton>("copy_custom_rate")
+        .is_some_and(|widget| widget.value());
+    if custom {
+        let text = input_value("copy_sample_rate");
+        let rate = text
+            .trim()
+            .parse::<u32>()
+            .map_err(|_| format!("Invalid sample rate: {text}"))?;
+        if rate == 0 {
+            return Err("Sample rate must be greater than zero".to_owned());
+        }
+        sample_rate = Some(rate);
+    }
+    let autosplit = app::widget_from_id::<button::CheckButton>("copy_autosplit")
+        .is_some_and(|widget| widget.value());
+    let split_index = choice_value("copy_split_choice").max(0);
+    let max_split_bytes = if split_index == USER_SPLIT_INDEX {
+        let text = input_value("copy_split_bytes");
+        let bytes = text
+            .trim()
+            .parse::<u64>()
+            .map_err(|_| format!("Invalid split size: {text}"))?;
+        if bytes == 0 {
+            return Err("Split size must be greater than zero".to_owned());
+        }
+        bytes
+    } else {
+        SPLIT_SIZES
+            .get(split_index as usize)
+            .copied()
+            .unwrap_or(DEFAULT_SPLIT_BYTES)
+    };
+    let mix_left = app::widget_from_id::<button::CheckButton>("copy_mix_left")
+        .is_some_and(|widget| widget.value());
+    let mix_right = app::widget_from_id::<button::CheckButton>("copy_mix_right")
+        .is_some_and(|widget| widget.value());
+    Ok(CopyOptions {
+        project,
+        song,
+        tracks: selected_copy_tracks(),
+        output_dir,
+        format,
+        start_wample,
+        end_wample,
+        sample_rate,
+        autosplit,
+        max_split_bytes,
+        mix_left,
+        mix_right,
+        filename_format: settings::filename_format_or_default(&settings::options().filename_format),
+        mixer: Some(mixer::state()),
+        ..CopyOptions::default()
+    })
+}
+
+fn copy_to_pc_ui() {
+    let Some(catalog) = stored_catalog() else {
+        set_output("status_message", "No drive selected");
+        return;
+    };
+    if catalog.path.as_os_str().is_empty() {
+        set_output("status_message", "No drive selected");
+        return;
+    }
+    let Ok(options) = copy_options_from_widgets() else {
+        set_output("status_message", "Invalid Copy to PC settings");
+        return;
+    };
+    let Ok(plan) = plan_copy(&catalog.path, &options) else {
+        set_output(
+            "status_message",
+            "Nothing to copy for the current selection",
+        );
+        return;
+    };
+    let overwrite = if plan.iter().any(|file| file.path.exists()) {
+        dialog::choice2_default(
+            "Some WAV files already exist. Replace them?",
+            "&Replace",
+            "&Cancel",
+            "",
+        ) == Some(0)
+    } else {
+        true
+    };
+    if !overwrite {
+        set_output("status_message", "Transfer cancelled");
+        return;
+    }
+    copy_to_pc_run(&catalog.path, &options, overwrite);
+}
+
+fn copy_to_pc_run(image: &Path, options: &CopyOptions, overwrite: bool) {
+    let controller = begin_transfer("Copy to PC");
+    let progress = |value: &TransferProgress| report_transfer_progress(value);
+    let result = transfer_copy_to_pc(
+        image,
+        options,
+        overwrite,
+        Some(&progress),
+        Some(&controller),
+    );
+    end_transfer();
+    match result {
+        Ok(report) => set_output(
+            "status_message",
+            &format!(
+                "Exported {} file(s), {} bytes, to {}",
+                report.files.len(),
+                report.bytes,
+                options.output_dir.display()
+            ),
+        ),
+        Err(TransferError::Cancelled) => set_output("status_message", "Transfer cancelled"),
+        Err(error) => set_output("status_message", &format!("Transfer failed: {error}")),
+    }
+    update_snapshot();
+}
+
+struct ToHd24Entry {
+    track: u32,
+    source: PathBuf,
+    action: u32,
+}
+
+enum ToHd24Outcome {
+    Imported,
+    Striped,
+    Erased,
+}
+
+fn copy_to_hd24_summary(imported: usize, striped: usize, erased: usize) -> String {
+    if striped == 0 {
+        return format!("Copied to HD24: {imported} imported, {erased} erased");
+    }
+    format!("Copied to HD24: {imported} imported, {striped} striped, {erased} erased")
+}
+
+fn to_hd24_file_id(track: u32) -> String {
+    format!("to_hd24_file_{track:02}")
+}
+
+fn to_hd24_action_id(track: u32) -> String {
+    format!("to_hd24_action_{track:02}")
+}
+
+fn to_hd24_file(track: u32) -> String {
+    app::widget_from_id::<output::Output>(&to_hd24_file_id(track))
+        .map_or_else(String::new, |widget| widget.value())
+}
+
+fn set_to_hd24_file(track: u32, path: &Path) {
+    set_output(&to_hd24_file_id(track), &path.to_string_lossy());
+}
+
+fn set_to_hd24_action(track: u32, action: u32) {
+    if action > 26 {
+        return;
+    }
+    if let Some(mut choice) = app::widget_from_id::<menu::Choice>(&to_hd24_action_id(track)) {
+        choice.set_value(action as i32);
+    }
+}
+
+fn choose_to_hd24_file() {
+    let mut chooser = dialog::NativeFileChooser::new(dialog::NativeFileChooserType::BrowseFile);
+    chooser.set_filter("*.wav");
+    match chooser.try_show() {
+        Ok(dialog::NativeFileChooserAction::Success) => {
+            insert_to_hd24_file(&chooser.filename());
+        }
+        Ok(_) => {}
+        Err(error) => set_output(
+            "status_message",
+            &format!("Cannot open Copy to HD24 file chooser: {error}"),
+        ),
+    }
+}
+
+fn insert_to_hd24_file(path: &Path) {
+    if path.as_os_str().is_empty() {
+        return;
+    }
+    let Some(track) = (1..=MAX_TRACKS).find(|track| to_hd24_file(*track as u32).is_empty()) else {
+        set_output("status_message", "All 24 Copy to HD24 tracks are full");
+        return;
+    };
+    set_to_hd24_file(track as u32, path);
+}
+
+fn clear_to_hd24_files() {
+    for track in 1..=MAX_TRACKS {
+        set_output(&to_hd24_file_id(track as u32), "");
+    }
+    set_output("status_message", "Cleared Copy to HD24 track list");
+}
+
+fn transfer_settings() -> TransferSettings {
+    let store = TRANSFER_SETTINGS.get_or_init(|| Mutex::new(TransferSettings::default()));
+    match store.lock() {
+        Ok(guard) => guard.clone(),
+        Err(_) => TransferSettings::default(),
+    }
+}
+
+fn set_transfer_settings(settings: TransferSettings) {
+    let store = TRANSFER_SETTINGS.get_or_init(|| Mutex::new(TransferSettings::default()));
+    if let Ok(mut guard) = store.lock() {
+        *guard = settings;
+    }
+}
+
+fn set_transfer_image(path: PathBuf, volume: String, project: String) {
+    let mut settings = transfer_settings();
+    settings.image = Some(path.clone());
+    settings.volume_name = volume;
+    settings.project_name = project;
+    set_transfer_settings(settings);
+    set_output(
+        "status_message",
+        &format!("Transfer image set to {}", path.display()),
+    );
+    update_snapshot();
+}
+
+fn set_transfer_song(name: String, rate: u32, tracks: u32) {
+    let mut settings = transfer_settings();
+    settings.song_name = name;
+    settings.sample_rate = rate;
+    settings.logical_tracks = tracks;
+    set_transfer_settings(settings);
+    set_output(
+        "status_message",
+        &format!("Transfer song set to {rate} Hz, {tracks} tracks"),
+    );
+    update_snapshot();
+}
+
+fn set_transfer_copies(copies: u32) {
+    let mut settings = transfer_settings();
+    settings.copies = copies;
+    set_transfer_settings(settings);
+    set_output(
+        "status_message",
+        &format!("Transfer image sized for {copies} copies"),
+    );
+    update_snapshot();
+}
+
+fn load_transfer_list(path: PathBuf) {
+    match read_track_list(&path) {
+        Ok(sources) => {
+            let mut settings = transfer_settings();
+            settings.list = Some(path.clone());
+            settings.sources = sources.clone();
+            set_transfer_settings(settings);
+            clear_to_hd24_files();
+            for (index, source) in sources.iter().enumerate().take(MAX_TRACKS) {
+                let track = index as u32 + 1;
+                set_to_hd24_file(track, source);
+                set_to_hd24_action(track, 2);
+            }
+            set_output(
+                "status_message",
+                &format!("Loaded {} tracks from {}", sources.len(), path.display()),
+            );
+        }
+        Err(error) => set_output(
+            "status_message",
+            &format!("Cannot load transfer list: {error}"),
+        ),
+    }
+    update_snapshot();
+}
+
+fn set_transfer_overwrite(overwrite: bool) {
+    let mut settings = transfer_settings();
+    settings.overwrite = overwrite;
+    set_transfer_settings(settings);
+    set_output(
+        "status_message",
+        &format!(
+            "Transfer overwrite {}",
+            if overwrite { "on" } else { "off" }
+        ),
+    );
+    update_snapshot();
+}
+
+fn run_transfer() {
+    let settings = transfer_settings();
+    let Some(image) = settings.image.clone() else {
+        set_output("status_message", "No transfer image selected");
+        return;
+    };
+    if settings.sources.is_empty() {
+        set_output("status_message", "No transfer tracks loaded");
+        return;
+    }
+    let options = ImportListOptions {
+        image: image.clone(),
+        volume_name: settings.volume_name.clone(),
+        project_name: settings.project_name.clone(),
+        song_name: settings.song_name.clone(),
+        sample_rate: settings.sample_rate,
+        logical_tracks: settings.logical_tracks,
+        copies: settings.copies,
+        sources: settings.sources.clone(),
+        source_channel: None,
+        overwrite: settings.overwrite,
+    };
+    let controller = begin_transfer("Transfer to HD24");
+    let progress = |value: &TransferProgress| report_transfer_progress(value);
+    let result = import_track_list_with_progress(&options, Some(&progress), Some(&controller));
+    end_transfer();
+    match result {
+        Ok(report) => match DriveCatalog::open(&image, selected_open_mode()) {
+            Ok(catalog) => {
+                update_widgets(&catalog);
+                set_output(
+                    "status_message",
+                    &format!(
+                        "Transfer complete: {} tracks, {} sectors",
+                        report.imported_tracks, report.total_sectors
+                    ),
+                );
+            }
+            Err(error) => set_output(
+                "status_message",
+                &format!("Transfer created image but cannot open it: {error}"),
+            ),
+        },
+        Err(ImportError::Cancelled) => set_output("status_message", "Transfer cancelled"),
+        Err(error) => set_output("status_message", &format!("Transfer failed: {error}")),
+    }
+    update_snapshot();
+}
+
+fn clear_transfer() {
+    let controller = active_transfer_controller().clone();
+    if let Some(controller) = controller {
+        controller.cancel();
+    }
+    *active_transfer_controller() = None;
+    *transfer_run_state() = TransferRunState::default();
+    set_button_active("copy_transfer", true);
+    set_button_active("to_hd24_transfer", true);
+    set_transfer_cancel_visible(false);
+    set_transfer_settings(TransferSettings::default());
+    clear_to_hd24_files();
+    set_output("status_message", "Cleared transfer details");
+    update_snapshot();
+}
+
+fn move_to_hd24_files(delta: i32) {
+    let mut rows: Vec<(String, i32)> = (1..=MAX_TRACKS)
+        .map(|track| {
+            let track = track as u32;
+            let action = app::widget_from_id::<menu::Choice>(&to_hd24_action_id(track))
+                .map_or(-1, |choice| choice.value());
+            (to_hd24_file(track), action)
+        })
+        .collect();
+    if rows.len() < 2 {
+        return;
+    }
+    if delta < 0 {
+        rows.rotate_left(1);
+    }
+    if delta > 0 {
+        rows.rotate_right(1);
+    }
+    for (index, (file, action)) in rows.into_iter().enumerate() {
+        let track = index as u32 + 1;
+        set_output(&to_hd24_file_id(track), &file);
+        if action >= 0 {
+            set_to_hd24_action(track, action as u32);
+        }
+    }
+}
+
+fn to_hd24_entries() -> Vec<ToHd24Entry> {
+    (1..=MAX_TRACKS)
+        .filter_map(|track| {
+            let track = track as u32;
+            let source = to_hd24_file(track);
+            let action = app::widget_from_id::<menu::Choice>(&to_hd24_action_id(track))
+                .map_or(0, |choice| choice.value())
+                .max(0) as u32;
+            if source.is_empty() && action > 1 {
+                return None;
+            }
+            Some(ToHd24Entry {
+                track,
+                source: PathBuf::from(source),
+                action,
+            })
+        })
+        .collect()
+}
+
+fn copy_to_hd24_ui() {
+    let entries = to_hd24_entries();
+    if entries.is_empty() {
+        set_output(
+            "status_message",
+            "No files or track actions selected for Copy to HD24",
+        );
+        return;
+    }
+    let Some(catalog) = stored_catalog() else {
+        set_output("status_message", "No drive selected for Copy to HD24");
+        return;
+    };
+    if catalog.path.as_os_str().is_empty() {
+        set_output("status_message", "No drive selected for Copy to HD24");
+        return;
+    }
+    let Some((catalog, project_index, song_index, _)) = selected_song("copy files to HD24") else {
+        set_output("status_message", "No song selected for Copy to HD24");
+        return;
+    };
+    if !require_write_mode() {
+        return;
+    }
+    let mut imported = 0usize;
+    let mut striped = 0usize;
+    let mut erased = 0usize;
+    let mut errors = Vec::new();
+    let total = u64::try_from(entries.len()).unwrap_or(u64::MAX);
+    let controller = begin_transfer("Copy to HD24");
+    for (index, entry) in entries.into_iter().enumerate() {
+        if controller.is_cancelled() {
+            break;
+        }
+        let completed = u64::try_from(index).unwrap_or(0);
+        report_transfer_progress(&TransferProgress {
+            completed_bytes: completed,
+            total_bytes: total,
+        });
+        match run_to_hd24_entry(&catalog.path, project_index + 1, song_index, entry) {
+            Ok(ToHd24Outcome::Imported) => imported += 1,
+            Ok(ToHd24Outcome::Striped) => striped += 1,
+            Ok(ToHd24Outcome::Erased) => erased += 1,
+            Err(error) => errors.push(error),
+        }
+    }
+    end_transfer();
+    if controller.is_cancelled() {
+        set_output("status_message", "Transfer cancelled");
+        update_snapshot();
+        return;
+    }
+    if errors.is_empty() {
+        set_output(
+            "status_message",
+            &copy_to_hd24_summary(imported, striped, erased),
+        );
+        update_snapshot();
+        return;
+    }
+    set_output(
+        "status_message",
+        &format!(
+            "{}, {} failed: {}",
+            copy_to_hd24_summary(imported, striped, erased),
+            errors.len(),
+            errors.join("; ")
+        ),
+    );
+    update_snapshot();
+}
+
+fn run_to_hd24_entry(
+    image: &Path,
+    project_index: usize,
+    song_index: usize,
+    entry: ToHd24Entry,
+) -> Result<ToHd24Outcome, String> {
+    if entry.action == 0 {
+        return erase_track(image, project_index, song_index, entry.track - 1)
+            .map(|()| ToHd24Outcome::Erased)
+            .map_err(|error| format!("track {}: {error}", entry.track));
+    }
+    if entry.action == 1 {
+        return stripe_smpte_track(image, project_index, song_index, entry.track - 1)
+            .map(|()| ToHd24Outcome::Striped)
+            .map_err(|error| format!("track {}: {error}", entry.track));
+    }
+    let source_channel = (entry.action > 2).then(|| (entry.action - 2) as u16);
+    import_wav_to_track(
+        image,
+        ImportWavOptions {
+            project_index,
+            song_index,
+            track: entry.track - 1,
+            source: entry.source,
+            source_channel,
+            allow_overwrite: true,
+        },
+    )
+    .map(|_| ToHd24Outcome::Imported)
+    .map_err(|error| format!("track {}: {error}", entry.track))
+}
+
+fn render_preview(directory: &Path) {
+    let Some(catalog) = stored_catalog() else {
+        set_output("status_message", "No drive selected");
+        return;
+    };
+    let song_value = choice_value("song_name");
+    if song_value <= 0 {
+        set_output("status_message", "No song selected");
+        return;
+    }
+    let project = choice_value("project_name").max(0) as usize + 1;
+    let sample_rate = catalog
+        .projects
+        .get(project - 1)
+        .and_then(|item| item.songs.get((song_value - 1) as usize))
+        .map_or(48_000, |song| song.sample_rate);
+    let start = recorder::position_wample();
+    let window = wamples_from_seconds(sample_rate, 5).unwrap_or(sample_rate);
+    let end = start.saturating_add(window).min(recorder::song_wamples());
+    if end <= start {
+        set_output("status_message", "No audio available for preview");
+        return;
+    }
+    let options = CopyOptions {
+        project,
+        song: Some(song_value as usize),
+        tracks: vec![false; MAX_TRACKS],
+        output_dir: directory.to_path_buf(),
+        format: CopyFormat::Wav32,
+        start_wample: Some(start),
+        end_wample: Some(end),
+        autosplit: false,
+        mix_left: true,
+        filename_format: "<pn>-<sn>-preview".to_owned(),
+        mixer: Some(mixer::state()),
+        ..CopyOptions::default()
+    };
+    copy_to_pc_run(&catalog.path, &options, true);
+}
+
+fn choose_copy_directory() {
+    let mut chooser = dialog::NativeFileChooser::new(dialog::NativeFileChooserType::BrowseDir);
+    match chooser.try_show() {
+        Ok(dialog::NativeFileChooserAction::Success) => {}
+        Ok(_) => return,
+        Err(error) => {
+            set_output(
+                "status_message",
+                &format!("Cannot open file chooser: {error}"),
+            );
+            return;
+        }
+    }
+    let directory = chooser.filename();
+    if directory.as_os_str().is_empty() || !directory.is_dir() {
+        return;
+    }
+    set_input("copy_project_dir", &directory.to_string_lossy());
+}
+
+fn disabled_button(
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    label: &str,
+    id: &str,
+    tooltip: &str,
+) -> button::Button {
+    let mut widget = button::Button::default()
+        .with_pos(x, y)
+        .with_size(width, height)
+        .with_label(label);
+    widget.set_id(id);
+    widget.set_label_size(12);
+    widget.deactivate();
+    widget.set_tooltip(tooltip);
+    widget
+}
+
+fn add_status_bar() {
+    let mut statusbar = group::Group::default().with_pos(0, 510).with_size(605, 20);
+    statusbar.set_frame(enums::FrameType::DownBox);
+    statusbar.set_color(enums::Color::Light2);
+    statusbar.begin();
+    let mut status = output::Output::default()
+        .with_pos(0, 510)
+        .with_size(605, 20);
+    status.set_id("status_message");
+    status.set_color(enums::Color::Light2);
+    status.set_label_size(12);
+    status.set_text_size(12);
+    statusbar.end();
+}
+
+fn add_menu_item(menu: &mut menu::MenuBar, label: &str, flag: menu::MenuFlag) {
+    menu.add(label, enums::Shortcut::None, flag, menu_callback);
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum MenuAction {
+    DetectDrives,
+    OpenImage,
+    SaveImage,
+    ExportCatalog,
+    PrintCatalog,
+    SaveMixerFile,
+    LoadMixerFile,
+    SaveMixerDrive,
+    LoadMixerDrive,
+    SelectDevice,
+    LoadHeader,
+    CreateHeader,
+    RecoverPowerFailure,
+    Wavefix,
+    Exit,
+    SortSongs,
+    Options,
+    Format,
+    About,
+    SystemInfo,
+    ReportBug,
+    RequestFeature,
+    Credits,
+}
+
+fn menu_action(path: &str) -> Option<MenuAction> {
+    let action = match path {
+        "&File/&Detect HD24 drives" => MenuAction::DetectDrives,
+        "&File/&Open drive image..." => MenuAction::OpenImage,
+        "&File/&Save drive image..." => MenuAction::SaveImage,
+        "&File/&Catalog/&Export catalog..." => MenuAction::ExportCatalog,
+        "&File/&Catalog/&Print catalog" => MenuAction::PrintCatalog,
+        "&File/&Mixer/&Save mixer settings to file,,," => MenuAction::SaveMixerFile,
+        "&File/&Mixer/&Load mixer settings from file..." => MenuAction::LoadMixerFile,
+        "&File/&Mixer/&Save mixer settings to HD24 drive,,," => MenuAction::SaveMixerDrive,
+        "&File/&Mixer/&Load mixer settings from HD24 drive..." => MenuAction::LoadMixerDrive,
+        "&File/&Recovery/&Select device..." => MenuAction::SelectDevice,
+        "&File/&Recovery/Load &header file..." => MenuAction::LoadHeader,
+        "&File/&Recovery/&Create header file..." => MenuAction::CreateHeader,
+        "&File/&Recovery/Recover song from &power failure" => MenuAction::RecoverPowerFailure,
+        "&File/&Recovery/&Wavefix..." => MenuAction::Wavefix,
+        "&File/E&xit" => MenuAction::Exit,
+        "&Tools/Alter &order of songs in project/Sort &Alphabetically" => MenuAction::SortSongs,
+        "&Tools/&Options..." => MenuAction::Options,
+        "&Tools/Format..." => MenuAction::Format,
+        "&Help/&About" => MenuAction::About,
+        "&Help/System &Info" => MenuAction::SystemInfo,
+        "&Help/Report a &Bug" => MenuAction::ReportBug,
+        "&Help/Request a &Feature" => MenuAction::RequestFeature,
+        "&Help/&Credits" => MenuAction::Credits,
+        _ => return None,
+    };
+    Some(action)
+}
+
+fn menu_callback(menu: &mut impl MenuExt) {
+    let Ok(pathname) = menu.item_pathname(None) else {
+        return;
+    };
+    let Some(action) = menu_action(&pathname) else {
+        return;
+    };
+    apply_menu_action(action);
+}
+
+fn apply_menu_action(action: MenuAction) {
+    match action {
+        MenuAction::DetectDrives => detect_drives(),
+        MenuAction::OpenImage => open_image_dialog(),
+        MenuAction::SelectDevice => select_device_dialog(),
+        MenuAction::SaveImage => save_image_dialog(),
+        MenuAction::ExportCatalog => export_catalog_dialog(),
+        MenuAction::PrintCatalog => print_catalog(),
+        MenuAction::SaveMixerFile => mixer::save_dialog(),
+        MenuAction::LoadMixerFile => mixer::load_dialog(),
+        MenuAction::SaveMixerDrive => show_unavailable("Saving mixer settings to HD24 drive"),
+        MenuAction::LoadMixerDrive => show_unavailable("Loading mixer settings from HD24 drive"),
+        MenuAction::LoadHeader => load_header_dialog(),
+        MenuAction::CreateHeader => create_header_dialog(),
+        MenuAction::RecoverPowerFailure => recover_song_dialog(),
+        MenuAction::Wavefix => show_unavailable("Wavefix"),
+        MenuAction::Exit => app::quit(),
+        MenuAction::SortSongs => sort_project_songs_ui(),
+        MenuAction::Options => options_dialog_ui(),
+        MenuAction::Format => format_image_dialog(),
+        MenuAction::About => show_about(),
+        MenuAction::SystemInfo => show_system_info(),
+        MenuAction::ReportBug => dialog::message_default(REPORT_BUG_TEXT),
+        MenuAction::RequestFeature => dialog::message_default(REQUEST_FEATURE_TEXT),
+        MenuAction::Credits => dialog::message_default(CREDITS_TEXT),
+    }
+}
+
+fn sort_project_target(
+    catalog: &DriveCatalog,
+    project_index: Option<usize>,
+) -> Result<usize, &'static str> {
+    if catalog.path.as_os_str().is_empty() || catalog.projects.is_empty() {
+        return Err("Cannot sort project- no project selected.");
+    }
+    let Some(index) = project_index else {
+        return Err("Cannot sort project- no project selected.");
+    };
+    if catalog.projects.get(index).is_none() {
+        return Err("Cannot sort project- no project selected.");
+    }
+    Ok(index + 1)
+}
+
+fn sort_project_songs_ui() {
+    let Some(catalog) = stored_catalog() else {
+        dialog::alert_default("Cannot sort project- no project selected.");
+        return;
+    };
+    let Ok(target) = sort_project_target(&catalog, choice_value_opt("project_name")) else {
+        dialog::alert_default("Cannot sort project- no project selected.");
+        return;
+    };
+    if !require_write_mode() {
+        return;
+    }
+    match sort_project_songs(&catalog.path, target) {
+        Ok(()) => {
+            refresh_catalog(&catalog.path);
+            select_project_and_song(target - 1, 0);
+        }
+        Err(error) => {
+            dialog::alert_default(&format!("Cannot sort project: {error}"));
+        }
+    }
+}
+
+fn display_catalog_options(options: &settings::Options) -> CatalogOptions {
+    CatalogOptions {
+        locate_points: options.catalog_locpoints,
+        song_size: options.catalog_songsize,
+    }
+}
+
+fn export_catalog_options(options: &settings::Options) -> CatalogOptions {
+    CatalogOptions {
+        locate_points: options.catalog_locpoints,
+        song_size: 0,
+    }
+}
+
+fn options_dialog_ui() {
+    let current = settings::options();
+    let Some(updated) = options_dialog::show(&current) else {
+        return;
+    };
+    settings::save_options(&updated);
+    if let Some(catalog) = stored_catalog() {
+        update_widgets(&catalog);
+    }
+}
+
+fn detect_drives() {
+    match detect_fst_drives() {
+        Ok(drives) => match drives.into_iter().next() {
+            Some(path) => refresh_catalog(&path),
+            None => dialog::alert_default(
+                "Sorry, during detection no valid HD24 drive was found connected to the system.\n\
+                 Please switch on and connect the drive, or try another File menu option.",
+            ),
+        },
+        Err(error) => dialog::alert_default(&format!("Cannot detect HD24 drives: {error}")),
+    }
+}
+
+fn export_catalog_dialog() {
+    let Some(catalog) = stored_catalog() else {
+        return;
+    };
+    if catalog.path.as_os_str().is_empty() {
+        dialog::alert_default("No drive is selected.");
+        return;
+    }
+    let Some((output, _overwrite)) = choose_save_path("Export disk catalog to file", "*.txt")
+    else {
+        return;
+    };
+    match std::fs::write(
+        &output,
+        catalog.catalog_text_with_options(export_catalog_options(&settings::options())),
+    ) {
+        Ok(()) => set_output(
+            "status_message",
+            &format!("Exported catalog to {}", output.display()),
+        ),
+        Err(error) => dialog::alert_default(&format!("Cannot write catalog file: {error}")),
+    }
+}
+
+fn print_catalog() {
+    let Some(catalog) = stored_catalog() else {
+        return;
+    };
+    if catalog.path.as_os_str().is_empty() {
+        dialog::alert_default("No drive is selected.");
+        return;
+    }
+    let document = catalog_print_document(
+        &catalog.catalog_text_with_options(export_catalog_options(&settings::options())),
+        &catalog_timestamp(),
+    );
+    match print_document(&document) {
+        Ok(output) if output.is_empty() => {}
+        Ok(output) => dialog::message_default(&output),
+        Err(error) => dialog::alert_default(&error),
+    }
+}
+
+fn catalog_print_document(catalog_text: &str, timestamp: &str) -> String {
+    format!("     Catalog timestamp      : {timestamp}\n{catalog_text}\x0C\n")
+}
+
+fn catalog_timestamp() -> String {
+    let seconds = unsafe { libc::time(std::ptr::null_mut()) };
+    if seconds < 0 {
+        return String::new();
+    }
+    format_catalog_time(seconds)
+}
+
+fn format_catalog_time(seconds: libc::time_t) -> String {
+    let mut broken_down = unsafe { std::mem::zeroed::<libc::tm>() };
+    let result = unsafe { libc::localtime_r(&seconds, &mut broken_down) };
+    if result.is_null() {
+        return String::new();
+    }
+    let mut buffer = [0 as libc::c_char; 80];
+    let format = b"%a %Y-%m-%d %H:%M:%S %Z\0";
+    let length = unsafe {
+        libc::strftime(
+            buffer.as_mut_ptr(),
+            buffer.len(),
+            format.as_ptr().cast(),
+            &broken_down,
+        )
+    };
+    if length == 0 {
+        return String::new();
+    }
+    unsafe { CStr::from_ptr(buffer.as_ptr()) }
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn print_document(document: &str) -> Result<String, String> {
+    print_document_with_program(print_program(), document)
+}
+
+fn print_program() -> &'static str {
+    if cfg!(windows) { "print" } else { "lp" }
+}
+
+fn print_document_path() -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_nanos());
+    let sequence = PRINT_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    env::temp_dir().join(format!(
+        "_hd24cat-{}-{nanos}-{sequence}.txt",
+        std::process::id()
+    ))
+}
+
+fn print_document_with_program(program: &str, document: &str) -> Result<String, String> {
+    let path = print_document_path();
+    let write_result = std::fs::write(&path, document)
+        .map_err(|error| format!("Cannot write catalog print file: {error}"));
+    let output = match write_result {
+        Ok(()) => invoke_print_program(program, &path),
+        Err(error) => Err(error),
+    };
+    let _ = std::fs::remove_file(&path);
+    output
+}
+
+fn invoke_print_program(program: &str, path: &Path) -> Result<String, String> {
+    let output = ProcessCommand::new(program)
+        .arg(path)
+        .output()
+        .map_err(|error| format!("Cannot run print program {program}: {error}"))?;
+    let mut message = String::from_utf8_lossy(&output.stdout).into_owned();
+    message.push_str(&String::from_utf8_lossy(&output.stderr));
+    Ok(message)
+}
+
+fn choose_save_path(title: &str, filter: &str) -> Option<(PathBuf, bool)> {
+    let mut chooser = dialog::NativeFileChooser::new(dialog::NativeFileChooserType::BrowseSaveFile);
+    chooser.set_title(title);
+    chooser.set_filter(filter);
+    match chooser.try_show() {
+        Ok(dialog::NativeFileChooserAction::Success) => {}
+        Ok(_) => return None,
+        Err(error) => {
+            dialog::alert_default(&format!("Cannot open file chooser: {error}"));
+            return None;
+        }
+    }
+    let output = chooser.filename();
+    if output.as_os_str().is_empty() {
+        return None;
+    }
+    let overwrite = output.exists();
+    if overwrite
+        && dialog::choice2_default(
+            &format!("Replace {}?", output.display()),
+            "&Replace",
+            "&Cancel",
+            "",
+        ) != Some(0)
+    {
+        return None;
+    }
+    Some((output, overwrite))
+}
+
+fn show_unavailable(feature: &str) {
+    set_output(
+        "status_message",
+        &format!("{feature} is not implemented yet."),
+    );
+}
+
+fn show_about() {
+    dialog::message_default(
+        "About HD24connect\n\n\
+         HD24connect version Rust port\n\n\
+         This program was written as an independent effort,\n\
+         and is neither endorsed by nor affiliated with Alesis.\n\n\
+         No warranty of any kind is given or implied.\n\
+         Use at your own risk.\n\n\
+         If you find this program useful, please make a \n\
+         donation to the author. See \n\
+         http://ringbreak.dnd.utwente.nl/~mrjb/hd24tools/\n\
+         Feel free to request additional features.\n\n\
+         Share and enjoy!",
+    );
+}
+
+fn show_system_info() {
+    dialog::message_default(
+        "HD24connect system info\n\
+         JACK: Not present\n\
+         LIBSNDFILE: Not present\n\
+         PORTAUDIO: Not present",
+    );
+}
+
+fn open_image_dialog() {
+    let mut chooser = dialog::NativeFileChooser::new(dialog::NativeFileChooserType::BrowseFile);
+    chooser.set_filter("Drive Images\t*.{img,bin,h24,hd24}");
+    match chooser.try_show() {
+        Ok(dialog::NativeFileChooserAction::Success) => open_image_path(&chooser.filename()),
+        Ok(_) => {}
+        Err(error) => {
+            dialog::alert_default(&format!("Cannot open file chooser: {error}"));
+        }
+    }
+}
+
+fn open_image_path(path: &Path) {
+    match open_catalog_with_options(path, CatalogOpenOptions::new(selected_open_mode())) {
+        Ok(()) => return,
+        Err(error) if is_invalid_catalog_error(&error) => {}
+        Err(error) => {
+            dialog::alert_default(&format!("Cannot open {}: {error}", path.display()));
+            return;
+        }
+    }
+    if !yes_no(INVALID_IMAGE_MESSAGE) {
+        return;
+    }
+    let header_path = if yes_no(LOAD_HEADER_QUESTION) {
+        choose_header_file()
+    } else {
+        None
+    };
+    if open_catalog_with_options(path, CatalogOpenOptions::forced(selected_open_mode())).is_err() {
+        dialog::alert_default(CANNOT_OPEN_DEVICE_IMAGE_MESSAGE);
+        return;
+    }
+    if let Some(header_path) = header_path {
+        let _ = load_header(&header_path);
+    }
+}
+
+fn select_device_dialog() {
+    let current = stored_catalog()
+        .map(|catalog| catalog.path.display().to_string())
+        .unwrap_or_else(|| "-".to_owned());
+    let devices = system_block_devices().unwrap_or_default();
+    let choices = if devices.is_empty() {
+        "(none detected)".to_owned()
+    } else {
+        devices
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let prompt =
+        format!("Choose HD24 device\nCurrent device:\n{current}\nChoose device:\n{choices}");
+    let default = devices
+        .first()
+        .cloned()
+        .unwrap_or_else(|| PathBuf::from(&current));
+    let Some(value) = dialog::input_default(&prompt, &default.to_string_lossy()) else {
+        return;
+    };
+    let path = PathBuf::from(value);
+    if path.as_os_str().is_empty() {
+        return;
+    }
+    open_device_path(&path);
+}
+
+fn open_device_path(path: &Path) {
+    match open_catalog_with_options(path, CatalogOpenOptions::new(selected_open_mode())) {
+        Ok(()) => return,
+        Err(error) if is_invalid_catalog_error(&error) => {}
+        Err(_) => {
+            dialog::alert_default(CANNOT_OPEN_DEVICE_MESSAGE);
+            return;
+        }
+    }
+    if !yes_no(INVALID_DEVICE_MESSAGE) {
+        return;
+    }
+    if open_catalog_with_options(path, CatalogOpenOptions::forced(selected_open_mode())).is_err() {
+        dialog::alert_default(CANNOT_OPEN_DEVICE_MESSAGE);
+        return;
+    }
+    if yes_no(LOAD_HEADER_QUESTION)
+        && let Some(header_path) = choose_header_file()
+    {
+        let _ = load_header(&header_path);
+    }
+}
+
+fn choose_header_file() -> Option<PathBuf> {
+    let mut chooser = dialog::NativeFileChooser::new(dialog::NativeFileChooserType::BrowseFile);
+    chooser.set_filter("Drive Images\t*.{img,bin,h24,hd24}");
+    match chooser.try_show() {
+        Ok(dialog::NativeFileChooserAction::Success) => {
+            let path = chooser.filename();
+            (!path.as_os_str().is_empty()).then_some(path)
+        }
+        Ok(_) => None,
+        Err(error) => {
+            dialog::alert_default(&format!("Cannot open file chooser: {error}"));
+            None
+        }
+    }
+}
+
+fn yes_no(prompt: &str) -> bool {
+    dialog::choice2_default(prompt, "No", "Yes", "") == Some(1)
+}
+
+fn is_invalid_catalog_error(error: &hd24_rust::SectorError) -> bool {
+    matches!(
+        error,
+        hd24_rust::SectorError::InvalidSuperblock(_)
+            | hd24_rust::SectorError::InvalidMetadata(_)
+            | hd24_rust::SectorError::OutOfRange { .. }
+    )
+}
+
+fn save_image_dialog() {
+    let Some(catalog) = stored_catalog() else {
+        return;
+    };
+    if catalog.path.as_os_str().is_empty() {
+        dialog::alert_default("No drive is selected.");
+        return;
+    }
+    let Some((output, overwrite)) = choose_save_path("Save drive image", "*.{h24,img,bin}") else {
+        return;
+    };
+    save_image(&output, overwrite);
+}
+
+fn save_image(output: &Path, overwrite: bool) {
+    let Some(catalog) = stored_catalog() else {
+        return;
+    };
+    if catalog.path.as_os_str().is_empty() {
+        dialog::alert_default("No drive is selected.");
+        return;
+    }
+    match save_drive_image(&catalog.path, output, overwrite) {
+        Ok(sectors) => set_output(
+            "status_message",
+            &format!("Saved {sectors} sectors to {}", output.display()),
+        ),
+        Err(error) => dialog::alert_default(&format!("Cannot save image: {error}")),
+    }
+}
+
+fn format_image_dialog() {
+    let Some(catalog) = stored_catalog() else {
+        return;
+    };
+    if catalog.path.as_os_str().is_empty() {
+        dialog::alert_default("No drive is selected.");
+        return;
+    }
+    let prompt = format!(
+        "Format {}? All projects and songs will be replaced.",
+        catalog.path.display()
+    );
+    if dialog::choice2_default(&prompt, "&Format", "&Cancel", "") != Some(0) {
+        return;
+    }
+    if dialog::choice2_default(
+        "This cannot be undone. Continue?",
+        "&Continue",
+        "&Cancel",
+        "",
+    ) != Some(0)
+    {
+        return;
+    }
+    let Some(volume) = dialog::input_default("Volume name", &catalog.volume_name) else {
+        return;
+    };
+    let default_project = catalog
+        .projects
+        .first()
+        .map_or("Proj Name", |project| project.name.as_str());
+    let Some(project) = dialog::input_default("Initial project name", default_project) else {
+        return;
+    };
+    format_selected_image(&catalog.path, volume.trim(), project.trim());
+}
+
+fn format_selected_image(path: &Path, volume_name: &str, project_name: &str) {
+    if !require_write_mode() {
+        return;
+    }
+    if volume_name.is_empty() || project_name.is_empty() {
+        dialog::alert_default("The volume and project names cannot be empty.");
+        return;
+    }
+    match format_image(path, volume_name, project_name) {
+        Ok(_) => refresh_catalog(path),
+        Err(error) => dialog::alert_default(&format!("Cannot format image: {error}")),
+    }
+}
+
+fn create_header_dialog() {
+    let Some(catalog) = stored_catalog() else {
+        return;
+    };
+    if catalog.path.as_os_str().is_empty() {
+        dialog::alert_default("No drive is selected.");
+        return;
+    }
+    let mut chooser = dialog::NativeFileChooser::new(dialog::NativeFileChooserType::BrowseSaveFile);
+    chooser.set_filter("*.h24");
+    match chooser.try_show() {
+        Ok(dialog::NativeFileChooserAction::Success) => {}
+        Ok(_) => return,
+        Err(error) => {
+            dialog::alert_default(&format!("Cannot open file chooser: {error}"));
+            return;
+        }
+    }
+    let output = chooser.filename();
+    if output.as_os_str().is_empty() {
+        return;
+    }
+    let overwrite = output.exists();
+    if overwrite && !yes_no(CREATE_HEADER_OVERWRITE_MESSAGE) {
+        return;
+    }
+    save_header(&output, overwrite);
+}
+
+fn save_header(output: &Path, overwrite: bool) {
+    let Some(catalog) = stored_catalog() else {
+        return;
+    };
+    if catalog.path.as_os_str().is_empty() {
+        dialog::alert_default("No drive is selected.");
+        return;
+    }
+    match save_header_file(&catalog.path, output, overwrite) {
+        Ok(_) => set_output("status_message", CREATE_HEADER_SUCCESS_MESSAGE),
+        Err(_) => dialog::alert_default(CREATE_HEADER_FAILURE_MESSAGE),
+    }
+}
+
+fn load_header_dialog() {
+    if let Some(path) = choose_header_file() {
+        let _ = load_header(&path);
+    }
+}
+
+fn load_header(header_path: &Path) -> Result<(), hd24_rust::SectorError> {
+    match install_header(header_path) {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            dialog::alert_default(LOAD_HEADER_FAILURE_MESSAGE);
+            Err(error)
+        }
+    }
+}
+
+fn recover_song_dialog() {
+    let Some((_catalog, _project_index, _song_index, song)) =
+        selected_song_with_message(RECOVER_FIRST_SELECT_MESSAGE)
+    else {
+        return;
+    };
+    if song.write_protected {
+        dialog::alert_default("The selected song is write protected.");
+        return;
+    }
+    let locate_index = choice_value("song_locate_points");
+    if locate_index <= 0 {
+        dialog::alert_default("Select a locate point that marks the recovered length.");
+        return;
+    }
+    let Some(wamples) = song
+        .locate_point_wamples
+        .get((locate_index - 1) as usize)
+        .copied()
+    else {
+        dialog::alert_default("The selected locate point has no wample position.");
+        return;
+    };
+    if dialog::choice2_default(
+        &format!("Recover the song to {wamples} wamples in a temporary header?"),
+        "&Recover",
+        "&Cancel",
+        "",
+    ) != Some(0)
+    {
+        return;
+    }
+    recover_song(wamples);
+}
+
+fn recover_song(wamples: u32) {
+    let Some((catalog, project_index, song_index, song)) =
+        selected_song_with_message(RECOVER_FIRST_SELECT_MESSAGE)
+    else {
+        return;
+    };
+    if song.write_protected {
+        dialog::alert_default("The selected song is write protected.");
+        return;
+    }
+    let header = temporary_header_path();
+    match recover_song_from_power_failure(
+        &catalog.path,
+        &header,
+        project_index + 1,
+        song_index,
+        wamples,
+    ) {
+        Ok(actual) => {
+            if install_header(&header).is_err() {
+                dialog::alert_default(RECOVER_HEADER_FAILURE_MESSAGE);
+                return;
+            }
+            set_output(
+                "status_message",
+                &format!("Recovered length: {actual} wamples."),
+            );
+        }
+        Err(_) => dialog::alert_default(RECOVER_HEADER_FAILURE_MESSAGE),
+    }
+}
+
+fn orphans() {
+    let Some(catalog) = stored_catalog() else {
+        return;
+    };
+    match find_orphan_clusters(&catalog.path) {
+        Ok(clusters) => set_output(
+            "status_message",
+            &format!("Orphan clusters: {} {:?}", clusters.len(), clusters),
+        ),
+        Err(error) => dialog::alert_default(&format!("Cannot find orphan clusters: {error}")),
+    }
+}
+
+fn recover_orphans() {
+    let Some((catalog, project_index, song_index, song)) = selected_song("recover orphans") else {
+        return;
+    };
+    if song.write_protected {
+        dialog::alert_default("The selected song is write protected.");
+        return;
+    }
+    if !require_write_mode() {
+        return;
+    }
+    match recover_orphan_clusters(&catalog.path, project_index + 1, song_index) {
+        Ok(count) => {
+            refresh_catalog(&catalog.path);
+            set_output(
+                "status_message",
+                &format!("Appended {count} orphan cluster(s) to the selected song."),
+            );
+        }
+        Err(error) => dialog::alert_default(&format!("Cannot recover orphan clusters: {error}")),
+    }
+}
+
+fn temporary_header_path() -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_nanos() as u64);
+    std::env::temp_dir().join(format!(
+        "hd24connect_livefix_{}_{}.h24",
+        std::process::id(),
+        nanos
+    ))
+}
+
+fn refresh_catalog(path: &Path) {
+    if let Err(error) =
+        open_catalog_with_options(path, CatalogOpenOptions::new(selected_open_mode()))
+    {
+        dialog::alert_default(&format!("Cannot open {}: {error}", path.display()));
+    }
+}
+
+fn reload_catalog(path: &Path) -> Result<(), hd24_rust::SectorError> {
+    let current = stored_catalog();
+    let (header_path, forced) = current
+        .as_ref()
+        .filter(|catalog| catalog.path == path)
+        .map(|catalog| (catalog.header_path.clone(), catalog.forced))
+        .unwrap_or((None, false));
+    open_catalog_with_options(
+        path,
+        CatalogOpenOptions {
+            mode: selected_open_mode(),
+            header_path,
+            force: forced,
+        },
+    )
+}
+
+fn install_header(header_path: &Path) -> Result<(), hd24_rust::SectorError> {
+    let Some(current) = stored_catalog() else {
+        return Err(hd24_rust::SectorError::Unsupported("no drive selected"));
+    };
+    if current.path.as_os_str().is_empty() {
+        return Err(hd24_rust::SectorError::Unsupported("no drive selected"));
+    }
+    open_catalog_with_options(
+        &current.path,
+        CatalogOpenOptions {
+            mode: selected_open_mode(),
+            header_path: Some(header_path.to_path_buf()),
+            force: current.forced,
+        },
+    )
+}
+
+fn open_catalog_with_options(
+    path: &Path,
+    options: CatalogOpenOptions,
+) -> Result<(), hd24_rust::SectorError> {
+    let catalog = DriveCatalog::open_with_options(path, options)?;
+    settings::remember_image(&catalog.path);
+    update_widgets(&catalog);
+    Ok(())
+}
+
+fn create_new_image_ui() {
+    let mut chooser = dialog::NativeFileChooser::new(dialog::NativeFileChooserType::BrowseSaveFile);
+    chooser.set_filter("*.h24");
+    match chooser.try_show() {
+        Ok(dialog::NativeFileChooserAction::Success) => {}
+        Ok(_) => return,
+        Err(error) => {
+            dialog::alert_default(&format!("Cannot open file chooser: {error}"));
+            return;
+        }
+    }
+    let path = chooser.filename();
+    if path.as_os_str().is_empty() {
+        return;
+    }
+    let Some(size) = dialog::input_default("New image size", "40G") else {
+        return;
+    };
+    let Ok(total_sectors) = sectors_for_size(&size) else {
+        dialog::alert_default(&format!("Invalid image size: {size}"));
+        return;
+    };
+    let Some(volume) = dialog::input_default("Volume name", "Drive Name") else {
+        return;
+    };
+    let Some(project) = dialog::input_default("Initial project name", "Proj Name") else {
+        return;
+    };
+    let volume = volume.trim();
+    let project = project.trim();
+    if volume.is_empty() || project.is_empty() {
+        dialog::alert_default("The volume and project names cannot be empty.");
+        return;
+    }
+    if path.exists()
+        && dialog::choice2_default(
+            &format!("Replace {}?", path.display()),
+            "&Replace",
+            "&Cancel",
+            "",
+        ) != Some(0)
+    {
+        return;
+    }
+    match create_new_image(&path, total_sectors, volume, project) {
+        Ok(()) => refresh_catalog(&path),
+        Err(error) => dialog::alert_default(&error),
+    }
+}
+
+fn create_new_image(
+    path: &Path,
+    total_sectors: u32,
+    volume_name: &str,
+    project_name: &str,
+) -> Result<(), String> {
+    let params = FormatParams {
+        total_sectors,
+        volume_name: volume_name.to_owned(),
+        project_name: project_name.to_owned(),
+    };
+    create_smart_hd24_image(path, &params, true)
+        .map(|_| ())
+        .map_err(|error| format!("Cannot create {}: {error}", path.display()))
+}
+
+fn create_project_ui() {
+    let Some(catalog) = stored_catalog() else {
+        return;
+    };
+    if catalog.path.as_os_str().is_empty() {
+        dialog::alert_default("No drive is selected.");
+        return;
+    }
+    if !require_write_mode() {
+        return;
+    }
+    let Some(name) = dialog::input_default("New project", "New Project") else {
+        return;
+    };
+    let name = name.trim();
+    if name.is_empty() {
+        dialog::alert_default("The project name cannot be empty.");
+        return;
+    }
+    if dialog::choice2_default("Create the new project on disk?", "&Create", "&Cancel", "")
+        != Some(0)
+    {
+        return;
+    }
+    match create_project(&catalog.path, name) {
+        Ok(index) => {
+            refresh_catalog(&catalog.path);
+            if let Some(mut choice) = app::widget_from_id::<menu::Choice>("project_name") {
+                choice.set_value((index - 1) as i32);
+            }
+            refresh_song_choice();
+        }
+        Err(error) => dialog::alert_default(&format!("Cannot create project: {error}")),
+    }
+}
+
+fn selected_song(purpose: &str) -> Option<(DriveCatalog, usize, usize, SongCatalog)> {
+    selected_song_with_message(&format!("Select a single song to {purpose}."))
+}
+
+fn selected_song_with_message(message: &str) -> Option<(DriveCatalog, usize, usize, SongCatalog)> {
+    let catalog = stored_catalog()?;
+    if catalog.path.as_os_str().is_empty() {
+        dialog::alert_default("No drive is selected.");
+        return None;
+    }
+    let project_index = choice_value("project_name").max(0) as usize;
+    let Some(project) = catalog.projects.get(project_index) else {
+        dialog::alert_default("No project is selected.");
+        return None;
+    };
+    let song_index = choice_value("song_name");
+    if song_index <= 0 {
+        dialog::alert_default(message);
+        return None;
+    }
+    let Some(song) = project.songs.get((song_index - 1) as usize).cloned() else {
+        dialog::alert_default("No song is selected.");
+        return None;
+    };
+    Some((catalog, project_index, song_index as usize, song))
+}
+
+fn create_song_ui() {
+    let Some(catalog) = stored_catalog() else {
+        return;
+    };
+    if catalog.path.as_os_str().is_empty() {
+        dialog::alert_default("No drive is selected.");
+        return;
+    }
+    let project_index = choice_value("project_name").max(0) as usize;
+    if catalog.projects.get(project_index).is_none() {
+        dialog::alert_default("No project is selected.");
+        return;
+    }
+    if !require_write_mode() {
+        return;
+    }
+    let Some(params) = new_song::show() else {
+        return;
+    };
+    match create_song(
+        &catalog.path,
+        project_index + 1,
+        &params.name,
+        params.sample_rate,
+        params.tracks,
+    ) {
+        Ok(song_index) => {
+            if params.wamples > 0 {
+                match set_song_length(
+                    &catalog.path,
+                    project_index + 1,
+                    song_index,
+                    params.wamples,
+                    true,
+                ) {
+                    Ok(actual) if actual == params.wamples => {}
+                    Ok(_) => {
+                        refresh_catalog(&catalog.path);
+                        dialog::alert_default("Not enough space on HD24 drive.");
+                        return;
+                    }
+                    Err(error) => {
+                        dialog::alert_default(&format!("Cannot lengthen song: {error}"));
+                        return;
+                    }
+                }
+            }
+            refresh_catalog(&catalog.path);
+            select_project_and_song(project_index, song_index);
+        }
+        Err(error) => dialog::alert_default(&format!("Cannot create song: {error}")),
+    }
+}
+
+fn delete_song_ui() {
+    let Some((catalog, project_index, song_index, song)) = selected_song("delete") else {
+        return;
+    };
+    if !require_write_mode() {
+        return;
+    }
+    if dialog::choice2_default(
+        &format!("Delete song \"{}\"? This cannot be undone.", song.name),
+        "&Delete",
+        "&Cancel",
+        "",
+    ) != Some(0)
+    {
+        return;
+    }
+    match delete_song(&catalog.path, project_index + 1, song_index) {
+        Ok(()) => {
+            refresh_catalog(&catalog.path);
+            let remaining = stored_catalog().map_or(0, |catalog| {
+                catalog
+                    .projects
+                    .get(project_index)
+                    .map_or(0, |project| project.songs.len())
+            });
+            let next_song = if remaining == 0 {
+                0
+            } else {
+                song_index.min(remaining)
+            };
+            select_project_and_song(project_index, next_song);
+        }
+        Err(error) => dialog::alert_default(&format!("Cannot delete song: {error}")),
+    }
+}
+
+fn select_project_and_song(project_index: usize, song_index: usize) {
+    if let Some(mut choice) = app::widget_from_id::<menu::Choice>("project_name") {
+        choice.set_value(project_index as i32);
+    }
+    persist_project_selection();
+    refresh_song_choice();
+    if let Some(mut choice) = app::widget_from_id::<menu::Choice>("song_name") {
+        choice.set_value(song_index as i32);
+    }
+    persist_song_selection();
+    refresh_song_info();
+}
+
+fn delete_project_ui() {
+    let Some(catalog) = stored_catalog() else {
+        return;
+    };
+    if catalog.path.as_os_str().is_empty() {
+        dialog::alert_default("No drive is selected.");
+        return;
+    }
+    let index = choice_value("project_name").max(0) as usize;
+    let Some(project) = catalog.projects.get(index) else {
+        dialog::alert_default("No project is selected.");
+        return;
+    };
+    if catalog.projects.len() <= 1 {
+        dialog::alert_default("A drive must contain at least one project.");
+        return;
+    }
+    if !project.songs.is_empty() {
+        dialog::alert_default("Delete the project's songs before deleting the project.");
+        return;
+    }
+    if !require_write_mode() {
+        return;
+    }
+    if dialog::choice2_default(
+        &format!(
+            "Delete project \"{}\"? This cannot be undone.",
+            project.name
+        ),
+        "&Delete",
+        "&Cancel",
+        "",
+    ) != Some(0)
+    {
+        return;
+    }
+    match delete_project(&catalog.path, index + 1) {
+        Ok(()) => refresh_catalog(&catalog.path),
+        Err(error) => dialog::alert_default(&format!("Cannot delete project: {error}")),
+    }
+}
+
+fn rename_drive() {
+    let Some(catalog) = stored_catalog() else {
+        return;
+    };
+    if catalog.path.as_os_str().is_empty() {
+        dialog::alert_default("No drive is selected.");
+        return;
+    }
+    if !require_write_mode() {
+        return;
+    }
+    let Some(name) = dialog::input_default("Rename drive", &catalog.volume_name) else {
+        return;
+    };
+    let name = name.trim();
+    if name.is_empty() {
+        dialog::alert_default("The drive name cannot be empty.");
+        return;
+    }
+    if dialog::choice2_default("Write the new drive name to disk?", "&Write", "&Cancel", "")
+        != Some(0)
+    {
+        return;
+    }
+    match set_volume_name(&catalog.path, name) {
+        Ok(()) => refresh_catalog(&catalog.path),
+        Err(error) => dialog::alert_default(&format!("Cannot rename drive: {error}")),
+    }
+}
+
+fn rename_project() {
+    let Some(catalog) = stored_catalog() else {
+        return;
+    };
+    if catalog.path.as_os_str().is_empty() {
+        dialog::alert_default("No drive is selected.");
+        return;
+    }
+    let index = choice_value("project_name").max(0) as usize;
+    let Some(project) = catalog.projects.get(index) else {
+        dialog::alert_default("No project is selected.");
+        return;
+    };
+    if !require_write_mode() {
+        return;
+    }
+    let Some(name) = dialog::input_default("Rename project", &project.name) else {
+        return;
+    };
+    let name = name.trim();
+    if name.is_empty() {
+        dialog::alert_default("The project name cannot be empty.");
+        return;
+    }
+    if dialog::choice2_default(
+        "Write the new project name to disk?",
+        "&Write",
+        "&Cancel",
+        "",
+    ) != Some(0)
+    {
+        return;
+    }
+    match set_project_name(&catalog.path, index + 1, name) {
+        Ok(()) => refresh_catalog(&catalog.path),
+        Err(error) => dialog::alert_default(&format!("Cannot rename project: {error}")),
+    }
+}
+
+fn rename_song() {
+    let Some((catalog, project_index, song_index, song)) = selected_song("rename") else {
+        return;
+    };
+    if !require_write_mode() {
+        return;
+    }
+    let Some(name) = dialog::input_default("Rename song", &song.name) else {
+        return;
+    };
+    let name = name.trim();
+    if name.is_empty() {
+        dialog::alert_default("The song name cannot be empty.");
+        return;
+    }
+    if dialog::choice2_default("Write the new song name to disk?", "&Write", "&Cancel", "")
+        != Some(0)
+    {
+        return;
+    }
+    match set_song_name(&catalog.path, project_index + 1, song_index, name) {
+        Ok(()) => refresh_catalog(&catalog.path),
+        Err(error) => dialog::alert_default(&format!("Cannot rename song: {error}")),
+    }
+}
+
+fn write_protect_prompt(protected: bool) -> &'static str {
+    if protected {
+        return "Write-protect song on disk?";
+    }
+    "Write-enable song on disk?"
+}
+
+fn write_protect_confirmed(choice: Option<i32>) -> bool {
+    choice == Some(0)
+}
+
+fn update_song_write_protection() {
+    let Some(widget) = app::widget_from_id::<button::CheckButton>("song_write_protected") else {
+        return;
+    };
+    let protected = widget.value();
+    let Some((catalog, project_index, song_index, song)) = selected_song("update song lock status")
+    else {
+        set_check_button("song_write_protected", false, false);
+        return;
+    };
+    if !require_write_mode() {
+        set_check_button("song_write_protected", song.write_protected, true);
+        return;
+    }
+    let prompt = write_protect_prompt(protected);
+    let choice = dialog::choice2_default(prompt, "&Yes", "&No", "");
+    if !write_protect_confirmed(choice) {
+        set_check_button("song_write_protected", song.write_protected, true);
+        return;
+    }
+    match set_song_write_protected(&catalog.path, project_index + 1, song_index, protected) {
+        Ok(()) => {
+            refresh_catalog(&catalog.path);
+            select_project_and_song(project_index, song_index);
+        }
+        Err(error) => {
+            set_check_button("song_write_protected", song.write_protected, true);
+            dialog::alert_default(&format!("Cannot update song lock status: {error}"));
+        }
+    }
+}
+
+fn update_song_sample_rate() {
+    let Some((catalog, project_index, song_index, song)) =
+        selected_song("re-stamp the sample rate for")
+    else {
+        return;
+    };
+    let Some(mut sample_rate_output) = app::widget_from_id::<output::Output>("song_sample_rate")
+    else {
+        return;
+    };
+    let current = song.sample_rate.to_string();
+    let (new_rate, confirm_message) = match song.sample_rate {
+        44_100 => (48_000u32, "Re-stamp song as 48000Hz on disk?"),
+        48_000 => (44_100u32, "Re-stamp song as 44100Hz on disk?"),
+        88_200 => (96_000u32, "Re-stamp song as 96000Hz on disk?"),
+        96_000 => (88_200u32, "Re-stamp song as 88200Hz on disk?"),
+        _ => {
+            sample_rate_output.set_value(&current);
+            return;
+        }
+    };
+
+    sample_rate_output.set_value(&new_rate.to_string());
+    let confirmed = dialog::choice2_default(confirm_message, "&Yes", "&No", "") == Some(0);
+    if !confirmed {
+        sample_rate_output.set_value(&current);
+        return;
+    }
+    if !require_write_mode() {
+        sample_rate_output.set_value(&current);
+        return;
+    }
+
+    match set_song_sample_rate(&catalog.path, project_index + 1, song_index, new_rate) {
+        Ok(()) => {
+            let effective_rate = if new_rate >= 88_200 {
+                new_rate / 2
+            } else {
+                new_rate
+            };
+            mixer::state();
+            let mut state = mixer::state();
+            state.sample_rate = effective_rate;
+            mixer::set_state(state);
+            refresh_catalog(&catalog.path);
+            select_project_and_song(project_index, song_index);
+            update_copy_sample_rate_stamp(new_rate);
+        }
+        Err(error) => {
+            sample_rate_output.set_value(&current);
+            dialog::alert_default(&format!("Cannot update sample rate: {error}"));
+        }
+    }
+}
+
+fn update_copy_sample_rate_stamp(sample_rate: u32) {
+    let rate = sample_rate.to_string();
+    set_input("copy_sample_rate", &rate);
+    let Some(mut choice) = app::widget_from_id::<menu::Choice>("copy_ratechoice") else {
+        return;
+    };
+    let idx = match sample_rate {
+        44_100 => 0,
+        48_000 => 1,
+        88_200 => 2,
+        96_000 => 3,
+        _ => 4,
+    };
+    choice.set_value(idx);
+}
+
+fn lengthen_song(wamples: u32, silence_new: bool) {
+    let Some((catalog, project_index, song_index, song)) = selected_song("lengthen") else {
+        return;
+    };
+    if song.write_protected {
+        dialog::alert_default("The selected song is write protected.");
+        return;
+    }
+    if !require_write_mode() {
+        return;
+    }
+    match set_song_length(
+        &catalog.path,
+        project_index + 1,
+        song_index,
+        wamples,
+        silence_new,
+    ) {
+        Ok(actual) => {
+            refresh_catalog(&catalog.path);
+            select_project_and_song(project_index, song_index);
+            set_output(
+                "status_message",
+                &format!("Length set to {actual} wamples."),
+            );
+        }
+        Err(error) => dialog::alert_default(&format!("Cannot lengthen song: {error}")),
+    }
+}
+
+fn wamples_from_seconds(sample_rate: u32, seconds: u32) -> Option<u32> {
+    let effective_rate = if sample_rate >= 88_200 {
+        sample_rate / 2
+    } else {
+        sample_rate
+    };
+    if effective_rate == 0 {
+        return None;
+    }
+    u64::from(seconds)
+        .checked_mul(u64::from(effective_rate))
+        .and_then(|value| u32::try_from(value).ok())
+}
+
+fn update_widgets(catalog: &DriveCatalog) {
+    store_catalog(catalog.clone());
+    set_drive_name(&catalog.volume_name);
+    set_output("drive_version", &catalog.fs_version);
+    set_output("drive_projects", &catalog.project_count.to_string());
+    refresh_free_space();
+    set_catalog_text(
+        &catalog.catalog_text_with_options(display_catalog_options(&settings::options())),
+    );
+    let has_drive = !catalog.path.as_os_str().is_empty();
+    set_button_active("drive_rename", has_drive);
+    set_button_active("drive_new_image", true);
+    set_button_active("project_create", has_drive);
+    set_button_active("project_rename", !catalog.projects.is_empty());
+    populate_project_choice(catalog);
+    let status = if catalog.path.as_os_str().is_empty() {
+        "No drive selected"
+    } else {
+        "Ready"
+    };
+    set_output("status_message", status);
+    update_snapshot();
+}
+
+fn populate_project_choice(catalog: &DriveCatalog) {
+    let Some(mut choice) = app::widget_from_id::<menu::Choice>("project_name") else {
+        return;
+    };
+    choice.clear();
+    for project in &catalog.projects {
+        choice.add_choice(&project.name);
+    }
+    if catalog.projects.is_empty() {
+        choice.deactivate();
+        refresh_song_choice();
+        return;
+    }
+    choice.activate();
+    let mut selected = 0;
+    if !catalog.path.as_os_str().is_empty()
+        && let Some(index) = last_project_index(&catalog.path).ok().flatten()
+    {
+        selected = index;
+    }
+    selected = selected.min(catalog.projects.len() - 1);
+    choice.set_value(selected as i32);
+    refresh_song_choice();
+}
+
+fn refresh_song_choice() {
+    let Some(catalog) = stored_catalog() else {
+        return;
+    };
+    let Some(mut choice) = app::widget_from_id::<menu::Choice>("song_name") else {
+        return;
+    };
+    choice.clear();
+    let project_index = choice_value("project_name").max(0) as usize;
+    let Some(project) = catalog.projects.get(project_index) else {
+        choice.add_choice("-- Empty project --");
+        choice.set_value(0);
+        choice.deactivate();
+        set_output("project_songs", "");
+        set_button_active("project_delete", false);
+        set_button_active("song_create", false);
+        clear_song_info();
+        update_snapshot();
+        return;
+    };
+    set_output("project_songs", &project.songs.len().to_string());
+    set_button_active(
+        "project_delete",
+        catalog.projects.len() > 1 && project.songs.is_empty(),
+    );
+    set_button_active("song_create", true);
+    let labels = song_choice_labels(project);
+    for label in &labels {
+        choice.add_choice(label);
+    }
+    if project.songs.is_empty() {
+        choice.set_value(0);
+        choice.deactivate();
+        clear_song_info();
+        update_snapshot();
+        return;
+    }
+    choice.activate();
+    let mut selected = 1;
+    if !catalog.path.as_os_str().is_empty()
+        && let Some(song_id) = last_song_index(&catalog.path, project_index + 1)
+            .ok()
+            .flatten()
+    {
+        selected = song_id;
+    }
+    selected = selected.clamp(1, project.songs.len());
+    choice.set_value(selected as i32);
+    refresh_song_info();
+}
+
+fn song_choice_labels(project: &ProjectCatalog) -> Vec<String> {
+    if project.songs.is_empty() {
+        return vec!["-- Empty project --".to_owned()];
+    }
+    let mut labels = Vec::with_capacity(project.songs.len() + 1);
+    labels.push("-- All songs --".to_owned());
+    for (index, song) in project.songs.iter().enumerate() {
+        labels.push(format!("{}: {}", index + 1, song.name));
+    }
+    labels
+}
+
+fn refresh_song_info() {
+    let _ = playback_stop();
+    let Some(catalog) = stored_catalog() else {
+        return;
+    };
+    let project_index = choice_value("project_name").max(0) as usize;
+    let Some(project) = catalog.projects.get(project_index) else {
+        clear_song_info();
+        update_snapshot();
+        return;
+    };
+    let song_index = choice_value("song_name");
+    if song_index <= 0 {
+        clear_song_info();
+        update_snapshot();
+        return;
+    }
+    let Some(song) = project.songs.get((song_index - 1) as usize) else {
+        clear_song_info();
+        update_snapshot();
+        return;
+    };
+    set_output_state("song_tracks", &song.logical_channels.to_string(), true);
+    set_output_state("song_duration", &song.duration, true);
+    set_output_state("song_sample_rate", &song.sample_rate.to_string(), true);
+    set_output_state("song_bit_depth", &song.bit_depth.to_string(), true);
+    set_output_state("song_messages", "No messages.", true);
+    set_check_button("song_write_protected", song.write_protected, true);
+    set_button_active("song_rename", true);
+    set_button_active("song_delete", true);
+    set_button_active("song_go_locate", true);
+    set_button_active("song_edit_locate", true);
+    populate_locate_points(&song.locate_points);
+    update_locate_controls();
+    let wamples = song.locate_point_wamples.last().copied().unwrap_or(0);
+    recorder::set_song_with_locate_points(
+        &song.name,
+        song.sample_rate,
+        wamples,
+        song_index as u32,
+        song.logical_channels,
+        song.write_protected,
+        &song.locate_point_wamples,
+    );
+    refresh_copy_source();
+    update_snapshot();
+}
+
+fn clear_song_info() {
+    for id in [
+        "song_tracks",
+        "song_duration",
+        "song_sample_rate",
+        "song_bit_depth",
+        "song_messages",
+    ] {
+        set_output_state(id, "", false);
+    }
+    set_check_button("song_write_protected", false, false);
+    set_button_active("song_rename", false);
+    set_button_active("song_delete", false);
+    set_button_active("song_go_locate", false);
+    set_button_active("song_edit_locate", false);
+    if let Some(mut choice) = app::widget_from_id::<menu::Choice>("song_locate_points") {
+        choice.clear();
+        choice.deactivate();
+    }
+    recorder::clear_song();
+    refresh_copy_source();
+}
+
+fn populate_locate_points(labels: &[String]) {
+    let Some(mut choice) = app::widget_from_id::<menu::Choice>("song_locate_points") else {
+        return;
+    };
+    choice.clear();
+    for label in labels {
+        choice.add_choice(label);
+    }
+    if labels.is_empty() {
+        choice.deactivate();
+        return;
+    }
+    choice.activate();
+    choice.set_value(0);
+}
+
+fn set_output_state(id: &str, value: &str, active: bool) {
+    let Some(mut widget) = app::widget_from_id::<output::Output>(id) else {
+        return;
+    };
+    widget.set_value(value);
+    if active {
+        widget.activate();
+    } else {
+        widget.deactivate();
+    }
+}
+
+fn set_check_button(id: &str, value: bool, active: bool) {
+    let Some(mut widget) = app::widget_from_id::<button::CheckButton>(id) else {
+        return;
+    };
+    widget.set_checked(value);
+    if active {
+        widget.activate();
+    }
+    if !active {
+        widget.deactivate();
+    }
+}
+
+fn set_check_value(id: &str, value: bool) {
+    if let Some(widget) = app::widget_from_id::<button::CheckButton>(id) {
+        widget.set_checked(value);
+    }
+}
+
+fn apply_transfer_command(command: Command) {
+    match command {
+        Command::TransferImage(path, volume, project) => set_transfer_image(path, volume, project),
+        Command::TransferSong(name, rate, tracks) => set_transfer_song(name, rate, tracks),
+        Command::TransferCopies(copies) => set_transfer_copies(copies),
+        Command::TransferList(path) => load_transfer_list(path),
+        Command::TransferOverwrite(overwrite) => set_transfer_overwrite(overwrite),
+        Command::TransferRun => run_transfer(),
+        Command::TransferClear => clear_transfer(),
+        Command::TransferCancel => cancel_active_transfer(),
+        _ => {}
+    }
+}
+
+fn send_command(command: Command) {
+    let (sender, _) = app::channel::<Command>();
+    sender.send(command);
+}
+
+fn apply_command(command: Command) {
+    match command {
+        Command::DriveSafety(enabled) => {
+            fluid_setup::set_drive_safety(enabled);
+            update_snapshot();
+        }
+        Command::SelectTab(tab) => select_tab(tab),
+        Command::SelectProject(index) => select_project(index),
+        Command::SelectSong(index) => select_song(index),
+        Command::LengthenSong(wamples, silence_new) => lengthen_song(wamples, silence_new),
+        Command::SaveImage(path, overwrite) => save_image(&path, overwrite),
+        Command::FormatImage(path, volume, project) => {
+            format_selected_image(&path, &volume, &project)
+        }
+        Command::SaveHeader(path, overwrite) => save_header(&path, overwrite),
+        Command::LoadHeader(path) => {
+            let _ = load_header(&path);
+        }
+        Command::RecoverSong(wamples) => recover_song(wamples),
+        Command::Orphans => orphans(),
+        Command::RecoverOrphans => recover_orphans(),
+        Command::CopyToPc(directory, overwrite) => {
+            set_input("copy_project_dir", &directory.to_string_lossy());
+            let Ok(options) = copy_options_from_widgets() else {
+                set_output("status_message", "Invalid Copy to PC settings");
+                return;
+            };
+            let Some(catalog) = stored_catalog() else {
+                set_output("status_message", "No drive selected");
+                return;
+            };
+            copy_to_pc_run(&catalog.path, &options, overwrite);
+        }
+        Command::ToHd24File(track, path) => set_to_hd24_file(track, &path),
+        Command::ToHd24Action(track, action) => set_to_hd24_action(track, action),
+        Command::ToHd24Transfer => copy_to_hd24_ui(),
+        command @ (Command::TransferImage(..)
+        | Command::TransferSong(..)
+        | Command::TransferCopies(..)
+        | Command::TransferList(..)
+        | Command::TransferOverwrite(..)
+        | Command::TransferRun
+        | Command::TransferClear
+        | Command::TransferCancel) => apply_transfer_command(command),
+        Command::CopyTracks(selection) => set_copy_tracks(&selection),
+        Command::CopyFormat(requested) => {
+            if let Some(index) = CopyFormat::ALL
+                .iter()
+                .position(|format| *format == requested)
+                && let Some(mut choice) = app::widget_from_id::<menu::Choice>("copy_format")
+            {
+                choice.set_value(index as i32);
+            }
+            update_snapshot();
+        }
+        Command::CopyRate(rate) => {
+            let checked = rate.is_some();
+            if let Some(mut widget) = app::widget_from_id::<button::CheckButton>("copy_custom_rate")
+            {
+                widget.set_value(checked);
+            }
+            if let Some(rate) = rate {
+                set_input("copy_sample_rate", &rate.to_string());
+                if let Some(mut choice) = app::widget_from_id::<menu::Choice>("copy_ratechoice") {
+                    if let Some(index) = RATE_CHOICES.iter().position(|value| *value == rate) {
+                        choice.set_value(index as i32);
+                    } else {
+                        choice.set_value(RATE_CHOICES.len() as i32);
+                    }
+                }
+            }
+            refresh_copy_rate_state();
+        }
+        Command::CopyRange(range) => {
+            let Some((from, to)) = range else {
+                if let Some(mut widget) = app::widget_from_id::<menu::Choice>("copy_from") {
+                    widget.deactivate();
+                }
+                if let Some(mut widget) = app::widget_from_id::<menu::Choice>("copy_to") {
+                    widget.deactivate();
+                }
+                return;
+            };
+            let points = stored_catalog().and_then(|catalog| {
+                let project_index = choice_value("project_name").max(0) as usize;
+                let song_value = choice_value("song_name");
+                if song_value <= 0 {
+                    return None;
+                }
+                catalog
+                    .projects
+                    .get(project_index)
+                    .and_then(|project| project.songs.get((song_value - 1) as usize))
+                    .map(copy_range_points)
+            });
+            let Some(points) = points else {
+                return;
+            };
+            let nearest = |wample: u32| {
+                points
+                    .iter()
+                    .enumerate()
+                    .min_by_key(|item| item.1.1.abs_diff(wample))
+                    .map_or(0, |(index, _)| index)
+            };
+            if let Some(mut widget) = app::widget_from_id::<menu::Choice>("copy_from") {
+                widget.set_value(nearest(from) as i32);
+            }
+            if let Some(mut widget) = app::widget_from_id::<menu::Choice>("copy_to") {
+                widget.set_value(nearest(to) as i32);
+            }
+        }
+        Command::CopySplit(bytes) => set_copy_split(bytes),
+        Command::CopyMix(selection) => set_copy_mix(selection),
+        Command::Recorder(command) => apply_recorder_command(command),
+        Command::Mixer(command) => apply_mixer_command(command),
+        Command::State => {}
+        Command::Quit => app::quit(),
+    }
+}
+
+fn apply_recorder_command(command: RecorderCommand) {
+    match command {
+        RecorderCommand::Play => playback_start(),
+        RecorderCommand::Pause => {
+            recorder::pause();
+            playback_pause();
+        }
+        RecorderCommand::Stop => {
+            recorder::stop();
+            let _ = playback_stop();
+        }
+        RecorderCommand::Seek(wample) => {
+            recorder::seek(wample);
+            playback_seek(wample);
+        }
+        RecorderCommand::Loop(enabled) => {
+            recorder::set_loop_enabled(enabled);
+            playback_sync_recorder();
+        }
+        RecorderCommand::Rewind => {
+            recorder::rewind();
+            playback_seek(recorder::position_wample());
+        }
+        RecorderCommand::FastForward => {
+            recorder::fast_forward();
+            playback_seek(recorder::position_wample());
+        }
+        RecorderCommand::SetLocate(enabled) => recorder::set_locate_mode(enabled),
+        RecorderCommand::Locate(point) => apply_recorder_locate_point(point),
+        RecorderCommand::Arm(track, armed) => {
+            if let Err(error) = recorder::set_arm(track as usize - 1, armed) {
+                set_output("status_message", &format!("Cannot arm track: {error}"));
+            }
+        }
+        RecorderCommand::ArmToggle(track) => {
+            if let Err(error) = recorder::toggle_arm(track as usize - 1) {
+                set_output("status_message", &format!("Cannot arm track: {error}"));
+            }
+        }
+        RecorderCommand::ArmAll(armed) => recorder::set_all_armed(armed),
+        RecorderCommand::ArmRange(start, end, armed) => {
+            recorder::set_arm_range(start as usize - 1, end as usize - 1, armed);
+        }
+        RecorderCommand::Jog(delta) => {
+            recorder::jog(delta);
+            playback_seek(recorder::position_wample());
+        }
+        RecorderCommand::AutoInput(enabled) => recorder::set_auto_input(enabled),
+        RecorderCommand::AllInput(enabled) => recorder::set_all_input(enabled),
+        RecorderCommand::PeakMode => fluid_setup::lcd_show_peak_mode(recorder::cycle_peak_mode()),
+        RecorderCommand::PeakClear => {
+            recorder::clear_peaks();
+        }
+        RecorderCommand::Preview(directory) => render_preview(&directory),
+        RecorderCommand::LedTest(visible) => fluid_setup::set_all_recorder_leds(visible),
+    }
+    update_snapshot();
+}
+
+fn apply_recorder_locate_point(point: RecorderLocatePoint) {
+    let index = point.index();
+    if !recorder::set_locate_mode_active() {
+        if let Some(wample) = recorder::locate_point(index) {
+            recorder::seek(wample);
+            playback_seek(wample);
+        }
+        return;
+    }
+
+    let position = recorder::position_wample();
+    recorder::set_locate_mode(false);
+    let Some((catalog, project_index, song_index, song)) = selected_song("set locate point") else {
+        return;
+    };
+    if song.write_protected {
+        dialog::alert_default("The selected song is write protected.");
+        return;
+    }
+    if let Err(error) = set_song_locate_position(
+        &catalog.path,
+        project_index + 1,
+        song_index,
+        index,
+        position,
+    ) {
+        dialog::alert_default(&format!("Cannot set locate point: {error}"));
+        return;
+    }
+    recorder::set_locate_point(index, position);
+    match point {
+        RecorderLocatePoint::LoopStart => recorder::set_loop_start(position),
+        RecorderLocatePoint::LoopEnd => recorder::set_loop_end(position),
+        RecorderLocatePoint::PunchIn | RecorderLocatePoint::PunchOut => recorder::refresh(),
+    }
+}
+
+fn apply_mixer_command(command: MixerCommand) {
+    let track = |value: u32| value as usize - 1;
+    let mix = |result: Result<(), hd24_rust::MixError>| result.map_err(|error| error.to_string());
+    let result = match command {
+        MixerCommand::Select(value) => mix(mixer::select_channel(track(value))),
+        MixerCommand::Fader(value, fader) => mix(mixer::set_fader(track(value), fader)),
+        MixerCommand::Pan(value, pan) => mix(mixer::set_pan(track(value), pan)),
+        MixerCommand::Mute(value, mute) => mix(mixer::set_mute(track(value), mute)),
+        MixerCommand::Solo(value, solo) => mix(mixer::set_solo(track(value), solo)),
+        MixerCommand::Bypass(value, bypass) => mix(mixer::set_channel_bypass(track(value), bypass)),
+        MixerCommand::Load(path) => mixer::load(&path),
+        MixerCommand::Save(path) => mixer::save(&path),
+    };
+    if let Err(error) = result {
+        set_output("status_message", &format!("Mixer command failed: {error}"));
+    }
+    playback_update_mixer();
+    update_snapshot();
+}
+
+fn select_tab(tab: Tab) {
+    let Some(mut tabs) = app::widget_from_id::<group::Tabs>("main_tabs") else {
+        return;
+    };
+    let Some(child) = tabs.child(tab.index() as i32) else {
+        return;
+    };
+    let Some(group) = child.as_group() else {
+        return;
+    };
+    let _ = tabs.set_value(&group);
+    app::redraw();
+    update_snapshot();
+}
+
+fn select_project(index: usize) {
+    let Some(mut choice) = app::widget_from_id::<menu::Choice>("project_name") else {
+        return;
+    };
+    choice.set_value(index.saturating_sub(1) as i32);
+    persist_project_selection();
+    refresh_song_choice();
+}
+
+fn select_song(index: usize) {
+    let Some(mut choice) = app::widget_from_id::<menu::Choice>("song_name") else {
+        return;
+    };
+    choice.set_value(index as i32);
+    persist_song_selection();
+    refresh_song_info();
+}
+
+fn update_snapshot() {
+    store_snapshot(snapshot_from_widgets());
+}
+
+fn snapshot_from_widgets() -> Snapshot {
+    let run = transfer_run_state().clone();
+    let Some(catalog) = stored_catalog() else {
+        return Snapshot {
+            copy_format: selected_copy_format(),
+            drive_write_enabled: settings::drive_write_enabled(),
+            transfer_running: run.running,
+            transfer_percent: run.percent,
+            transfer_cancelled: run.cancelled,
+            ..Snapshot::default()
+        }
+        .with_transfer(&transfer_settings());
+    };
+    let (tab, tab_visible) =
+        match app::widget_from_id::<group::Tabs>("main_tabs").and_then(|tabs| tabs.value()) {
+            Some(group) => (group.label(), group.visible()),
+            None => (String::new(), false),
+        };
+    let project_index = choice_value_opt("project_name");
+    let song_index = choice_value_opt("song_name");
+    let song_count = project_index
+        .and_then(|index| catalog.projects.get(index))
+        .map_or(0, |project| project.songs.len());
+    let (audio_backend, audio_running) = playback_status();
+    Snapshot {
+        tab,
+        tab_visible,
+        project: project_index.map(|index| index + 1),
+        song: song_index,
+        project_count: catalog.projects.len(),
+        song_count,
+        transport: recorder::transport_label(),
+        position_wample: recorder::position_wample(),
+        loop_enabled: recorder::loop_enabled(),
+        set_locate: recorder::set_locate_mode_active(),
+        auto_input: recorder::auto_input(),
+        all_input: recorder::all_input(),
+        peak_mode: recorder::peak_mode(),
+        peak_track_mode: recorder::peak_track_mode(0),
+        selected_channel: mixer::selected_channel(),
+        mixer_bypass: mixer::global_bypass(),
+        master_fader: mixer::master_fader().to_string(),
+        status_message: output_value("status_message"),
+        drive_write_enabled: settings::drive_write_enabled(),
+        audio_backend,
+        audio_running,
+        copy_format: selected_copy_format(),
+        transfer_running: run.running,
+        transfer_percent: run.percent,
+        transfer_cancelled: run.cancelled,
+        ..Snapshot::default()
+    }
+    .with_transfer(&transfer_settings())
+}
+
+fn store_snapshot(snapshot: Snapshot) {
+    let store = CURRENT_SNAPSHOT.get_or_init(|| Mutex::new(Snapshot::default()));
+    if let Ok(mut guard) = store.lock() {
+        *guard = snapshot;
+    }
+}
+
+fn current_snapshot() -> Snapshot {
+    let store = CURRENT_SNAPSHOT.get_or_init(|| Mutex::new(Snapshot::default()));
+    match store.lock() {
+        Ok(guard) => guard.clone(),
+        Err(_) => Snapshot::default(),
+    }
+}
+
+fn refresh_free_space() {
+    let Some(catalog) = stored_catalog() else {
+        return;
+    };
+    let rate_index = choice_value("drive_rate").max(0) as usize;
+    let tracks_index = choice_value("drive_tracks").max(0) as usize;
+    let rate = RATE_CHOICES.get(rate_index).copied().unwrap_or(48_000);
+    let tracks = TRACK_CHOICES.get(tracks_index).copied().unwrap_or(24);
+    set_output("drive_free_space", &catalog.free_space_string(rate, tracks));
+}
+
+fn set_drive_name(value: &str) {
+    let Some(mut choice) = app::widget_from_id::<menu::Choice>("drive_name") else {
+        return;
+    };
+    choice.clear();
+    choice.add_choice(value);
+    choice.set_value(0);
+}
+
+fn set_button_active(id: &str, active: bool) {
+    let Some(mut widget) = app::widget_from_id::<button::Button>(id) else {
+        return;
+    };
+    if active {
+        widget.activate();
+    } else {
+        widget.deactivate();
+    }
+}
+
+fn set_output(id: &str, value: &str) {
+    if let Some(mut widget) = app::widget_from_id::<output::Output>(id) {
+        widget.set_value(value);
+    }
+}
+
+fn output_value(id: &str) -> String {
+    app::widget_from_id::<output::Output>(id).map_or_else(String::new, |widget| widget.value())
+}
+
+fn set_catalog_text(value: &str) {
+    let Some(mut display) = app::widget_from_id::<text::TextDisplay>("drive_catalog") else {
+        return;
+    };
+    let mut buffer = text::TextBuffer::default();
+    buffer.set_text(value);
+    display.set_buffer(Some(buffer));
+}
+
+fn set_choice_value(id: &str, value: i32) {
+    if let Some(mut choice) = app::widget_from_id::<menu::Choice>(id) {
+        choice.set_value(value);
+    }
+}
+
+fn choice_value(id: &str) -> i32 {
+    choice_value_opt(id).map_or(0, |value| value as i32)
+}
+
+fn choice_value_opt(id: &str) -> Option<usize> {
+    let value = app::widget_from_id::<menu::Choice>(id)?.value();
+    (value >= 0).then_some(value as usize)
+}
+
+fn store_catalog(catalog: DriveCatalog) {
+    let store = CURRENT_CATALOG.get_or_init(|| Mutex::new(None));
+    if let Ok(mut guard) = store.lock() {
+        *guard = Some(catalog);
+    }
+}
+
+fn stored_catalog() -> Option<DriveCatalog> {
+    let store = CURRENT_CATALOG.get_or_init(|| Mutex::new(None));
+    match store.lock() {
+        Ok(guard) => guard.clone(),
+        Err(_) => None,
+    }
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Options {
+    device: Option<PathBuf>,
+    control_socket: Option<PathBuf>,
+    audio_backend: Option<AudioBackendKind>,
+    force: bool,
+    header: Option<PathBuf>,
+    help: bool,
+}
+
+fn parse_args(args: impl Iterator<Item = String>) -> Result<Options, String> {
+    let mut options = Options::default();
+    let mut args = args.peekable();
+    while let Some(argument) = args.next() {
+        if argument == "-h" || argument == "--help" {
+            options.help = true;
+            continue;
+        }
+        if argument == "--force" {
+            options.force = true;
+            continue;
+        }
+        if let Some(rest) = argument.strip_prefix("--header=") {
+            options.header = Some(PathBuf::from(rest));
+            continue;
+        }
+        if argument == "--header" {
+            let value = args.next().ok_or("--header requires a path")?;
+            options.header = Some(PathBuf::from(value));
+            continue;
+        }
+        if let Some(rest) = argument.strip_prefix("--dev=") {
+            options.device = Some(PathBuf::from(rest));
+            continue;
+        }
+        if argument == "--dev" {
+            let value = args.next().ok_or("--dev requires a path")?;
+            options.device = Some(PathBuf::from(value));
+            continue;
+        }
+        if let Some(rest) = argument.strip_prefix("--audio-backend=") {
+            options.audio_backend =
+                Some(parse_audio_backend(rest).map_err(|error| format!("{error}\n{USAGE}"))?);
+            continue;
+        }
+        if argument == "--audio-backend" {
+            let value = args.next().ok_or("--audio-backend requires a value")?;
+            options.audio_backend =
+                Some(parse_audio_backend(&value).map_err(|error| format!("{error}\n{USAGE}"))?);
+            continue;
+        }
+        if let Some(rest) = argument.strip_prefix("--control-socket=") {
+            options.control_socket = Some(PathBuf::from(rest));
+            continue;
+        }
+        if argument == "--control-socket" {
+            let value = args.next().ok_or("--control-socket requires a path")?;
+            options.control_socket = Some(PathBuf::from(value));
+            continue;
+        }
+        if argument.starts_with('-') {
+            return Err(format!("Invalid argument: {argument}\n{USAGE}"));
+        }
+        if options.device.is_some() {
+            return Err(format!("Multiple devices specified: {argument}\n{USAGE}"));
+        }
+        options.device = Some(PathBuf::from(argument));
+    }
+    Ok(options)
+}
+
+#[path = "hd24connect/control.rs"]
+mod control;
+#[path = "hd24connect/fluid_setup.rs"]
+mod fluid_setup;
+#[path = "hd24connect/fluid_ui.rs"]
+mod fluid_ui;
+#[path = "hd24connect/locate_edit.rs"]
+mod locate_edit;
+#[path = "hd24connect/mixer.rs"]
+mod mixer;
+#[path = "hd24connect/new_song.rs"]
+mod new_song;
+#[path = "hd24connect/options_dialog.rs"]
+mod options_dialog;
+#[path = "hd24connect/recorder.rs"]
+mod recorder;
+#[path = "hd24connect/settings.rs"]
+mod settings;
+#[cfg(test)]
+#[path = "hd24connect/tests.rs"]
+mod tests;
