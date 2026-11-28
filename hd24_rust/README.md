@@ -124,7 +124,10 @@ inert local toggle whose value and artwork are preserved across syncs, and only
 the per-track record LEDs follow arm state. The jog wheel seeks 300 wamples per
 pixel of horizontal drag, clamped to the song bounds. The **AUTO IN** and
 **ALL IN** buttons independently drive the C++ input-monitoring matrix and
-per-track input LEDs. Recorder solo/mute buttons change shared mixer state and
+per-track input LEDs. Both flags are carried into the live playback renderer when
+playback starts and whenever they change, so the button state survives the 30 ms
+position sync and **ALL IN** switches JACK dry outputs to monitor inputs.
+Recorder solo/mute buttons change shared mixer state and
 update both tabs, a deliberate deviation from the current C++ handlers where the
 mixer calls are commented out. `mix-solo` and `mix-mute` use the same shared
 state, so socket commands and UI clicks cannot leave the tabs out of sync.
@@ -143,7 +146,19 @@ selected. The generated **Edit...** button opens a C++-style modal dialog for
 locate points 0-24: hours/minutes/seconds, frame/sample/hundredth subseconds,
 an eight-byte name and, for loop start/end, the export-range checkbox. It is
 disabled for the virtual `END` point, and OK writes both name and position into
-the song metadata. The Copy to PC **Project directory** input appends the platform
+the song metadata. The generated track-slip dropdown and **Edit...** button are a
+deliberate Rust-only extension below **Go**, with write-protect and recovery
+messages shifted down to make room. The dropdown lists one entry per logical
+track with signed milliseconds and sample offset. **Edit...** opens a modal dialog
+accepting signed samples or milliseconds; OK applies the canonical sample offset,
+clamped to the ADATFS +/-170 ms range, to playback immediately. The `-` and `+`
+buttons step the selected track by one quarter millisecond (effective rate / 4000
+samples), clamped to the same range; holding either button repeats every fifth
+second. **Reset** sets the selected track to zero. If the transport is playing,
+the song metadata write is deferred until the transport stops, so editing does not
+stop playback or reset the cursor. At high sample rates the logical track's two
+physical slots are updated together. The `track-slip` control socket command
+applies the same change. The Copy to PC **Project directory** input appends the platform
 separator when edited and restores the last used directory at startup. Drive
 safety uses plain round buttons whose callbacks set both values, as in C++.
 The recorder LCD reproduces the C++ `song()`
@@ -151,13 +166,15 @@ strings (`    No Song     ` / `    Selected    `, or `S<id>:\<name>` with
 duration, write-protect and track count), and the timecode digits use the C++
 `HH:MM:SS:FF` cursor format.
 The Mixer tab's first channel mirrors `MixerChannelUI::make_window()`: round
-select at (0,0,15,20), oval pan dial at (0,25,20,20), solo/mute image toggles at
-(0,45,20,15) and (0,65,20,15), channel number on the mute button,
-`VerticalNice` fader at (0,92,18,128) and level meter at (18,93,4,132). The
-meter is a `NoBox` percent widget whose custom draw uses the C++ 128px green
-fill and black erase lines. The solo/mute toggles use the C++ up and down GIFs,
-and a test verifies that all mixer GIFs are byte-identical to
-`src/frontend/images`. The channel pitch is 23px, matching `MixerUI::init_gui()`.
+select at (0,0,15,20), oval pan dial at (0,25,20,20), solo image toggle at
+(0,48,20,15), mute image toggle at (0,65,20,15), a separate channel-number frame
+below mute, `VerticalNice` fader at (0,92,18,128) and level meter at (18,93,4,132).
+The meter is a `NoBox` percent widget whose custom draw uses the C++ 128px green
+fill and black erase lines. Moving a fader, pan or master control updates the
+control widgets without clearing live meter peaks, so channel VU meters do not
+blink. The solo/mute toggles use the C++ up and down GIFs, and a test verifies
+that all mixer GIFs are byte-identical to `src/frontend/images`. The channel
+pitch is 23px, matching `MixerUI::init_gui()`.
 
 UI geometry can be checked numerically from screenshots without viewing them by
 using `tools/ui_visual_check.py` (requires Python 3 with `numpy` and `pillow`).
@@ -281,23 +298,26 @@ unless the template already contains `<s#>`.
 callbacks and a shared `TransferController`; cancellation is checked between
 audio blocks and files, and returns `TransferError::Cancelled` or
 `ImportError::Cancelled` without claiming a partial transfer succeeded.
-The library also provides a first PC-to-HD24 import slice through
-`import_wav_to_track`: it reads canonical PCM WAV files, mixes all source
-channels or selects one channel, requires the WAV rate to match the target song,
-lengthens the song with silenced clusters and writes only the selected logical
-track. The preferred source is 24-bit audio at the song sample rate; warning-only
-handling for non-24-bit or wrong-rate sources is planned. High-rate songs split
-each pair of WAV samples across the two physical track halves. The library also
-exposes `erase_track`,
-`silence_track_wamples` and `stripe_smpte_track`, which zero one logical track
-over the whole song or a wample range, or write a full-length SMPTE/LTC signal
-to one track. The Copy-to-HD24 tab wires WAV import and track actions into that
-path, with C++ `up.gif` and `down.gif` icons on the list movement buttons;
-`Erase` and `SMPTE` rows work without a source file, and SMPTE striping uses the
-existing song length. There is no resampling: 16-bit input becomes a signed
-24-bit value with a zero low byte, 24-bit input is preserved, and 32-bit input
-is truncated by dropping the low byte. AIFF/libsndfile input parity remains
-future work.
+The library provides PC-to-HD24 import through `import_wav_to_track` and
+`import_track_list`: it reads WAV and AIFF/AIFC files selected by container
+content rather than file extension, supports PCM and IEEE-float samples, mixes
+all source channels or selects one channel, lengthens the song with silenced
+clusters and writes only the selected logical track. The preferred source is
+24-bit audio at the song sample rate. A source-rate mismatch, non-24-bit input,
+or multi-channel-to-mono conversion produces an `ImportWarning`; the
+`*_with_warnings` variants pass it to a caller-supplied handler that returns
+`true` for OK or `false` for Cancel, and batch imports collect every accepted
+warning in `ImportListReport::warnings`. High-rate songs split each pair of
+samples across the two physical track halves. The library also exposes
+`erase_track`, `silence_track_wamples` and `stripe_smpte_track`, which zero one
+logical track over the whole song or a wample range, or write a full-length
+SMPTE/LTC signal to one track. The Copy-to-HD24 tab wires audio import and track
+actions into that path, with C++ `up.gif` and `down.gif` icons on the list
+movement buttons; `Erase` and `SMPTE` rows work without a source file, and SMPTE
+striping uses the existing song length. There is no resampling: 16-bit input
+shifts up 8 bits, 24-bit input is preserved, 32-bit input drops the low byte,
+and IEEE-float input is scaled and clamped to signed 24-bit. AIFF and AIFC use
+the `NONE` and `sowt` compression markers for big- and little-endian samples.
 Active transfers report byte-based progress and can be cancelled from the
 generated **Cancel** button or the control socket. The Recorder tab tracks
 playhead, transport, loop points and arm flags, and `play` starts realtime
@@ -327,9 +347,18 @@ returns the recorder to Stopped. JACK and PortAudio are loaded at runtime with
 `dlopen` on Unix and `LoadLibraryA` on Windows, so no link-time audio-library
 dependency is required.
 Playback reads song audio through the same
-library song/audio code as export, caches one full HD24 audio block per track,
-and applies the current Mixer fader, pan, mute, solo and bypass values before
-output. Global bypass mirrors to every channel strip, matching C++ `mix()`. At 88.2/96 kHz it uses the C++
+library song/audio code as export, reads each full HD24 audio block once and
+keeps the previous/current/next blocks centred on the playhead in a four-slot
+ring. Entering a cached neighbour rotates the ring and reads only the new outer
+block from the spare slot, so the playhead always has about 170 ms of audio on
+each side while the buffer being read stays out of use. Each buffer has a
+modified flag that is reset when that buffer is loaded from disk. Samples past
+the end of the image decode as silence. Every track applies its signed track-slip
+offset to the song cursor before decoding from the shared block buffer, so a
+positive offset reads later samples and a negative offset reads earlier samples.
+Edits take effect in the running renderer immediately. It applies the
+current Mixer fader, pan, mute, solo and bypass values before output.
+ Global bypass mirrors to every channel strip, matching C++ `mix()`. At 88.2/96 kHz it uses the C++
 half-rate playback convention. The Mixer tab stores per-channel fader, pan,
 mute, solo, bypass and four-band EQ state, and can load/save the C++ `.mix` text
 format. Preview renders a five-second float stereo mixdown from the current
@@ -351,8 +380,8 @@ printf 'tab project/song\nstate\n' | nc -U /tmp/hd24connect.sock
 The complete command list, aliases, argument forms and state fields are in
 [`socket_api.md`](socket_api.md). It covers tab/project/song selection, drive
 image and header operations, Copy to PC settings, the scripted Copy to HD24 API,
-Recorder playback/loop/arm/peak controls, SET LOC/locate-point controls and Mixer
-controls. Loading a song restores its stored loop-start and loop-end points; when
+Recorder playback/loop/arm/peak controls, track-slip controls, SET
+LOC/locate-point controls and Mixer controls. Loading a song restores its stored loop-start and loop-end points; when
 looping is on, playback wraps from loop end back to loop start rather than locate
 0. `rec-leds <on|off>` forces every recorder LED on or off for visual
 tests; LEDs start hidden by default and follow playback peaks while audio is
@@ -360,10 +389,14 @@ running. `rec-peakmode` cycles no-hold, momentary and continuous peak hold, and
 `rec-peakclear` resets held peaks. `rec-setloc <on|off>` toggles SET LOC mode;
 `rec-locate <loopstart|loopend|punchin|punchout>` then writes the current
 playhead into the selected song's metadata and clears SET LOC, or seeks to the
-stored point when SET LOC is off. The REHEARSE and REC buttons have no effect for
+stored point when SET LOC is off. `track-slip <track> <samples>` writes a signed
+sample offset to one logical track of the selected song, clamped to the ADATFS
++/-170 ms range; high sample rates update both physical slots of the track pair.
+During playback the offset is applied immediately and the metadata write waits
+until the transport stops. The REHEARSE and REC buttons have no effect for
 now, matching the inert C++ implementations until realtime recording is ported.
 `state` returns `key=value` lines for the selected tab, its visibility, the
-selected project/song, recorder transport/position/loop state, mixer
+selected project/song, per-track signed sample offsets, recorder transport/position/loop state, mixer
 selection/bypass/master state, the active audio backend and running flag, the
 current status message, scripted transfer settings, transfer running/percent/
 cancelled flags and the available project/song counts. Commands are applied on the FLTK
@@ -388,13 +421,16 @@ transfer-list /path/to/tracks.txt\n\
 transfer-run\nstate\n' | nc -U /tmp/hd24connect.sock
 ```
 
-`tracks.txt` contains one WAV path per line; blank lines and `#` comments are
-ignored. Quoted arguments allow spaces in paths. `transfer-run` creates a sparse
-smart image sized with `estimate_sectors`, imports each source as one mono track,
-and reloads the drive catalog. While a transfer is active, the generated
-**Cancel** button is visible and the start buttons are disabled; `transfer-cancel`
-requests cancellation from the control socket. `transfer-clear` resets the
-details and rows.
+`tracks.txt` contains one WAV or AIFF path per line; blank lines and `#`
+comments are ignored. Quoted arguments allow spaces in paths. `transfer-run`
+creates a sparse smart image sized with `estimate_sectors`, imports each source
+as one mono track, and reloads the drive catalog. Source-rate, bit-depth and
+channel-count warnings are auto-accepted in scripted mode and appended as
+`warnings: N` to the status message; the interactive Copy-to-HD24 tab shows an
+OK/Cancel dialog instead. While a transfer is active, the generated **Cancel**
+button is visible and the start buttons are disabled; `transfer-cancel` requests
+cancellation from the control socket. `transfer-clear` resets the details and
+rows.
 
 Verify a transfer by exporting it back with `copy`/`copy_to_pc` or
 `hd24towav --image=<path> --song=1 --track=<n> --output=<file.wav>`. For 16-bit

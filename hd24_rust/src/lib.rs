@@ -20,6 +20,7 @@ pub mod import;
 pub mod mixer;
 pub mod mutation;
 pub mod pcm;
+pub mod pcm_input;
 pub mod playback;
 pub mod progress;
 pub mod raw;
@@ -50,7 +51,7 @@ pub fn normalize_directory_path(value: &str) -> String {
     format!("{value}{separator}")
 }
 
-pub use aiff::{AIFF_HEADER_BYTES, AiffWriter};
+pub use aiff::{AIFF_HEADER_BYTES, AiffError, AiffWriter, read_pcm_aiff, read_pcm_aiff_file};
 pub use audio::{AudioError, AudioRange, SongAudio, WavRange};
 pub use audio_backend::{
     AudioBackend, AudioBackendError, AudioSource, NullAudioBackend, PortAudioBackend,
@@ -81,10 +82,13 @@ pub use header::{
 };
 pub use image::{format_image, save_drive_image};
 pub use import::{
-    ImportError, ImportListOptions, ImportListReport, ImportWavOptions, erase_track,
+    ImportError, ImportListOptions, ImportListReport, ImportWarning, ImportWavOptions, erase_track,
     erase_track_on_source, estimate_sectors, import_track_list, import_track_list_with_progress,
-    import_wav_to_track, import_wav_to_track_on_source, read_track_list, silence_track_wamples,
-    silence_track_wamples_on_source, stripe_smpte_track, stripe_smpte_track_on_source,
+    import_track_list_with_progress_and_warnings, import_track_list_with_warnings,
+    import_wav_to_track, import_wav_to_track_on_source,
+    import_wav_to_track_on_source_with_warnings, import_wav_to_track_with_warnings,
+    read_track_list, silence_track_wamples, silence_track_wamples_on_source, stripe_smpte_track,
+    stripe_smpte_track_on_source,
 };
 pub use mixer::{
     EQ_BANDS, EqBand, MIXER_CHANNELS, MixError, MixerChannel, MixerState, fader_to_gain,
@@ -98,8 +102,12 @@ pub use mutation::{
     set_song_write_protected, set_volume_name, sort_project_songs,
 };
 pub use pcm::{
-    PcmError, convert_be_to_be, convert_be_to_le, decode_be_sample, encode_be_sample,
-    encode_le_sample, sample_bytes,
+    PcmError, convert_be_to_be, convert_be_to_le, decode_be_sample, decode_sample,
+    encode_be_sample, encode_le_sample, sample_bytes,
+};
+pub use pcm_input::{
+    InputError, PREFERRED_BITS_PER_SAMPLE, PcmInput, SampleFormat, read_pcm_input,
+    read_pcm_input_file,
 };
 pub use playback::{PlaybackError, PlaybackRenderer};
 pub use progress::{TransferController, TransferProgress};

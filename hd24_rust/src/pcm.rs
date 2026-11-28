@@ -33,18 +33,27 @@ pub fn sample_bytes(bits: u16) -> Option<usize> {
 }
 
 pub fn decode_be_sample(input: &[u8], bits: u16) -> Option<i32> {
+    decode_sample(input, bits, false)
+}
+
+/// Decode one signed PCM sample in either byte order.
+pub fn decode_sample(input: &[u8], bits: u16, little_endian: bool) -> Option<i32> {
     let width = sample_bytes(bits)?;
     let bytes = input.get(..width)?;
-    match bits {
-        16 => Some(i16::from_be_bytes([bytes[0], bytes[1]]) as i32),
-        24 => {
-            let value =
-                (i32::from(bytes[0]) << 16) | (i32::from(bytes[1]) << 8) | i32::from(bytes[2]);
-            Some((value << 8) >> 8)
+    let value = match (bits, little_endian) {
+        (16, false) => i16::from_be_bytes([bytes[0], bytes[1]]) as i32,
+        (16, true) => i16::from_le_bytes([bytes[0], bytes[1]]) as i32,
+        (24, false) => {
+            (i32::from(bytes[0]) << 16) | (i32::from(bytes[1]) << 8) | i32::from(bytes[2])
         }
-        32 => Some(i32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])),
-        _ => None,
-    }
+        (24, true) => {
+            (i32::from(bytes[2]) << 16) | (i32::from(bytes[1]) << 8) | i32::from(bytes[0])
+        }
+        (32, false) => i32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
+        (32, true) => i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
+        _ => return None,
+    };
+    Some(if bits == 24 { (value << 8) >> 8 } else { value })
 }
 
 pub fn encode_le_sample(value: i32, bits: u16, output: &mut [u8]) -> bool {

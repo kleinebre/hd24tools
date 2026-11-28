@@ -15,6 +15,24 @@ fn decodes_signed_big_endian_samples() {
 }
 
 #[test]
+fn decodes_little_endian_samples_for_import() {
+    assert_eq!(decode_sample(&[0x00, 0x00], 16, true), Some(0));
+    assert_eq!(decode_sample(&[0xff, 0xff], 16, true), Some(-1));
+    assert_eq!(
+        decode_sample(&[0x56, 0x34, 0x12], 24, true),
+        Some(0x12_3456)
+    );
+    assert_eq!(
+        decode_sample(&[0x00, 0x00, 0x80], 24, true),
+        Some(-8_388_608)
+    );
+    assert_eq!(
+        decode_sample(&[0x78, 0x56, 0x34, 0x12], 32, true),
+        Some(0x1234_5678)
+    );
+}
+
+#[test]
 fn rejects_unsupported_and_short_samples() {
     assert_eq!(decode_be_sample(&[0, 0], 8), None);
     assert_eq!(decode_be_sample(&[0, 0], 24), None);

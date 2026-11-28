@@ -10,10 +10,12 @@ use crate::format::{
 };
 use crate::fst::{SongEntry, WordSwapSource};
 use crate::mutation::{WritableSong, create_song, locate_song, set_song_length_on_source};
+use crate::pcm_input::{
+    InputError, PREFERRED_BITS_PER_SAMPLE, PcmInput, SampleFormat, read_pcm_input_file,
+};
 use crate::progress::{TransferController, TransferProgress};
 use crate::sector::{SECTOR_SIZE, SectorSource};
 use crate::smpte::{FrameRate, LtcGenerator};
-use crate::wav::{WavError, WavPcm, read_pcm_wav_file};
 use crate::{MAX_TRACKS, OpenMode, open_sector_source};
 
 const I24_MIN: i64 = -8_388_608;
@@ -23,7 +25,7 @@ const BYTES_PER_SAMPLE: u64 = 3;
 #[derive(Debug)]
 pub enum ImportError {
     Sector(SectorError),
-    Wav(WavError),
+    Input(InputError),
     Audio(AudioError),
     Io(io::Error),
     ReadOnly,
@@ -32,7 +34,6 @@ pub enum ImportError {
     TooManySources { sources: usize, tracks: u32 },
     TrackOutOfRange { track: u32, tracks: u32 },
     SourceChannelOutOfRange { channel: u16, channels: u16 },
-    SampleRateMismatch { wav: u32, song: u32 },
     InvalidMetadata(&'static str),
     Cancelled,
 }
@@ -41,7 +42,7 @@ impl fmt::Display for ImportError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Sector(error) => write!(f, "{error}"),
-            Self::Wav(error) => write!(f, "{error}"),
+            Self::Input(error) => write!(f, "{error}"),
             Self::Audio(error) => write!(f, "{error}"),
             Self::Io(error) => write!(f, "track list I/O error: {error}"),
             Self::ReadOnly => write!(f, "import source is read only"),
@@ -55,11 +56,8 @@ impl fmt::Display for ImportError {
             }
             Self::SourceChannelOutOfRange { channel, channels } => write!(
                 f,
-                "source channel {channel} is outside the WAV file's {channels} channels"
+                "source channel {channel} is outside the input file's {channels} channels"
             ),
-            Self::SampleRateMismatch { wav, song } => {
-                write!(f, "WAV rate {wav} does not match song rate {song}")
-            }
             Self::InvalidMetadata(reason) => write!(f, "invalid import metadata: {reason}"),
             Self::Cancelled => write!(f, "transfer cancelled"),
         }
@@ -70,7 +68,7 @@ impl std::error::Error for ImportError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Sector(error) => Some(error),
-            Self::Wav(error) => Some(error),
+            Self::Input(error) => Some(error),
             Self::Audio(error) => Some(error),
             Self::Io(error) => Some(error),
             _ => None,
@@ -87,9 +85,9 @@ impl From<SectorError> for ImportError {
     }
 }
 
-impl From<WavError> for ImportError {
-    fn from(value: WavError) -> Self {
-        Self::Wav(value)
+impl From<InputError> for ImportError {
+    fn from(value: InputError) -> Self {
+        Self::Input(value)
     }
 }
 
@@ -108,17 +106,53 @@ impl From<io::Error> for ImportError {
     }
 }
 
+/// A non-fatal diagnostic raised before source samples are written.
+///
+/// A warning handler returns `true` to continue (the OK button) or `false` to
+/// cancel the transfer. `dialog_text` presents the finding, its cause and the
+/// consequence of continuing so a GUI can offer a genuine OK/Cancel choice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportWarning {
+    /// Short heading for the dialog.
+    pub title: &'static str,
+    /// What was found in the source file.
+    pub message: String,
+    /// Why the finding needs the user's attention.
+    pub cause: String,
+    /// What will happen when the user presses OK.
+    pub consequence: String,
+    /// Source file that produced the warning.
+    pub source: PathBuf,
+}
+
+impl ImportWarning {
+    /// Text for an OK/Cancel dialog explaining cause and outcome.
+    pub fn dialog_text(&self) -> String {
+        format!(
+            "{}\n\n{}\n\nCause: {}\n\nPress OK: {}",
+            self.title, self.message, self.cause, self.consequence
+        )
+    }
+}
+
+/// Options for importing one WAV or AIFF file into a single track.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportWavOptions {
+    /// One-based project index in the target image.
     pub project_index: usize,
+    /// Zero-based song index within the project.
     pub song_index: usize,
+    /// Zero-based logical track to write.
     pub track: u32,
+    /// WAV or AIFF source file.
     pub source: PathBuf,
+    /// Optional one-based source channel instead of a mixdown.
     pub source_channel: Option<u16>,
+    /// Replace audio samples already present in the target track.
     pub allow_overwrite: bool,
 }
 
-/// Options for creating a drive image and importing a list of WAV tracks.
+/// Options for creating a drive image and importing a list of audio tracks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportListOptions {
     /// Path of the smart drive image to create.
@@ -129,13 +163,13 @@ pub struct ImportListOptions {
     pub project_name: String,
     /// Name of the song created for the imported tracks.
     pub song_name: String,
-    /// Sample rate required of every source WAV file.
+    /// Sample rate of the new song; differing sources warn and are not resampled.
     pub sample_rate: u32,
     /// Number of logical tracks in the new song.
     pub logical_tracks: u32,
     /// Number of song copies the virtual drive should have room for.
     pub copies: u32,
-    /// WAV files to import, one per logical track in list order.
+    /// WAV or AIFF files to import, one per logical track in list order.
     pub sources: Vec<PathBuf>,
     /// Optional one-based source channel to use instead of a stereo mixdown.
     pub source_channel: Option<u16>,
@@ -144,7 +178,7 @@ pub struct ImportListOptions {
 }
 
 /// Result of a completed track-list import.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportListReport {
     /// Virtual sector count of the created smart image.
     pub total_sectors: u32,
@@ -152,15 +186,17 @@ pub struct ImportListReport {
     pub audio_blocks: u32,
     /// Longest imported song length in wamples.
     pub max_wamples: u32,
-    /// Number of WAV files imported.
+    /// Number of audio files imported.
     pub imported_tracks: usize,
+    /// Non-fatal warnings collected from the source files.
+    pub warnings: Vec<ImportWarning>,
     /// Final song length in wamples.
     pub song_length: u32,
     /// Virtual byte size of the created smart image.
     pub virtual_bytes: u64,
 }
 
-/// Read one WAV path per non-empty, non-comment line of `path`.
+/// Read one audio path per non-empty, non-comment line of `path`.
 pub fn read_track_list(path: impl AsRef<Path>) -> Result<Vec<PathBuf>, ImportError> {
     let text = fs::read_to_string(path)?;
     let sources = text
@@ -202,9 +238,9 @@ pub fn estimate_sectors(
         .map_err(|_| ImportError::InvalidMetadata("virtual drive size exceeds 2 TiB"))
 }
 
-/// Create a smart image, song, and tracks from a list of WAV files.
+/// Create a smart image, song, and tracks from a list of WAV or AIFF files.
 pub fn import_track_list(options: &ImportListOptions) -> Result<ImportListReport, ImportError> {
-    import_track_list_with_progress(options, None, None)
+    import_track_list_with_progress_and_warnings(options, None, None, None)
 }
 
 /// Create a smart image and import a track list with progress and cancellation.
@@ -213,8 +249,29 @@ pub fn import_track_list_with_progress(
     progress: Option<&dyn Fn(&TransferProgress)>,
     controller: Option<&TransferController>,
 ) -> Result<ImportListReport, ImportError> {
+    import_track_list_with_progress_and_warnings(options, progress, controller, None)
+}
+
+/// Import a track list, offering each non-fatal source warning to the caller.
+///
+/// The handler returns `true` for OK (continue) and `false` for Cancel (stop).
+pub fn import_track_list_with_warnings(
+    options: &ImportListOptions,
+    warning: Option<&dyn Fn(&ImportWarning) -> bool>,
+) -> Result<ImportListReport, ImportError> {
+    import_track_list_with_progress_and_warnings(options, None, None, warning)
+}
+
+/// Import a track list with progress, cancellation and source warnings.
+pub fn import_track_list_with_progress_and_warnings(
+    options: &ImportListOptions,
+    progress: Option<&dyn Fn(&TransferProgress)>,
+    controller: Option<&TransferController>,
+    warning: Option<&dyn Fn(&ImportWarning) -> bool>,
+) -> Result<ImportListReport, ImportError> {
     validate_import_list_options(options)?;
-    let max_wamples = validate_sources(options)?;
+    let mut warnings = Vec::new();
+    let max_wamples = validate_sources(options, warning, &mut warnings)?;
     if let Some(controller) = controller
         && controller.is_cancelled()
     {
@@ -278,6 +335,7 @@ pub fn import_track_list_with_progress(
         imported_tracks: options.sources.len(),
         song_length: located.song.wamples,
         virtual_bytes,
+        warnings,
     })
 }
 
@@ -289,26 +347,56 @@ fn estimated_import_bytes(options: &ImportListOptions, max_wamples: u32) -> u64 
         .saturating_mul(BYTES_PER_SAMPLE)
 }
 
+/// Import one WAV or AIFF file into a single track.
 pub fn import_wav_to_track(
     path: impl AsRef<Path>,
     options: ImportWavOptions,
 ) -> Result<u32, ImportError> {
-    let source = open_sector_source(path, OpenMode::ReadWrite)?;
-    let mut fst = WordSwapSource::new(source);
-    import_wav_to_track_on_source(&mut fst, &options)
+    import_wav_to_track_with_warnings(path, options, None)
 }
 
+/// Import one audio file, offering each non-fatal warning to the caller.
+pub fn import_wav_to_track_with_warnings(
+    path: impl AsRef<Path>,
+    options: ImportWavOptions,
+    warning: Option<&dyn Fn(&ImportWarning) -> bool>,
+) -> Result<u32, ImportError> {
+    let source = open_sector_source(path, OpenMode::ReadWrite)?;
+    let mut fst = WordSwapSource::new(source);
+    import_wav_to_track_on_source_with_warnings(&mut fst, &options, warning)
+}
+
+/// Import one audio file through an already-open writable source.
 pub fn import_wav_to_track_on_source<S: SectorSource>(
     source: &mut WordSwapSource<S>,
     options: &ImportWavOptions,
 ) -> Result<u32, ImportError> {
+    import_wav_to_track_on_source_with_warnings(source, options, None)
+}
+
+/// Import one audio file through an open source with source warnings.
+pub fn import_wav_to_track_on_source_with_warnings<S: SectorSource>(
+    source: &mut WordSwapSource<S>,
+    options: &ImportWavOptions,
+    warning: Option<&dyn Fn(&ImportWarning) -> bool>,
+) -> Result<u32, ImportError> {
     if !source.is_writable() {
         return Err(ImportError::ReadOnly);
     }
-    let wav = read_pcm_wav_file(&options.source)?;
+    let input = read_pcm_input_file(&options.source)?;
     let song = locate_song(source, options.project_index, options.song_index)?;
-    let chanmult = validate_import(&song.song, &wav, options)?;
-    let mono = mono_samples(&wav, options.source_channel)?;
+    let chanmult = validate_import(&song.song, &input, options)?;
+    let mut warnings = Vec::new();
+    warn_about_source(
+        warning,
+        &mut warnings,
+        &options.source,
+        &input,
+        song.song.sample_rate,
+        &song.song.name(),
+        options.source_channel,
+    )?;
+    let mono = mono_samples(&input, options.source_channel)?;
     let (samples, required) = pad_to_wamples(mono, chanmult)?;
     write_samples(source, options, &samples, required)
 }
@@ -464,7 +552,7 @@ fn clear_track_on_source<S: SectorSource>(
 
 fn validate_import(
     song: &SongEntry,
-    wav: &WavPcm,
+    input: &PcmInput,
     options: &ImportWavOptions,
 ) -> Result<u32, ImportError> {
     let tracks = song.logical_channels();
@@ -477,17 +565,14 @@ fn validate_import(
             tracks,
         });
     }
+    if input.channels == 0 {
+        return Err(ImportError::InvalidMetadata("input file has no channels"));
+    }
     if song.is_write_protected() {
         return Err(ImportError::WriteProtected);
     }
     if song.wamples > 0 && !options.allow_overwrite {
         return Err(ImportError::NonEmptySong);
-    }
-    if wav.sample_rate != song.sample_rate {
-        return Err(ImportError::SampleRateMismatch {
-            wav: wav.sample_rate,
-            song: song.sample_rate,
-        });
     }
     let physical = u32::from(song.physical_channels);
     let chanmult = physical / tracks;
@@ -499,29 +584,34 @@ fn validate_import(
     Ok(chanmult)
 }
 
-fn mono_samples(wav: &WavPcm, channel: Option<u16>) -> Result<Vec<i32>, ImportError> {
-    let channels = usize::from(wav.channels);
-    if channels == 0 {
-        return Err(ImportError::InvalidMetadata("WAV file has no channels"));
-    }
+fn mono_samples(input: &PcmInput, channel: Option<u16>) -> Result<Vec<i32>, ImportError> {
+    let channels = usize::from(input.channels);
     if let Some(channel) = channel {
-        return select_channel(wav, channels, channel);
+        return select_channel(input, channels, channel);
     }
-    if !wav.samples.len().is_multiple_of(channels) {
-        return Err(ImportError::InvalidMetadata("WAV frames are incomplete"));
+    if !input.samples.len().is_multiple_of(channels) {
+        return Err(ImportError::InvalidMetadata("input frames are incomplete"));
     }
-    Ok(wav.samples.chunks_exact(channels).map(mix_frame).collect())
+    Ok(input
+        .samples
+        .chunks_exact(channels)
+        .map(mix_frame)
+        .collect())
 }
 
-fn select_channel(wav: &WavPcm, channels: usize, channel: u16) -> Result<Vec<i32>, ImportError> {
+fn select_channel(
+    input: &PcmInput,
+    channels: usize,
+    channel: u16,
+) -> Result<Vec<i32>, ImportError> {
     let index = usize::from(channel);
     if index == 0 || index > channels {
         return Err(ImportError::SourceChannelOutOfRange {
             channel,
-            channels: wav.channels,
+            channels: input.channels,
         });
     }
-    Ok(wav
+    Ok(input
         .samples
         .iter()
         .skip(index - 1)
@@ -538,7 +628,7 @@ fn mix_frame(frame: &[i32]) -> i32 {
 
 fn pad_to_wamples(samples: Vec<i32>, chanmult: u32) -> Result<(Vec<i32>, u32), ImportError> {
     if samples.is_empty() {
-        return Err(ImportError::InvalidMetadata("WAV file contains no audio"));
+        return Err(ImportError::InvalidMetadata("input file contains no audio"));
     }
     let width = chanmult as usize;
     let wamples = samples.len().div_ceil(width);
@@ -610,27 +700,122 @@ fn validate_import_list_options(options: &ImportListOptions) -> Result<(), Impor
     Ok(())
 }
 
-fn validate_sources(options: &ImportListOptions) -> Result<u32, ImportError> {
+fn validate_sources(
+    options: &ImportListOptions,
+    warning: Option<&dyn Fn(&ImportWarning) -> bool>,
+    warnings: &mut Vec<ImportWarning>,
+) -> Result<u32, ImportError> {
     let mut max_wamples = 0;
     for source in &options.sources {
-        let wav = read_pcm_wav_file(source)?;
-        if wav.sample_rate != options.sample_rate {
-            return Err(ImportError::SampleRateMismatch {
-                wav: wav.sample_rate,
-                song: options.sample_rate,
-            });
-        }
-        let frames = u32::try_from(wav.frames())
-            .map_err(|_| ImportError::InvalidMetadata("WAV frame count overflows"))?;
+        let input = read_pcm_input_file(source)?;
+        warn_about_source(
+            warning,
+            warnings,
+            source,
+            &input,
+            options.sample_rate,
+            &options.song_name,
+            options.source_channel,
+        )?;
+        let frames = u32::try_from(input.frames())
+            .map_err(|_| ImportError::InvalidMetadata("input frame count overflows"))?;
         if frames == 0 {
             return Err(ImportError::InvalidMetadata(
-                "track list contains an empty WAV file",
+                "track list contains an empty audio file",
             ));
         }
         let wamples = wamples_for_rate(frames, options.sample_rate)?;
         max_wamples = max_wamples.max(wamples);
     }
     Ok(max_wamples)
+}
+
+fn warn_about_source(
+    handler: Option<&dyn Fn(&ImportWarning) -> bool>,
+    collected: &mut Vec<ImportWarning>,
+    source: &Path,
+    input: &PcmInput,
+    song_rate: u32,
+    song_name: &str,
+    source_channel: Option<u16>,
+) -> Result<(), ImportError> {
+    if input.sample_rate != song_rate {
+        let warning = ImportWarning {
+            title: "Source sample rate differs",
+            message: format!(
+                "{} is {} Hz, but song \"{}\" is {} Hz.",
+                source.display(),
+                input.sample_rate,
+                song_name,
+                song_rate
+            ),
+            cause: "The source file was recorded at a different sample rate than the target song."
+                .to_owned(),
+            consequence: "No resampling is performed. OK copies each source sample unchanged at \
+                          the song rate, so the audio plays at a different speed and pitch; \
+                          Cancel stops this transfer."
+                .to_owned(),
+            source: source.to_path_buf(),
+        };
+        emit_warning(handler, collected, warning)?;
+    }
+    if input.bits_per_sample != PREFERRED_BITS_PER_SAMPLE {
+        let conversion = match input.format {
+            SampleFormat::Pcm => {
+                "OK converts samples to signed 24-bit: 16-bit shifts up 8 bits, 32-bit drops \
+                 the low 8 bits."
+            }
+            SampleFormat::Float => {
+                "OK scales floating-point samples to signed 24-bit and clamps them to range."
+            }
+        };
+        let warning = ImportWarning {
+            title: "Source bit depth differs",
+            message: format!(
+                "{} uses {}-bit {} samples; HD24 audio is 24-bit.",
+                source.display(),
+                input.bits_per_sample,
+                input.format
+            ),
+            cause: "The preferred source is 24-bit audio at the song's sample rate.".to_owned(),
+            consequence: format!("{conversion} Cancel stops this transfer."),
+            source: source.to_path_buf(),
+        };
+        emit_warning(handler, collected, warning)?;
+    }
+    if source_channel.is_none() && input.channels > 1 {
+        let warning = ImportWarning {
+            title: "Source has multiple channels",
+            message: format!(
+                "{} has {} channels; one HD24 track holds one channel.",
+                source.display(),
+                input.channels
+            ),
+            cause: "Multi-channel sources must be reduced to one signal for a single track."
+                .to_owned(),
+            consequence: "OK averages the source channels into mono; Cancel stops this transfer."
+                .to_owned(),
+            source: source.to_path_buf(),
+        };
+        emit_warning(handler, collected, warning)?;
+    }
+    Ok(())
+}
+
+fn emit_warning(
+    handler: Option<&dyn Fn(&ImportWarning) -> bool>,
+    collected: &mut Vec<ImportWarning>,
+    warning: ImportWarning,
+) -> Result<(), ImportError> {
+    let proceed = match handler {
+        Some(handler) => handler(&warning),
+        None => true,
+    };
+    collected.push(warning);
+    if proceed {
+        return Ok(());
+    }
+    Err(ImportError::Cancelled)
 }
 
 fn wamples_for_rate(frames: u32, sample_rate: u32) -> Result<u32, ImportError> {

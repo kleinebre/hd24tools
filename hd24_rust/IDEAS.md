@@ -1,6 +1,16 @@
 * need to implement track slip, it's missing
 
+* visual track slip editor: display wave forms around song cursor shifted by
+  track slip, placing a vertical line on song cursor. Allow dragging track
+  left/right. All vertical lines aligned = identical track slip = track slip 0;
+  visually dragging could help visualising signal phase
+
+* RF64 support for transferring looooong files
+
 * need to clean up transfer code, it's getting hairy
+
+* would be nice to lock/unlock a song by clicking the lock
+icon in the recorder display (if one is visible there)
 
 * Use "smart" drive image as overlay similar to header files
 

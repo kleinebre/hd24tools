@@ -6,8 +6,9 @@ use hd24_rust::format::{
     AUDIO_BLOCK_SECTORS, FormatParams, MIN_TOTAL_SECTORS, create_smart_hd24_image,
 };
 use hd24_rust::{
-    BitTable, CopyFormat, LOCATE_LOOP_END, LOCATE_LOOP_START, LOCATE_POINT_COUNT, LOCATE_PUNCH_IN,
-    LOCATE_PUNCH_OUT, SectorSource, Superblock, WavWriter, WordSwapSource, open_sector_source,
+    BitTable, CopyFormat, ImportWarning, LOCATE_LOOP_END, LOCATE_LOOP_START, LOCATE_POINT_COUNT,
+    LOCATE_PUNCH_IN, LOCATE_PUNCH_OUT, SectorSource, Superblock, WavWriter, WordSwapSource,
+    open_sector_source,
 };
 use std::fs::File;
 use std::panic::{self, AssertUnwindSafe};
@@ -5672,4 +5673,61 @@ mod jack_preparation {
             vec!["start", "locate:4321", "transport:true"]
         );
     }
+}
+
+#[test]
+fn import_warning_confirmation_requires_ok() {
+    assert!(confirm_import_warning(Some(0)));
+    assert!(!confirm_import_warning(Some(1)));
+    assert!(!confirm_import_warning(None));
+}
+
+#[test]
+fn import_warning_dialog_text_explains_cause_and_outcome() {
+    let warning = ImportWarning {
+        title: "Source bit depth differs",
+        message: "Source is 16-bit; HD24 audio is 24-bit.".to_owned(),
+        cause: "Preferred input is 24-bit audio at the song rate.".to_owned(),
+        consequence: "OK shifts samples up 8 bits.".to_owned(),
+        source: PathBuf::new(),
+    };
+
+    let text = warning.dialog_text();
+
+    assert!(text.contains("Source is 16-bit"));
+    assert!(text.contains("Cause: Preferred input"));
+    assert!(text.contains("OK shifts samples up 8 bits"));
+}
+
+#[test]
+fn scripted_transfer_reports_warnings_without_prompting() {
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        let directory = TempDir::new("transfer_warnings");
+        let source = directory.path().join("track.wav");
+        let list = directory.path().join("tracks.txt");
+        let image = directory.path().join("warn.h24");
+        let mut pcm = Vec::new();
+        pcm.extend(10i16.to_le_bytes());
+        let mut wav = WavWriter::new(File::create(&source).unwrap(), 1, 44_100, 16).unwrap();
+        wav.write_pcm(&pcm).unwrap();
+        wav.finish().unwrap();
+        std::fs::write(&list, format!("{}\n", source.display())).unwrap();
+        let _win = build_window(&DriveCatalog::empty());
+
+        apply_command(Command::TransferClear);
+        apply_command(Command::TransferImage(
+            image.clone(),
+            "Example".to_owned(),
+            "Warnings".to_owned(),
+        ));
+        apply_command(Command::TransferSong("take_one".to_owned(), 48_000, 1));
+        apply_command(Command::TransferCopies(1));
+        apply_command(Command::TransferList(list));
+        apply_command(Command::TransferRun);
+
+        let status = app::widget_from_id::<output::Output>("status_message").unwrap();
+        assert!(status.value().starts_with("Transfer complete: 1 tracks"));
+        assert!(status.value().contains("warnings: 2"));
+    });
 }

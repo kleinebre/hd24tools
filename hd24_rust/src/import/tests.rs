@@ -1,4 +1,5 @@
 use super::*;
+use crate::aiff::AiffWriter;
 use crate::audio::SongAudio;
 use crate::format::{AUDIO_BLOCK_SECTORS, MIN_TOTAL_SECTORS, create_smart_hd24_image};
 use crate::fst::{DriveInfo, ProjectInfo, SongEntry, Superblock, WordSwapSource};
@@ -151,20 +152,129 @@ fn selects_one_channel_from_multichannel_wav() {
 }
 
 #[test]
-fn rejects_source_rate_that_does_not_match_song() {
+fn warns_about_rate_mismatch_and_imports_without_resampling() {
     let image = empty_image();
     create_song(image.path(), 1, "Rate", 44_100, 2).unwrap();
     let mut pcm = Vec::new();
     pcm.extend(le_i24(1));
+    pcm.extend(le_i24(2));
+    let wav = pcm_wav(1, 24, 48_000, &pcm);
+    let seen = RefCell::new(Vec::new());
+
+    let length = import_wav_to_track_with_warnings(
+        image.path(),
+        options(&wav),
+        Some(&|warning: &ImportWarning| {
+            seen.borrow_mut().push(warning.clone());
+            true
+        }),
+    )
+    .unwrap();
+
+    assert_eq!(length, 2);
+    let warnings = seen.borrow();
+    assert_eq!(warnings.len(), 1);
+    assert_eq!(warnings[0].title, "Source sample rate differs");
+    assert!(warnings[0].message.contains("48000"));
+    assert!(warnings[0].message.contains("44100"));
+    assert!(warnings[0].cause.contains("different sample rate"));
+    assert!(warnings[0].consequence.contains("No resampling"));
+    assert!(warnings[0].dialog_text().contains("Cause:"));
+    assert_eq!(read_track_samples(image.path(), 0, 2), [0, 0, 1, 0, 0, 2]);
+}
+
+#[test]
+fn cancelling_a_rate_warning_leaves_the_song_empty() {
+    let image = empty_image();
+    create_song(image.path(), 1, "Rate Cancel", 44_100, 2).unwrap();
+    let mut pcm = Vec::new();
+    pcm.extend(le_i24(1));
     let wav = pcm_wav(1, 24, 48_000, &pcm);
 
-    assert!(matches!(
-        import_wav_to_track(image.path(), options(&wav)),
-        Err(ImportError::SampleRateMismatch {
-            wav: 48_000,
-            song: 44_100
-        })
-    ));
+    let result = import_wav_to_track_with_warnings(image.path(), options(&wav), Some(&|_| false));
+
+    assert!(matches!(result, Err(ImportError::Cancelled)));
+    let (song, _) = first_song(image.path());
+    assert_eq!(song.wamples, 0);
+}
+
+#[test]
+fn warns_about_non_24_bit_source_and_converts_samples() {
+    let image = empty_image();
+    create_song(image.path(), 1, "Bits", 48_000, 2).unwrap();
+    let mut pcm = Vec::new();
+    pcm.extend(1000i16.to_le_bytes());
+    let wav = pcm_wav(1, 16, 48_000, &pcm);
+    let seen = RefCell::new(Vec::new());
+
+    import_wav_to_track_with_warnings(
+        image.path(),
+        options(&wav),
+        Some(&|warning: &ImportWarning| {
+            seen.borrow_mut().push(warning.clone());
+            true
+        }),
+    )
+    .unwrap();
+
+    let warnings = seen.borrow();
+    assert_eq!(warnings.len(), 1);
+    assert_eq!(warnings[0].title, "Source bit depth differs");
+    assert!(warnings[0].message.contains("16-bit"));
+    assert!(warnings[0].consequence.contains("8 bits"));
+    assert_eq!(read_track_samples(image.path(), 0, 1), be_i24(1000 << 8));
+}
+
+#[test]
+fn warns_when_multiple_source_channels_are_mixed_to_mono() {
+    let image = empty_image();
+    create_song(image.path(), 1, "Channels", 48_000, 2).unwrap();
+    let mut pcm = Vec::new();
+    pcm.extend(le_i24(10));
+    pcm.extend(le_i24(20));
+    let wav = pcm_wav(2, 24, 48_000, &pcm);
+    let seen = RefCell::new(Vec::new());
+
+    import_wav_to_track_with_warnings(
+        image.path(),
+        options(&wav),
+        Some(&|warning: &ImportWarning| {
+            seen.borrow_mut().push(warning.clone());
+            true
+        }),
+    )
+    .unwrap();
+
+    let warnings = seen.borrow();
+    assert_eq!(warnings.len(), 1);
+    assert_eq!(warnings[0].title, "Source has multiple channels");
+    assert!(warnings[0].message.contains("2 channels"));
+    assert_eq!(read_track_samples(image.path(), 0, 1), be_i24(15));
+}
+
+#[test]
+fn imports_aiff_into_one_track() {
+    let image = empty_image();
+    create_song(image.path(), 1, "AIFF", 48_000, 2).unwrap();
+    let aiff = TempPath::new("import_aiff");
+    let mut writer = AiffWriter::new(File::create(aiff.path()).unwrap(), 1, 48_000).unwrap();
+    writer.write_be24(&[0, 0, 1, 0, 0, 2]).unwrap();
+    writer.finish().unwrap();
+    let seen = RefCell::new(Vec::new());
+
+    let length = import_wav_to_track_with_warnings(
+        image.path(),
+        options(&aiff),
+        Some(&|warning: &ImportWarning| {
+            seen.borrow_mut().push(warning.clone());
+            true
+        }),
+    )
+    .unwrap();
+
+    assert_eq!(length, 2);
+    assert!(seen.borrow().is_empty());
+    assert_eq!(read_track_samples(image.path(), 0, 2), [0, 0, 1, 0, 0, 2]);
 }
 
 #[test]
@@ -385,8 +495,8 @@ impl Drop for TempDir {
     }
 }
 
-fn write_pcm_wav(path: &Path, channels: u16, rate: u32, pcm: &[u8]) {
-    let mut wav = WavWriter::new(File::create(path).unwrap(), channels, rate, 16).unwrap();
+fn write_pcm_wav(path: &Path, channels: u16, rate: u32, bits: u16, pcm: &[u8]) {
+    let mut wav = WavWriter::new(File::create(path).unwrap(), channels, rate, bits).unwrap();
     wav.write_pcm(pcm).unwrap();
     wav.finish().unwrap();
 }
@@ -501,13 +611,13 @@ fn imports_track_list_into_a_new_smart_image() {
         pcm.extend(frame.0.to_le_bytes());
         pcm.extend(frame.1.to_le_bytes());
     }
-    write_pcm_wav(&first, 2, 48_000, &pcm);
+    write_pcm_wav(&first, 2, 48_000, 16, &pcm);
     pcm.clear();
     for frame in [(50i16, 61i16), (70, 80)] {
         pcm.extend(frame.0.to_le_bytes());
         pcm.extend(frame.1.to_le_bytes());
     }
-    write_pcm_wav(&second, 2, 48_000, &pcm);
+    write_pcm_wav(&second, 2, 48_000, 16, &pcm);
     let sources = vec![first, second];
     write_track_list(&list, &sources);
     let image = dir.path().join("weekend.h24");
@@ -545,13 +655,13 @@ fn round_trips_track_list_samples_through_copy_to_pc() {
         pcm.extend(frame.0.to_le_bytes());
         pcm.extend(frame.1.to_le_bytes());
     }
-    write_pcm_wav(&first, 2, 48_000, &pcm);
+    write_pcm_wav(&first, 2, 48_000, 16, &pcm);
     pcm.clear();
     for frame in [(50i16, 61i16), (70, 80)] {
         pcm.extend(frame.0.to_le_bytes());
         pcm.extend(frame.1.to_le_bytes());
     }
-    write_pcm_wav(&second, 2, 48_000, &pcm);
+    write_pcm_wav(&second, 2, 48_000, 16, &pcm);
     let options = batch_options(&image, vec![first, second], 2);
     import_track_list(&options).unwrap();
     let copy_options = crate::CopyOptions {
@@ -594,7 +704,7 @@ fn batch_import_reports_progress_and_completes() {
         pcm.extend(frame.0.to_le_bytes());
         pcm.extend(frame.1.to_le_bytes());
     }
-    write_pcm_wav(&wav, 2, 48_000, &pcm);
+    write_pcm_wav(&wav, 2, 48_000, 16, &pcm);
     let options = batch_options(&image, vec![wav], 1);
     let events = RefCell::new(Vec::new());
 
@@ -623,12 +733,76 @@ fn pre_cancelled_batch_import_returns_cancelled() {
         pcm.extend(frame.0.to_le_bytes());
         pcm.extend(frame.1.to_le_bytes());
     }
-    write_pcm_wav(&wav, 2, 48_000, &pcm);
+    write_pcm_wav(&wav, 2, 48_000, 16, &pcm);
     let options = batch_options(&image, vec![wav], 1);
     let controller = TransferController::new();
     controller.cancel();
 
     let result = import_track_list_with_progress(&options, None, Some(&controller));
+
+    assert!(matches!(result, Err(ImportError::Cancelled)));
+    assert!(!image.exists());
+}
+
+#[test]
+fn batch_import_collects_each_warning_once() {
+    let dir = TempDir::new("warnings");
+    let source = dir.path().join("track.wav");
+    let image = dir.path().join("warnings.h24");
+    let mut pcm = Vec::new();
+    pcm.extend(10i16.to_le_bytes());
+    pcm.extend(20i16.to_le_bytes());
+    write_pcm_wav(&source, 2, 48_000, 16, &pcm);
+    let options = batch_options(&image, vec![source], 1);
+    let seen = RefCell::new(Vec::new());
+
+    let report = import_track_list_with_warnings(
+        &options,
+        Some(&|warning: &ImportWarning| {
+            seen.borrow_mut().push(warning.clone());
+            true
+        }),
+    )
+    .unwrap();
+
+    assert_eq!(seen.borrow().len(), 2);
+    assert_eq!(report.warnings.len(), 2);
+    assert_eq!(report.warnings[0].title, "Source bit depth differs");
+    assert_eq!(report.warnings[1].title, "Source has multiple channels");
+    assert_eq!(report.imported_tracks, 1);
+}
+
+#[test]
+fn batch_import_accepts_a_rate_mismatch_without_resampling() {
+    let dir = TempDir::new("batch_rate");
+    let source = dir.path().join("track.wav");
+    let image = dir.path().join("batch_rate.h24");
+    let mut pcm = Vec::new();
+    pcm.extend(le_i24(7));
+    pcm.extend(le_i24(9));
+    write_pcm_wav(&source, 1, 44_100, 24, &pcm);
+    let options = batch_options(&image, vec![source], 1);
+
+    let report = import_track_list(&options).unwrap();
+
+    assert_eq!(report.warnings.len(), 1);
+    assert_eq!(report.warnings[0].title, "Source sample rate differs");
+    let (song, _) = first_song(&image);
+    assert_eq!(song.sample_rate, 48_000);
+    assert_eq!(read_track_samples(&image, 0, 2), [0, 0, 7, 0, 0, 9]);
+}
+
+#[test]
+fn batch_import_warning_cancel_leaves_no_image() {
+    let dir = TempDir::new("batch_cancel_warning");
+    let source = dir.path().join("track.wav");
+    let image = dir.path().join("batch_cancel_warning.h24");
+    let mut pcm = Vec::new();
+    pcm.extend(10i16.to_le_bytes());
+    write_pcm_wav(&source, 1, 48_000, 16, &pcm);
+    let options = batch_options(&image, vec![source], 1);
+
+    let result = import_track_list_with_warnings(&options, Some(&|_| false));
 
     assert!(matches!(result, Err(ImportError::Cancelled)));
     assert!(!image.exists());

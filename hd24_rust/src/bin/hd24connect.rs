@@ -18,17 +18,19 @@ use hd24_rust::format::{FormatParams, create_smart_hd24_image, sectors_for_size}
 use hd24_rust::playback::PlaybackRenderer;
 use hd24_rust::recorder::TransportState;
 use hd24_rust::{
-    CopyFormat, CopyOptions, DEFAULT_SPLIT_BYTES, ImportError, ImportListOptions, ImportWavOptions,
-    LOCATE_LOOP_END, LOCATE_LOOP_START, LOCATE_POINT_COUNT, MAX_TRACKS, OpenMode, SPLIT_SIZES,
-    TransferController, TransferError, TransferProgress,
+    CopyFormat, CopyOptions, DEFAULT_SPLIT_BYTES, ImportError, ImportListOptions, ImportWarning,
+    ImportWavOptions, LOCATE_LOOP_END, LOCATE_LOOP_START, LOCATE_POINT_COUNT, MAX_TRACKS, OpenMode,
+    SPLIT_SIZES, TransferController, TransferError, TransferProgress,
     copy_to_pc_with_progress as transfer_copy_to_pc, create_project, create_song, delete_project,
-    delete_song, erase_track, find_orphan_clusters, format_image, import_track_list_with_progress,
-    import_wav_to_track, normalize_directory_path, plan_copy, read_track_list,
-    recover_orphan_clusters, recover_song_from_power_failure, save_drive_image, save_header_file,
-    set_last_project, set_last_song, set_project_name, set_song_length, set_song_locate_point,
+    delete_song, erase_track, find_orphan_clusters, format_image,
+    import_track_list_with_progress_and_warnings, import_wav_to_track_with_warnings,
+    normalize_directory_path, plan_copy, read_track_list, recover_orphan_clusters,
+    recover_song_from_power_failure, save_drive_image, save_header_file, set_last_project,
+    set_last_song, set_project_name, set_song_length, set_song_locate_point,
     set_song_locate_position, set_song_name, set_song_sample_rate, set_song_track_slip,
     set_song_write_protected, set_volume_name, sort_project_songs, stripe_smpte_track,
 };
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::env;
 use std::ffi::CStr;
@@ -2778,17 +2780,32 @@ fn run_transfer() {
     };
     let controller = begin_transfer("Transfer to HD24");
     let progress = |value: &TransferProgress| report_transfer_progress(value);
-    let result = import_track_list_with_progress(&options, Some(&progress), Some(&controller));
+    let warnings = RefCell::new(Vec::new());
+    let accept = |warning: &ImportWarning| {
+        warnings.borrow_mut().push(warning.clone());
+        true
+    };
+    let result = import_track_list_with_progress_and_warnings(
+        &options,
+        Some(&progress),
+        Some(&controller),
+        Some(&accept),
+    );
     end_transfer();
     match result {
         Ok(report) => match DriveCatalog::open(&image, selected_open_mode()) {
             Ok(catalog) => {
                 update_widgets(&catalog);
+                let warning_note = if warnings.borrow().is_empty() {
+                    String::new()
+                } else {
+                    format!("; warnings: {}", warnings.borrow().len())
+                };
                 set_output(
                     "status_message",
                     &format!(
-                        "Transfer complete: {} tracks, {} sectors",
-                        report.imported_tracks, report.total_sectors
+                        "Transfer complete: {} tracks, {} sectors{}",
+                        report.imported_tracks, report.total_sectors, warning_note
                     ),
                 );
             }
@@ -2905,10 +2922,17 @@ fn copy_to_hd24_ui() {
             completed_bytes: completed,
             total_bytes: total,
         });
-        match run_to_hd24_entry(&catalog.path, project_index + 1, song_index, entry) {
+        match run_to_hd24_entry(
+            &catalog.path,
+            project_index + 1,
+            song_index,
+            entry,
+            Some(&prompt_import_warning),
+        ) {
             Ok(ToHd24Outcome::Imported) => imported += 1,
             Ok(ToHd24Outcome::Striped) => striped += 1,
             Ok(ToHd24Outcome::Erased) => erased += 1,
+            Err(_) if controller.is_cancelled() => break,
             Err(error) => errors.push(error),
         }
     }
@@ -2938,11 +2962,29 @@ fn copy_to_hd24_ui() {
     update_snapshot();
 }
 
+fn prompt_import_warning(warning: &ImportWarning) -> bool {
+    let proceed = confirm_import_warning(dialog::choice2_default(
+        &warning.dialog_text(),
+        "&OK",
+        "&Cancel",
+        "",
+    ));
+    if !proceed {
+        request_transfer_cancel();
+    }
+    proceed
+}
+
+fn confirm_import_warning(choice: Option<i32>) -> bool {
+    choice == Some(0)
+}
+
 fn run_to_hd24_entry(
     image: &Path,
     project_index: usize,
     song_index: usize,
     entry: ToHd24Entry,
+    warning: Option<&dyn Fn(&ImportWarning) -> bool>,
 ) -> Result<ToHd24Outcome, String> {
     if entry.action == 0 {
         return erase_track(image, project_index, song_index, entry.track - 1)
@@ -2955,7 +2997,7 @@ fn run_to_hd24_entry(
             .map_err(|error| format!("track {}: {error}", entry.track));
     }
     let source_channel = (entry.action > 2).then(|| (entry.action - 2) as u16);
-    import_wav_to_track(
+    import_wav_to_track_with_warnings(
         image,
         ImportWavOptions {
             project_index,
@@ -2965,6 +3007,7 @@ fn run_to_hd24_entry(
             source_channel,
             allow_overwrite: true,
         },
+        warning,
     )
     .map(|_| ToHd24Outcome::Imported)
     .map_err(|error| format!("track {}: {error}", entry.track))

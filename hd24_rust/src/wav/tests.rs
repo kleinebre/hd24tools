@@ -160,12 +160,16 @@ fn reads_multichannel_frames_in_channel_order() {
 }
 
 #[test]
-fn rejects_float_wav_as_import_source() {
+fn reads_float_wav_samples_as_clamped_24_bit() {
     let mut wav = WavWriter::new_float(Cursor::new(Vec::new()), 1, 48_000).unwrap();
-    wav.write_f32_frames(&[0.0]).unwrap();
+    wav.write_f32_frames(&[-1.0, 0.5, 2.0]).unwrap();
     let bytes = wav.finish().unwrap().into_inner();
 
-    assert!(read_pcm_wav(&bytes).is_err());
+    let parsed = read_pcm_wav(&bytes).unwrap();
+
+    assert_eq!(parsed.format, SampleFormat::Float);
+    assert_eq!(parsed.bits_per_sample, 32);
+    assert_eq!(parsed.samples, [-8_388_607, 4_194_303, 8_388_607]);
 }
 
 #[test]

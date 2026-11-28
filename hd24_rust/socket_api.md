@@ -88,15 +88,15 @@ Canonical names follow `<format>_<bits>_<channels>`: `wav_16_mono`,
 
 | Command | Description |
 | --- | --- |
-| `to-hd24-file <track> <path>` | Assign a source WAV file to a one-based track. |
+| `to-hd24-file <track> <path>` | Assign a source WAV or AIFF file to a one-based track. |
 | `to-hd24-action <track> <action>` | Set a track action. Actions: `0`/`erase`, `1`/`smpte`, `2`/`mono`, numeric `0..26`, or `trN`/`trackN` where `N` is one-based. |
 | `to-hd24-transfer` | Run the configured per-track import/erase actions. |
 | `transfer-image <path> <volume> <project>` | Set the smart image path, volume name and project name. Quoted tokens are supported. |
 | `transfer-song <name> <rate> <tracks>` | Set the song name, rate and track count. Rates: `44100`, `48000`, `88200`, `96000`. Quoted tokens are supported. |
 | `transfer-copies <count>` | Set the number of song copies; must be positive. |
-| `transfer-list <path>` | Load a newline-separated list of WAV paths. |
+| `transfer-list <path>` | Load a newline-separated list of WAV or AIFF paths. |
 | `transfer-overwrite <bool>` | Allow replacing an existing image during `transfer-run`. |
-| `transfer-run` | Create the image and run the configured transfer. |
+| `transfer-run` | Create the image and run the configured transfer; source warnings are auto-accepted and counted in the status message. |
 | `transfer-cancel` | Cancel the active Copy to PC, Copy to HD24 or scripted transfer. |
 | `transfer-clear` | Reset all scripted transfer settings. |
 

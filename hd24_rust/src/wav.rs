@@ -3,6 +3,9 @@ use std::fs;
 use std::io::{self, Seek, SeekFrom, Write};
 use std::path::Path;
 
+use crate::pcm::{PcmError, sample_bytes};
+use crate::pcm_input::{PcmInput, SampleFormat, decode_samples};
+
 pub const WAV_HEADER_BYTES: u64 = 44;
 
 const FORMAT_PCM: u16 = 1;
@@ -44,42 +47,35 @@ impl From<io::Error> for WavError {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WavPcm {
-    pub channels: u16,
-    pub sample_rate: u32,
-    pub bits_per_sample: u16,
-    pub samples: Vec<i32>,
-}
-
-impl WavPcm {
-    pub fn frames(&self) -> usize {
-        if self.channels == 0 {
-            return 0;
-        }
-        self.samples.len() / usize::from(self.channels)
-    }
-}
+/// Decoded WAV samples; retained as an alias for existing callers.
+pub type WavPcm = PcmInput;
 
 #[derive(Debug, Clone, Copy)]
 struct FormatChunk {
     channels: u16,
     sample_rate: u32,
     bits_per_sample: u16,
+    format: SampleFormat,
 }
 
+/// Read a WAV file from disk using [`read_pcm_wav`].
 pub fn read_pcm_wav_file(path: impl AsRef<Path>) -> Result<WavPcm, WavError> {
     let bytes = fs::read(path)?;
     read_pcm_wav(&bytes)
 }
 
+/// Read canonical PCM or 32-bit float WAV data and normalize samples to 24-bit.
 pub fn read_pcm_wav(data: &[u8]) -> Result<WavPcm, WavError> {
     let (format, payload) = parse_chunks(data)?;
-    let samples = decode_pcm_samples(payload, format.bits_per_sample)?;
+    let samples = match format.format {
+        SampleFormat::Pcm => decode_pcm_samples(payload, format.bits_per_sample)?,
+        SampleFormat::Float => decode_float_samples(payload)?,
+    };
     Ok(WavPcm {
         channels: format.channels,
         sample_rate: format.sample_rate,
         bits_per_sample: format.bits_per_sample,
+        format: format.format,
         samples,
     })
 }
@@ -129,9 +125,11 @@ fn parse_fmt(chunk: &[u8]) -> Result<FormatChunk, WavError> {
         return Err(WavError::Truncated);
     }
     let tag = read_u16(&chunk[0..2]);
-    if tag != FORMAT_PCM {
-        return Err(WavError::UnsupportedFormat(tag));
-    }
+    let format = match tag {
+        FORMAT_PCM => SampleFormat::Pcm,
+        FORMAT_IEEE_FLOAT => SampleFormat::Float,
+        _ => return Err(WavError::UnsupportedFormat(tag)),
+    };
     let channels = read_u16(&chunk[2..4]);
     if channels == 0 {
         return Err(WavError::Invalid("channel count is zero"));
@@ -141,7 +139,7 @@ fn parse_fmt(chunk: &[u8]) -> Result<FormatChunk, WavError> {
         return Err(WavError::Invalid("sample rate is zero"));
     }
     let bits = read_u16(&chunk[14..16]);
-    let width = pcm_width(bits)?;
+    let width = sample_bytes(bits).ok_or(WavError::UnsupportedBits(bits))?;
     let expected = usize::from(channels) * width;
     let block_align = read_u16(&chunk[12..14]);
     if usize::from(block_align) != expected {
@@ -153,39 +151,34 @@ fn parse_fmt(chunk: &[u8]) -> Result<FormatChunk, WavError> {
         channels,
         sample_rate,
         bits_per_sample: bits,
+        format,
     })
 }
 
-fn pcm_width(bits: u16) -> Result<usize, WavError> {
-    match bits {
-        16 => Ok(2),
-        24 => Ok(3),
-        32 => Ok(4),
-        _ => Err(WavError::UnsupportedBits(bits)),
-    }
+fn decode_pcm_samples(payload: &[u8], bits: u16) -> Result<Vec<i32>, WavError> {
+    decode_samples(payload, bits, true).map_err(map_pcm_error)
 }
 
-fn decode_pcm_samples(payload: &[u8], bits: u16) -> Result<Vec<i32>, WavError> {
-    let width = pcm_width(bits)?;
-    if !payload.len().is_multiple_of(width) {
+fn decode_float_samples(payload: &[u8]) -> Result<Vec<i32>, WavError> {
+    if !payload.len().is_multiple_of(4) {
         return Err(WavError::Invalid("audio data is not sample aligned"));
     }
+    const MAX: f64 = 8_388_607.0;
     payload
-        .chunks_exact(width)
-        .map(|chunk| decode_le_sample(chunk, bits))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|chunk| {
+            let value = f32::from_le_bytes(*chunk);
+            Ok((f64::from(value) * MAX).clamp(-MAX, MAX) as i32)
+        })
         .collect()
 }
 
-fn decode_le_sample(bytes: &[u8], bits: u16) -> Result<i32, WavError> {
-    match bits {
-        16 => Ok((i16::from_le_bytes([bytes[0], bytes[1]]) as i32) << 8),
-        24 => {
-            let value =
-                (i32::from(bytes[0])) | (i32::from(bytes[1]) << 8) | (i32::from(bytes[2]) << 16);
-            Ok((value << 8) >> 8)
-        }
-        32 => Ok(i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) >> 8),
-        _ => Err(WavError::UnsupportedBits(bits)),
+fn map_pcm_error(error: PcmError) -> WavError {
+    match error {
+        PcmError::UnsupportedBits(bits) => WavError::UnsupportedBits(bits),
+        PcmError::NotSampleAligned { .. } => WavError::Invalid("audio data is not sample aligned"),
     }
 }
 
