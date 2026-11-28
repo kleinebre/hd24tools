@@ -3169,7 +3169,7 @@ fn reference_screenshot_geometry_fits_main_window() {
                 (pan.x(), pan.y(), pan.w(), pan.h()),
                 (expected_x, 246 + mixer_shift_y, 20, 20)
             );
-            for (kind, expected_y) in [("solo", 266 + mixer_shift_y), ("mute", 286 + mixer_shift_y)]
+            for (kind, expected_y) in [("solo", 269 + mixer_shift_y), ("mute", 286 + mixer_shift_y)]
             {
                 let button = app::widget_from_id::<button::Button>(&format!(
                     "mixer_visual_{kind}_{track:02}"
@@ -3238,6 +3238,56 @@ fn reference_screenshot_geometry_fits_main_window() {
 }
 
 #[test]
+fn mixer_strip_background_rectangles_are_hidden() {
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        let mut win = build_window(&gui_test_catalog());
+        win.show();
+        app::flush();
+
+        for track in 0..hd24_rust::MIXER_CHANNELS {
+            let fader =
+                app::widget_from_id::<valuator::Slider>(&format!("mixer_visual_fader_{track:02}"))
+                    .unwrap();
+            let strip = fader.parent().unwrap();
+            let background = strip.parent().unwrap();
+            assert_eq!(
+                background.frame(),
+                enums::FrameType::NoBox,
+                "track {track} strip background"
+            );
+            assert!(strip.visible(), "track {track} strip is hidden");
+        }
+
+        let master_fader =
+            app::widget_from_id::<valuator::Slider>("mixer_visual_master_fader").unwrap();
+        let master_strip = master_fader.parent().unwrap();
+        let master_background = master_strip.parent().unwrap();
+        assert_eq!(
+            master_background.frame(),
+            enums::FrameType::NoBox,
+            "master strip background"
+        );
+        assert_eq!(master_strip.frame(), enums::FrameType::NoBox);
+        assert!(master_strip.visible(), "master strip is hidden");
+
+        let mixergroup = app::widget_from_id::<group::Group>("mixer_visual_channel_group")
+            .unwrap()
+            .parent()
+            .unwrap();
+        let mut found_fader_background = false;
+        for index in 0..mixergroup.children() {
+            let child = mixergroup.child(index).unwrap();
+            if child.w() == 625 && child.h() == 109 {
+                assert_eq!(child.frame(), enums::FrameType::NoBox);
+                found_fader_background = true;
+            }
+        }
+        assert!(found_fader_background, "fader area background not found");
+    });
+}
+
+#[test]
 fn mixer_track_numbers_match_cpp() {
     on_gui_thread(|| {
         let _app = app::App::default();
@@ -3245,6 +3295,8 @@ fn mixer_track_numbers_match_cpp() {
         win.show();
         app::flush();
 
+        let eq_value =
+            app::widget_from_id::<output::Output>("mixer_visual_eq_gain_value_1").unwrap();
         for track in 0..24usize {
             let number = track + 1;
             let mute =
@@ -3261,6 +3313,8 @@ fn mixer_track_numbers_match_cpp() {
                 tracknum.align(),
                 enums::Align::Bottom | enums::Align::Inside
             );
+            assert_eq!(tracknum.color(), eq_value.color());
+            assert_eq!(tracknum.frame(), enums::FrameType::FlatBox);
         }
     });
 }
@@ -3317,6 +3371,32 @@ fn mixer_faders_use_vertical_nice_slider_with_step() {
             assert_eq!(fader.maximum(), 0.0, "{id} maximum");
             assert_eq!(fader.step(), 1.0, "{id} step");
             assert_eq!(fader.value(), 90.0, "{id} value");
+        }
+    });
+}
+
+#[test]
+fn moving_mixer_fader_down_damages_track_number() {
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        let mut win = build_window(&gui_test_catalog());
+        win.show();
+        app::flush();
+        reset_mixer_state();
+
+        for track in 0..hd24_rust::MIXER_CHANNELS {
+            let mut fader =
+                app::widget_from_id::<valuator::Slider>(&format!("mixer_visual_fader_{track:02}"))
+                    .unwrap();
+            let mut tracknum =
+                app::widget_from_id::<frame::Frame>(&format!("mixer_visual_tracknum_{track:02}"))
+                    .unwrap();
+            fader.set_value(0.0);
+            fader.do_callback();
+            tracknum.clear_damage();
+            fader.set_value(127.0);
+            fader.do_callback();
+            assert!(tracknum.damage(), "track {track} number not redrawn");
         }
     });
 }
@@ -5264,6 +5344,66 @@ fn widget_pdial_drag_value_uses_anchor_without_push_jump() {
     let low = fluid_setup::widget_pdial_drag_value(-100.0, 290, 340, -127.0, 127.0, false);
     assert_eq!(high, 127.0);
     assert_eq!(low, -127.0);
+}
+
+#[test]
+fn widget_pdial_colors_follow_cpp_palette() {
+    assert_eq!(
+        fluid_setup::pdial_color(190, 190, 200, true),
+        enums::Color::from_rgb(190, 190, 200)
+    );
+    assert_eq!(
+        fluid_setup::pdial_color(0, 100, 200, false),
+        enums::Color::from_rgb(107, 173, 173)
+    );
+    assert_eq!(
+        fluid_setup::pdial_gradient_color(0, 30, true),
+        enums::Color::from_rgb(230, 230, 240)
+    );
+    assert_eq!(
+        fluid_setup::pdial_gradient_color(15, 30, true),
+        enums::Color::from_rgb(207, 207, 215)
+    );
+    assert_eq!(
+        fluid_setup::pdial_gradient_color(30, 30, true),
+        enums::Color::from_rgb(140, 140, 140)
+    );
+}
+
+#[test]
+fn widget_pdial_value_fraction_handles_bounds_and_flat_range() {
+    assert_eq!(fluid_setup::pdial_value_fraction(0.0, -20.0, 20.0), 0.5);
+    assert_eq!(fluid_setup::pdial_value_fraction(30.0, -20.0, 20.0), 1.0);
+    assert_eq!(fluid_setup::pdial_value_fraction(-30.0, -20.0, 20.0), 0.0);
+    assert_eq!(fluid_setup::pdial_value_fraction(0.0, 5.0, 5.0), 0.0);
+}
+
+#[test]
+fn widget_pdial_angles_match_cpp() {
+    assert!((fluid_setup::pdial_scale_angle(0, 0.0) + 45.0).abs() < 0.0001);
+    assert!((fluid_setup::pdial_scale_angle(11, 0.0) + 375.0).abs() < 0.0001);
+    assert!((fluid_setup::pdial_scale_angle(0, 1.0) + 315.0).abs() < 0.0001);
+    assert!((fluid_setup::pdial_needle_angle(0.0) + 45.0).abs() < 0.0001);
+    assert!((fluid_setup::pdial_needle_angle(1.0) + 315.0).abs() < 0.0001);
+    assert_eq!(fluid_setup::pdial_endpoint(0, 0, 30, 45.0), (25, 25));
+    assert_eq!(fluid_setup::pdial_endpoint(0, 0, 30, 315.0), (4, 25));
+}
+
+#[test]
+fn widget_pdial_custom_draw_renders() {
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        let mut win = window::Window::default().with_size(100, 100);
+        let mut dial = valuator::Dial::new(10, 10, 30, 30, None);
+        dial.set_range(-20.0, 20.0);
+        dial.set_value(0.0);
+        fluid_setup::configure_pdial(&mut dial);
+        win.end();
+        win.show();
+        app::flush();
+        dial.redraw();
+        app::flush();
+    });
 }
 
 #[test]

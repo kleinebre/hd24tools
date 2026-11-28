@@ -23,6 +23,107 @@ pub(crate) fn widget_pdial_drag_value(
     (old + delta / dragsize * (max - min)).clamp(min, max)
 }
 
+const PDIAL_ANGLE1: f64 = 45.0;
+const PDIAL_ANGLE2: f64 = 315.0;
+const PDIAL_TICKS: i32 = 12;
+
+pub(crate) fn pdial_color(r: u8, g: u8, b: u8, active: bool) -> enums::Color {
+    if active {
+        return enums::Color::from_rgb(r, g, b);
+    }
+    let inactive = |value: u8| (160 - (160 - i32::from(value)) / 3) as u8;
+    enums::Color::from_rgb(inactive(r), inactive(b), inactive(b))
+}
+
+pub(crate) fn pdial_gradient_color(index: i32, size: i32, active: bool) -> enums::Color {
+    let radius = f64::from(index) / f64::from(size.max(1));
+    let shade = 1.0 - radius * radius;
+    let grey = (140.0 + shade * 90.0) as u8;
+    let blue = (140.0 + shade * 100.0) as u8;
+    pdial_color(grey, grey, blue, active)
+}
+
+pub(crate) fn pdial_value_fraction(value: f64, min: f64, max: f64) -> f64 {
+    let span = max - min;
+    if span.abs() <= f64::EPSILON {
+        return 0.0;
+    }
+    ((value - min) / span).clamp(0.0, 1.0)
+}
+
+pub(crate) fn pdial_needle_angle(fraction: f64) -> f64 {
+    -(PDIAL_ANGLE2 - PDIAL_ANGLE1) * fraction - PDIAL_ANGLE1
+}
+
+pub(crate) fn pdial_scale_angle(tick: i32, fraction: f64) -> f64 {
+    -f64::from(tick) / f64::from(PDIAL_TICKS) * 360.0 + pdial_needle_angle(fraction)
+}
+
+pub(crate) fn pdial_endpoint(cx: i32, cy: i32, size: i32, angle: f64) -> (i32, i32) {
+    let half = f64::from(size) / 2.0;
+    let radians = angle.to_radians();
+    (
+        (f64::from(cx) + half + half * radians.sin()) as i32,
+        (f64::from(cy) + half + half * radians.cos()) as i32,
+    )
+}
+
+fn draw_pdial_gradient(cx: i32, cy: i32, size: i32, from: f64, to: f64, active: bool) {
+    let start = (f64::from(size) * from) as i32;
+    let end = (f64::from(size) * to) as i32;
+    for index in start..end {
+        fltk::draw::set_draw_color(pdial_gradient_color(index, size, active));
+        fltk::draw::draw_arc(
+            cx + size / 2 - index / 2,
+            cy + size / 2 - index / 2,
+            index,
+            index,
+            0.0,
+            360.0,
+        );
+    }
+}
+
+fn draw_pdial_face<D>(widget: &mut D)
+where
+    D: ValuatorExt + WidgetExt + WidgetBase + Clone + Send + Sync + 'static,
+{
+    let cx = widget.x();
+    let cy = widget.y();
+    let size = widget.w();
+    let active = widget.active_r();
+    let fraction = pdial_value_fraction(widget.value(), widget.minimum(), widget.maximum());
+
+    fltk::draw::set_draw_color(pdial_color(190, 190, 200, active));
+    fltk::draw::draw_pie(cx - 1, cy - 1, size + 2, widget.h() + 2, 0.0, 360.0);
+    draw_pdial_gradient(cx, cy, size, 0.5, 1.0, active);
+
+    fltk::draw::set_draw_color(pdial_color(220, 220, 250, active));
+    for tick in 0..PDIAL_TICKS {
+        let angle = pdial_scale_angle(tick, fraction);
+        fltk::draw::draw_pie(cx, cy, size, widget.h(), angle + 267.0, angle + 273.0);
+    }
+    draw_pdial_gradient(cx, cy, size, 0.0, 0.75, active);
+
+    fltk::draw::set_draw_color(pdial_color(0, 100, 200, active));
+    for angle in [PDIAL_ANGLE1, PDIAL_ANGLE2] {
+        let (x, y) = pdial_endpoint(cx, cy, size, angle);
+        fltk::draw::draw_pie(x - 2, y - 2, 4, 4, 0.0, 360.0);
+    }
+
+    fltk::draw::push_matrix();
+    fltk::draw::translate(f64::from(cx + size / 2), f64::from(cy + widget.h() / 2));
+    fltk::draw::rotate(pdial_needle_angle(fraction) - 90.0);
+    fltk::draw::translate(f64::from(size / 2), 0.0);
+    fltk::draw::set_draw_color(pdial_color(0, 0, 0, active));
+    fltk::draw::begin_polygon();
+    fltk::draw::vertex(-10.0, -4.0);
+    fltk::draw::vertex(-10.0, 4.0);
+    fltk::draw::vertex(0.0, 0.0);
+    fltk::draw::end_polygon();
+    fltk::draw::pop_matrix();
+}
+
 pub(crate) fn configure_pdial<D>(dial: &mut D)
 where
     D: ValuatorExt + WidgetExt + WidgetBase + Clone + Send + Sync + 'static,
@@ -69,6 +170,7 @@ where
         }
         _ => false,
     });
+    dial.draw(draw_pdial_face::<D>);
 }
 
 fn configure_fader(fader: &mut valuator::Slider) {
@@ -1607,6 +1709,14 @@ fn add_recorder_bridges(target: &mut group::Group) {
 }
 
 fn setup_mixer_layout(layout: &mut fluid_ui::MixerLayout) {
+    for index in 0..layout.mixergroup.children() {
+        let Some(mut child) = layout.mixergroup.child(index) else {
+            continue;
+        };
+        if child.frame() == enums::FrameType::BorderBox && child.label().is_empty() {
+            child.set_frame(enums::FrameType::NoBox);
+        }
+    }
     set_id(&mut layout.channelgroup, "mixer_visual_channel_group");
     set_id(&mut layout.eqgroup, "mixer_visual_eq_group");
     set_id(&mut layout.bypass, "mixer_visual_bypass");
@@ -1756,7 +1866,7 @@ fn add_mixer_channel(channel: &mut group::Group, track: usize) {
     pan.set_callback(move |widget| {
         let _ = mixer::set_pan(track, widget.value() as f32 / 127.0);
     });
-    let mut solo = button::Button::default().with_pos(0, 45).with_size(20, 15);
+    let mut solo = button::Button::default().with_pos(0, 48).with_size(20, 15);
     solo.set_id(&format!("mixer_visual_solo_{track:02}"));
     solo.set_type(button::ButtonType::Toggle);
     solo.set_frame(enums::FrameType::NoBox);
@@ -1790,7 +1900,8 @@ fn add_mixer_channel(channel: &mut group::Group, track: usize) {
     });
     let mut tracknum = frame::Frame::default().with_pos(0, 80).with_size(20, 12);
     tracknum.set_id(&format!("mixer_visual_tracknum_{track:02}"));
-    tracknum.set_frame(enums::FrameType::NoBox);
+    tracknum.set_frame(enums::FrameType::FlatBox);
+    tracknum.set_color(enums::Color::by_index(53));
     tracknum.set_label(&(track + 1).to_string());
     tracknum.set_label_font(enums::Font::HelveticaBold);
     tracknum.set_label_size(10);
@@ -1801,8 +1912,10 @@ fn add_mixer_channel(channel: &mut group::Group, track: usize) {
         .with_size(18, 128);
     fader.set_id(&format!("mixer_visual_fader_{track:02}"));
     configure_fader(&mut fader);
+    let mut fader_tracknum = tracknum.clone();
     fader.set_callback(move |widget| {
         let _ = mixer::set_fader(track, widget.value() as f32);
+        fader_tracknum.set_damage(true);
     });
     let mut meter = valuator::Slider::default()
         .with_pos(18, 93)
@@ -1813,6 +1926,7 @@ fn add_mixer_channel(channel: &mut group::Group, track: usize) {
 }
 
 fn add_mixer_master_controls(group: &mut group::Group) {
+    group.set_frame(enums::FrameType::NoBox);
     let mut strip = begin_mixer_strip(group, 30);
     for (id, x) in [
         ("mixer_visual_master_meter_left", 2),
