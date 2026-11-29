@@ -51,7 +51,7 @@ state, widgets, playback renderer and button visuals.
 | `project <index>` | Select a one-based project. |
 | `song <index>` | Select a one-based song in the current project. |
 | `lengthen <wamples> <silence\|keep>` | Lengthen the selected song. `silence`/`1` appends silence; `keep`/`0` keeps existing audio. |
-| `track-slip <track> <samples>` | Set one logical track's signed sample offset, clamped to the ADATFS +/-170 ms range. Applies to playback immediately; during playback the metadata write waits until the transport stops. Requires read/write mode. |
+| `track-slip <track> <samples>` | Set one logical track's signed sample offset, clamped to the ADATFS +/-170 ms range. Applies to playback immediately; during playback the metadata write waits until the transport stops. Rejected during active recording. Requires read/write mode. |
 
 ### Drive and song files
 
@@ -104,9 +104,9 @@ Canonical names follow `<format>_<bits>_<channels>`: `wav_16_mono`,
 
 | Command | Description |
 | --- | --- |
-| `play` | Start playback. Alias: `rec-play`. |
+| `play` | Start playback; a JACK session is reused only when JACK is available and was requested (default `auto` rechecks availability). Alias: `rec-play`. |
 | `pause` | Pause playback. Alias: `rec-pause`. |
-| `stop` | Stop playback; auto selection rechecks JACK and may keep or register an idle JACK session. If JACK cannot be activated, no JACK session is kept and the next `play` uses PortAudio. Alias: `rec-stop`. |
+| `stop` | Stop playback; auto selection rechecks JACK and may keep or register an idle JACK session, while PortAudio stays active for idle input metering. If JACK cannot be activated, no JACK session is kept and the next `play` uses PortAudio. Alias: `rec-stop`. |
 | `rec-seek <wample>` | Move the playhead. |
 | `rec-loop <bool>` | Enable or disable looping. |
 | `rec-rew` | Rewind five seconds of wamples, clamped to zero. |
@@ -119,11 +119,11 @@ Canonical names follow `<format>_<bits>_<channels>`: `wav_16_mono`,
 | `rec-arm-range <start> <end> <bool>` | Arm or clear the inclusive one-based track range. |
 | `rec-jog <delta>` | Seek by `300 * delta` wamples; negative values move left. |
 | `rec-auto-input <bool>` | Enable automatic input monitoring while playing. |
-| `rec-auto-rec <bool>` | Set the AUTO REC toggle (state only today; realtime punch behavior is planned). |
-| `rec-record <bool>` | Planned: set the REC button state; the recorder interprets punch semantics. |
-| `rec-rehearse <bool>` | Planned: enable rehearsal monitoring without writing audio. |
-| `rec-punch <bool>` | Planned: enable the punch gate used with Auto Rec. |
-| `rec-route <l-odd-r-even\|r-odd-l-even>` | Planned: choose stereo input routing. |
+| `rec-auto-rec <bool>` | Set the AUTO REC toggle for automatic punch between Punch In and Punch Out. |
+| `rec-record <bool>` | Set the REC button state; the recorder interprets Record Ready and punch semantics. |
+| `rec-rehearse <bool>` | Enable rehearsal monitoring without writing audio. |
+| `rec-punch <bool>` | Enable the punch gate used with Auto Rec. |
+| `rec-route <l-odd-r-even\|r-odd-l-even>` | Choose stereo input routing. |
 | `rec-all-input <bool>` | Enable input monitoring on every track. |
 | `rec-peakmode` | Cycle peak hold: `no-hold`, `momentary`, `continuous`. |
 | `rec-peakclear` | Clear held peaks. Preserves the C++ mode-counter quirk. |
@@ -163,6 +163,19 @@ set_locate=false
 auto_input=false
 auto_rec=false
 all_input=false
+record_ready=false
+recording=false
+rehearse=false
+punch_enabled=false
+punch_in_wample=0
+punch_out_wample=48000
+input_routing=l-odd-r-even
+armed_tracks=1,2
+capture_rate=48000
+rate_mismatch=false
+drive_bytes_per_second=0
+capture_bytes_per_second=288000
+drive_speed_ok=false
 peak_mode=no-hold
 peak_track_mode=no-hold
 selected_channel=1
@@ -201,6 +214,16 @@ running backend's name (`null`, `portaudio` or `jack`). `audio_running` reports
 the backend state. `transfer_running` and `transfer_percent` follow active
 Copy to PC/Copy to HD24 transfers;
 `transfer_cancelled` stays set until the next transfer or `transfer-clear`.
+`record_ready` and `recording` distinguish armed REC from an active take;
+`rehearse`, `punch_enabled`, `punch_in_wample` and `punch_out_wample` report the
+punch configuration. `input_routing` is `l-odd-r-even` or `r-odd-l-even`,
+`armed_tracks` is a comma-separated one-based list, `capture_rate` is the
+renderer's input rate and `rate_mismatch` reports a mismatch with the song rate.
+`drive_bytes_per_second` is the sustained throughput measured by the mount probe,
+`capture_bytes_per_second` is the rate required by the current song settings, and
+`drive_speed_ok` reports whether recording may use the mounted drive. REC and
+`rec-record on` are refused with `drive too slow for capture rate` while
+`drive_speed_ok=false`.
 
 ## Button and layout effects
 
@@ -238,19 +261,23 @@ Commands update the shared state and then refresh the generated widgets:
   clamped to the ADATFS +/-170 ms range, and playback reads each track from the
   song cursor shifted by its offset. The GUI `-` and `+` buttons use the same
   command with a quarter-millisecond step (effective rate / 4000 samples), repeat
-  every fifth second while held, and clamp to the same limit; **Reset** sets the
-  selected track to zero.
+   every fifth second while held, and clamp to the same limit; **Reset** sets the
+   selected track to zero. Track-slip edits are refused during active recording.
+
 - `rec-jog` mirrors dragging the jog wheel: each pixel of horizontal movement
   seeks 300 wamples, clamped to the song bounds.
 - `rec-auto-input` and `rec-all-input` are independent monitoring flags. Input
   LEDs follow the C++ matrix: `rec-all-input` lights every track; armed tracks
   show input unless `rec-auto-input` is active during playback; unarmed tracks
   show input only when `rec-auto-input` is off. Both flags are copied to the live
-  renderer on playback start and on every change, so they stay set during
-   playback and `rec-all-input` drives JACK all-input monitoring.
-- `rec-auto-rec` only changes the on/off button state and the `auto_rec`
-   snapshot value today. The planned realtime recording design adds punch gating,
-   manual REC punch in/out, rehearsal and stereo routing.
+   renderer on playback start and on every change, so they stay set during
+   playback and `rec-all-input` drives JACK all-input monitoring. While stopped,
+   armed tracks or `rec-all-input` keep the recorder meters following live input;
+   outputs stay silent and the transport does not advance.
+
+- `rec-auto-rec`, `rec-punch`, `rec-record`, `rec-rehearse` and `rec-route` drive
+   the realtime recorder model, which adds punch gating, manual REC punch in/out,
+   rehearsal and stereo routing.
 - `rec-peakmode` applies the mode to all tracks and briefly replaces the LCD
   song info with the C++ "No", "Momentary" or "Continuous" peak-hold message;
   the song info returns after 30 recorder polls. Held peaks light only the top
@@ -277,10 +304,9 @@ Commands update the shared state and then refresh the generated widgets:
 This mirrors the C++ behavior without requiring a direct widget callback from
 the socket thread.
 
-## Planned realtime recording API (design only)
+## Realtime recording API
 
-The following commands are part of the `features/realtime_recording.md` design;
-they are not implemented yet.
+The following commands are part of the `features/realtime_recording.md` design.
 
 - `rec-record <on|off>` sets the REC button state in the model. The recorder, not
   the socket layer, interprets the state as record-ready, punch in or punch out.
@@ -293,7 +319,15 @@ they are not implemented yet.
 - `rec-punch <on|off>` enables the punch gate used with Auto Rec.
 - `rec-route <l-odd-r-even|r-odd-l-even>` selects which input feeds odd and even
   physical tracks.
-- Planned snapshot fields: `record`, `record_ready`, `recording`, `rehearse`,
-  `punch`, `punch_in`, `punch_out`, `routing`, and the armed-track list.
+- Snapshot fields: `record_ready`, `recording`, `rehearse`, `punch_enabled`,
+  `punch_in_wample`, `punch_out_wample`, `input_routing`, `armed_tracks`,
+  `capture_rate` and `rate_mismatch`.
 - Track-slip edits are rejected while a take is active. REC events carry an exact
   buffer-relative sample offset, and STOP is the admin commit barrier.
+- A capture write failure stops the take, clears Record Ready, retries pending
+  writes during the error stop, and reports `Recording write error: ...` in
+  `status_message`.
+- STOP drains queued audio, commits song length/allocation/drive-usage mirrors,
+  staged manual/rehearse punch locate points and backup metadata, releases unused
+  cluster reservations, and reports the commit result in `status_message`.
+  Auto punches do not change the stored punch locate points.
