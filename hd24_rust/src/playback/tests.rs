@@ -1,12 +1,15 @@
 use super::*;
+#[cfg(jack)]
+use crate::audio_backend::JackRenderRequest;
+use crate::mount_speed::required_capture_bytes_per_second;
 use crate::pcm::encode_be_sample;
-use crate::recorder::{RecorderState, TransportState};
+use crate::recorder::{InputRoutingPreset, RecorderState, TransportState};
 use crate::sector::SECTOR_SIZE;
 use crate::tests::support::{CountingSource, allocation, song, superblock};
 use crate::{EqBand, MixerState};
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 struct FakeWampleSource {
     samples: Vec<i32>,
@@ -715,6 +718,72 @@ fn rejects_invalid_song_selections() {
     assert!(PlaybackRenderer::open(&image, 1, 99).is_err());
 }
 
+#[test]
+fn stopped_renderer_meters_armed_input_without_advancing() {
+    let (mut renderer, sink) = capture_renderer(4, 8, |recorder| {
+        recorder.set_arm(0, true).unwrap();
+        recorder.set_arm(1, true).unwrap();
+        recorder.stop();
+    });
+    let input = CaptureFrames::stereo(vec![0.25, 0.5], vec![-0.25, -0.5]);
+
+    renderer.monitor_input_peaks(2, &input);
+
+    let peaks = renderer.meter_peaks();
+    assert!((peaks[0] - 0.5).abs() < 0.0001);
+    assert!((peaks[1] - 0.5).abs() < 0.0001);
+    assert_eq!(peaks[2], 0.0);
+    assert_eq!(renderer.recorder().position_wample, 0);
+    assert_eq!(renderer.recorder().transport, TransportState::Stopped);
+    assert!(sink.writes().is_empty());
+}
+
+#[test]
+fn stopped_render_with_input_meters_input_and_outputs_silence() {
+    let (mut renderer, _sink) = capture_renderer(4, 8, |recorder| {
+        recorder.set_arm(0, true).unwrap();
+        recorder.stop();
+    });
+    let input = [0.5, 0.0, 0.5, 0.0];
+    let mut output = vec![1.0; 4];
+
+    let rendered = renderer.render_with_input(2, &input, &mut output);
+
+    assert_eq!(rendered, 0);
+    assert!(output.iter().all(|value| *value == 0.0));
+    assert!((renderer.meter_peaks()[0] - 0.5).abs() < 0.0001);
+}
+
+#[test]
+fn all_input_meters_tracks_while_stopped_without_arming() {
+    let (mut renderer, _sink) = capture_renderer(4, 8, |recorder| {
+        recorder.set_all_input(true);
+        recorder.stop();
+    });
+    let input = CaptureFrames::stereo(vec![0.25, 0.5], vec![-0.25, -0.5]);
+
+    renderer.monitor_input_peaks(2, &input);
+
+    let peaks = renderer.meter_peaks();
+    assert!((peaks[0] - 0.5).abs() < 0.0001);
+    assert!((peaks[1] - 0.5).abs() < 0.0001);
+    assert!((peaks[2] - 0.5).abs() < 0.0001);
+    assert!((peaks[3] - 0.5).abs() < 0.0001);
+}
+
+#[test]
+fn stopped_meter_uses_maximum_across_callback() {
+    let (mut renderer, _sink) = capture_renderer(4, 8, |recorder| {
+        recorder.set_arm(0, true).unwrap();
+        recorder.stop();
+    });
+    let input = CaptureFrames::stereo(vec![0.5, 0.1], vec![0.0, 0.0]);
+
+    renderer.monitor_input_peaks(2, &input);
+
+    assert!((renderer.meter_peaks()[0] - 0.5).abs() < 0.0001);
+}
+
 #[cfg(jack)]
 mod jack_render {
     use super::*;
@@ -818,6 +887,35 @@ mod jack_render {
     }
 
     #[test]
+    fn stopped_jack_callback_meters_armed_input_and_stays_silent() {
+        let mut renderer = renderer(vec![4_194_304], 1);
+        let mut state = renderer.recorder();
+        state.set_arm(0, true).unwrap();
+        state
+            .set_track_input(0, crate::recorder::TrackInputSource::JackPort(3))
+            .unwrap();
+        state.stop();
+        renderer.set_recorder_state(state);
+        let mut input_data = vec![vec![0.0; 2]; JACK_TRACK_PORTS];
+        input_data[3] = vec![0.25, 0.5];
+        let inputs = input_views(&input_data);
+        let mut rendered = outputs(2);
+        let request = request(2, 0, false, false, &inputs);
+
+        let frames = render(&mut renderer, &request, &mut rendered);
+
+        assert_eq!(frames, 0);
+        assert!(
+            rendered
+                .iter()
+                .all(|buffer| buffer.iter().all(|value| *value == 0.0))
+        );
+        assert_eq!(renderer.recorder().transport, TransportState::Stopped);
+        assert_eq!(renderer.recorder().position_wample, 0);
+        assert!((renderer.meter_peaks()[0] - 0.5).abs() < 0.0001);
+    }
+
+    #[test]
     fn follows_jack_transport_position() {
         let samples = vec![4_194_304; 4];
         let mut renderer = renderer(samples, 1);
@@ -849,4 +947,584 @@ mod jack_render {
                 .all(|buffer| buffer.iter().all(|value| *value == 0.0))
         );
     }
+}
+
+#[derive(Clone, Default)]
+struct RecordingSink {
+    events: Arc<Mutex<Vec<CaptureEvent>>>,
+}
+
+impl RecordingSink {
+    fn events(&self) -> Vec<CaptureEvent> {
+        self.events.lock().unwrap().clone()
+    }
+
+    fn writes(&self) -> Vec<CapturedWample> {
+        self.events()
+            .into_iter()
+            .filter_map(|event| match event {
+                CaptureEvent::Write(write) => Some(write),
+                CaptureEvent::Flush => None,
+            })
+            .collect()
+    }
+
+    fn flush_count(&self) -> usize {
+        self.events()
+            .into_iter()
+            .filter(|event| *event == CaptureEvent::Flush)
+            .count()
+    }
+}
+
+impl CaptureSink for RecordingSink {
+    fn write(&mut self, wample: u32, track: usize, sample: i32) {
+        self.events
+            .lock()
+            .unwrap()
+            .push(CaptureEvent::Write(CapturedWample {
+                wample,
+                track,
+                sample,
+            }));
+    }
+
+    fn flush(&mut self) {
+        self.events.lock().unwrap().push(CaptureEvent::Flush);
+    }
+}
+
+struct ErrorSink {
+    error: Option<String>,
+}
+
+impl CaptureSink for ErrorSink {
+    fn write(&mut self, _wample: u32, _track: usize, _sample: i32) {}
+
+    fn take_error(&mut self) -> Option<String> {
+        self.error.take()
+    }
+}
+
+#[derive(Clone, Default)]
+struct LocateEditSink {
+    edits: Arc<Mutex<Vec<(usize, u32)>>>,
+}
+
+impl CaptureSink for LocateEditSink {
+    fn write(&mut self, _wample: u32, _track: usize, _sample: i32) {}
+
+    fn stage_locate_edit(&mut self, index: usize, wamples: u32) {
+        self.edits.lock().unwrap().push((index, wamples));
+    }
+}
+
+#[derive(Clone, Default)]
+struct FailingCaptureSink {
+    events: Arc<Mutex<Vec<CaptureEvent>>>,
+    error: Arc<Mutex<Option<String>>>,
+    failing: Arc<AtomicBool>,
+}
+
+impl FailingCaptureSink {
+    fn writes(&self) -> Vec<CapturedWample> {
+        self.events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|event| match event {
+                CaptureEvent::Write(write) => Some(*write),
+                CaptureEvent::Flush => None,
+            })
+            .collect()
+    }
+}
+
+impl CaptureSink for FailingCaptureSink {
+    fn write(&mut self, wample: u32, track: usize, sample: i32) {
+        self.events
+            .lock()
+            .unwrap()
+            .push(CaptureEvent::Write(CapturedWample {
+                wample,
+                track,
+                sample,
+            }));
+    }
+
+    fn flush(&mut self) {
+        self.events.lock().unwrap().push(CaptureEvent::Flush);
+        if self.failing.load(Ordering::SeqCst) {
+            *self.error.lock().unwrap() = Some("injected capture failure".to_owned());
+        }
+    }
+
+    fn take_error(&mut self) -> Option<String> {
+        self.error.lock().unwrap().take()
+    }
+}
+
+fn capture_renderer(
+    tracks: usize,
+    wamples: u32,
+    configure: impl FnOnce(&mut RecorderState),
+) -> (PlaybackRenderer, RecordingSink) {
+    let mut recorder = RecorderState::new(tracks, 48_000);
+    recorder.set_song_length(wamples);
+    recorder.set_drive_bytes_per_second(required_capture_bytes_per_second(96_000, 24));
+    configure(&mut recorder);
+    let sink = RecordingSink::default();
+    let renderer = PlaybackRenderer::new_with_capture_sink(
+        Box::new(FakeWampleSource::new(
+            vec![0; tracks * wamples as usize],
+            tracks,
+        )),
+        recorder,
+        MixerState::new(24, 48_000),
+        Box::new(sink.clone()),
+    );
+    (renderer, sink)
+}
+
+fn armed_for_capture(recorder: &mut RecorderState) {
+    recorder.set_writable(true);
+    recorder.set_input_available(true);
+    recorder.set_drive_bytes_per_second(required_capture_bytes_per_second(96_000, 24));
+    recorder.set_arm(0, true).unwrap();
+    recorder.set_arm(1, true).unwrap();
+    recorder.set_record(true).unwrap();
+    recorder.play();
+}
+
+fn render_capture(renderer: &mut PlaybackRenderer, frames: usize, left: f32, right: f32) {
+    let input = CaptureFrames::stereo(vec![left; frames], vec![right; frames]);
+    let mut output = vec![0.0; frames * 2];
+    renderer.render_capture(frames, &mut output, &input);
+}
+
+#[test]
+fn capture_routes_left_to_odd_and_right_to_even_for_armed_tracks() {
+    let (mut renderer, sink) = capture_renderer(4, 8, |recorder| {
+        armed_for_capture(recorder);
+        recorder.set_arm(2, true).unwrap();
+        recorder.set_arm(3, true).unwrap();
+    });
+
+    let input = CaptureFrames::stereo(vec![0.25, 0.5], vec![-0.25, -0.5]);
+    let mut output = vec![0.0; 4];
+    renderer.render_capture(2, &mut output, &input);
+
+    assert_eq!(
+        sink.writes(),
+        vec![
+            CapturedWample {
+                wample: 0,
+                track: 0,
+                sample: 2_097_152,
+            },
+            CapturedWample {
+                wample: 0,
+                track: 1,
+                sample: -2_097_152,
+            },
+            CapturedWample {
+                wample: 0,
+                track: 2,
+                sample: 2_097_152,
+            },
+            CapturedWample {
+                wample: 0,
+                track: 3,
+                sample: -2_097_152,
+            },
+            CapturedWample {
+                wample: 1,
+                track: 0,
+                sample: 4_194_304,
+            },
+            CapturedWample {
+                wample: 1,
+                track: 1,
+                sample: -4_194_304,
+            },
+            CapturedWample {
+                wample: 1,
+                track: 2,
+                sample: 4_194_304,
+            },
+            CapturedWample {
+                wample: 1,
+                track: 3,
+                sample: -4_194_304,
+            },
+        ]
+    );
+}
+
+#[test]
+fn set_capture_sink_replaces_the_default_sink() {
+    let (mut renderer, initial_sink) = capture_renderer(2, 4, armed_for_capture);
+    let replacement_sink = RecordingSink::default();
+
+    renderer.set_capture_sink(Box::new(replacement_sink.clone()));
+    render_capture(&mut renderer, 1, 0.25, -0.5);
+
+    assert!(initial_sink.writes().is_empty());
+    assert_eq!(
+        replacement_sink.writes(),
+        vec![
+            CapturedWample {
+                wample: 0,
+                track: 0,
+                sample: 2_097_152,
+            },
+            CapturedWample {
+                wample: 0,
+                track: 1,
+                sample: -4_194_304,
+            },
+        ]
+    );
+}
+
+#[test]
+fn take_capture_sink_error_forwards_and_clears_the_error() {
+    let mut renderer = PlaybackRenderer::idle();
+    renderer.set_capture_sink(Box::new(ErrorSink {
+        error: Some("disk full".to_owned()),
+    }));
+
+    assert_eq!(
+        renderer.take_capture_sink_error(),
+        Some("disk full".to_owned())
+    );
+    assert_eq!(renderer.take_capture_sink_error(), None);
+}
+
+#[test]
+fn stage_locate_edit_forwards_to_capture_sink() {
+    let mut renderer = PlaybackRenderer::idle();
+    let sink = LocateEditSink::default();
+    renderer.set_capture_sink(Box::new(sink.clone()));
+
+    renderer.stage_locate_edit(21, 1_234);
+    renderer.stage_locate_edit(22, 4_567);
+
+    assert_eq!(
+        sink.edits.lock().unwrap().as_slice(),
+        &[(21, 1_234), (22, 4_567)]
+    );
+}
+
+#[test]
+fn render_with_input_feeds_capture_sink() {
+    let (mut renderer, sink) = capture_renderer(2, 4, armed_for_capture);
+    let mut output = vec![0.0; 4];
+
+    renderer.render_with_input(2, &[0.25, -0.5, 0.5, -1.0], &mut output);
+
+    assert_eq!(
+        sink.writes(),
+        vec![
+            CapturedWample {
+                wample: 0,
+                track: 0,
+                sample: 2_097_152,
+            },
+            CapturedWample {
+                wample: 0,
+                track: 1,
+                sample: -4_194_304,
+            },
+            CapturedWample {
+                wample: 1,
+                track: 0,
+                sample: 4_194_304,
+            },
+            CapturedWample {
+                wample: 1,
+                track: 1,
+                sample: -8_388_607,
+            },
+        ]
+    );
+}
+
+#[cfg(jack)]
+#[test]
+fn render_jack_feeds_capture_sink_from_input_ports() {
+    let (mut renderer, sink) = capture_renderer(2, 4, armed_for_capture);
+    let left = [0.25_f32, 0.5];
+    let right = [-0.25_f32, -0.5];
+    let inputs = [left.as_slice(), right.as_slice()];
+    let request = JackRenderRequest {
+        frames: 2,
+        transport_frame: 0,
+        playing: true,
+        all_input: false,
+        inputs: &inputs,
+    };
+    let mut buffers = vec![vec![0.0_f32; 2]; JACK_TRACK_PORTS + 2];
+    let mut outputs: Vec<&mut [f32]> = buffers
+        .iter_mut()
+        .map(|buffer| buffer.as_mut_slice())
+        .collect();
+
+    renderer.render_jack(&request, &mut outputs);
+
+    assert_eq!(
+        sink.writes(),
+        vec![
+            CapturedWample {
+                wample: 0,
+                track: 0,
+                sample: 2_097_152,
+            },
+            CapturedWample {
+                wample: 0,
+                track: 1,
+                sample: -2_097_152,
+            },
+            CapturedWample {
+                wample: 1,
+                track: 0,
+                sample: 4_194_304,
+            },
+            CapturedWample {
+                wample: 1,
+                track: 1,
+                sample: -4_194_304,
+            },
+        ]
+    );
+    assert_eq!(buffers[0], vec![0.25, 0.5]);
+}
+
+#[test]
+fn reversed_routing_swaps_capture_sides() {
+    let (mut renderer, sink) = capture_renderer(2, 4, |recorder| {
+        recorder.set_routing(InputRoutingPreset::RightOddLeftEven);
+        armed_for_capture(recorder);
+    });
+
+    render_capture(&mut renderer, 1, 0.25, -0.5);
+
+    assert_eq!(
+        sink.writes(),
+        vec![
+            CapturedWample {
+                wample: 0,
+                track: 0,
+                sample: -4_194_304,
+            },
+            CapturedWample {
+                wample: 0,
+                track: 1,
+                sample: 2_097_152,
+            },
+        ]
+    );
+}
+
+#[test]
+fn unarmed_tracks_are_not_written_during_capture() {
+    let (mut renderer, sink) = capture_renderer(4, 4, |recorder| {
+        recorder.set_writable(true);
+        recorder.set_input_available(true);
+        recorder.set_arm(1, true).unwrap();
+        recorder.set_record(true).unwrap();
+        recorder.play();
+    });
+
+    render_capture(&mut renderer, 1, 0.25, -0.25);
+
+    assert_eq!(sink.writes().len(), 1);
+    assert_eq!(sink.writes()[0].track, 1);
+}
+
+#[test]
+fn capture_only_writes_inside_the_punch_window() {
+    let (mut renderer, sink) = capture_renderer(2, 8, |recorder| {
+        recorder.set_writable(true);
+        recorder.set_input_available(true);
+        recorder.set_arm(0, true).unwrap();
+        recorder.set_punch_in(2);
+        recorder.set_punch_out(5);
+        recorder.set_auto_rec(true);
+        recorder.set_record(true).unwrap();
+        recorder.play();
+    });
+
+    render_capture(&mut renderer, 7, 0.25, 0.25);
+
+    assert_eq!(
+        sink.writes()
+            .iter()
+            .map(|write| write.wample)
+            .collect::<Vec<_>>(),
+        vec![2, 3, 4]
+    );
+}
+
+#[test]
+fn full_capture_block_flushes_at_boundary_and_partial_block_flushes_at_stop() {
+    let (mut renderer, sink) = capture_renderer(2, CAPTURE_BLOCK_WAMPLES as u32 + 4, |recorder| {
+        armed_for_capture(recorder);
+    });
+
+    render_capture(&mut renderer, CAPTURE_BLOCK_WAMPLES, 0.25, 0.25);
+    assert_eq!(sink.flush_count(), 1);
+
+    render_capture(&mut renderer, 4, 0.25, 0.25);
+    assert_eq!(sink.flush_count(), 2);
+
+    let mut state = renderer.recorder();
+    state.stop();
+    renderer.set_recorder_state(state);
+    assert_eq!(sink.flush_count(), 2);
+}
+
+#[test]
+fn partial_capture_block_flushes_when_stop_is_requested_early() {
+    let (mut renderer, sink) = capture_renderer(2, 64, |recorder| {
+        armed_for_capture(recorder);
+    });
+
+    render_capture(&mut renderer, 4, 0.25, 0.25);
+    assert_eq!(sink.flush_count(), 0);
+
+    let mut state = renderer.recorder();
+    state.stop();
+    renderer.set_recorder_state(state);
+
+    assert_eq!(sink.flush_count(), 1);
+}
+
+#[test]
+fn mid_buffer_record_event_starts_capture_at_its_sample_offset() {
+    let (mut renderer, sink) = capture_renderer(2, 4, |recorder| {
+        recorder.set_writable(true);
+        recorder.set_input_available(true);
+        recorder.set_arm(0, true).unwrap();
+        recorder.play();
+    });
+
+    renderer.queue_record_event(RecordEvent {
+        enabled: true,
+        wample: 0,
+        sample_offset: 2,
+    });
+    render_capture(&mut renderer, 4, 0.25, 0.25);
+
+    assert_eq!(
+        sink.writes()
+            .iter()
+            .map(|write| write.wample)
+            .collect::<Vec<_>>(),
+        vec![2, 3]
+    );
+}
+
+#[test]
+fn crossfade_tables_are_precomputed_for_both_curves() {
+    let linear = crossfade_gain_table(CrossfadeCurve::Linear, 48_000);
+    let equal_power = crossfade_gain_table(CrossfadeCurve::EqualPower, 48_000);
+
+    assert_eq!(linear.len(), 960);
+    assert_eq!(equal_power.len(), 960);
+    assert!((linear[0]).abs() < 0.0001);
+    assert!((linear[480] - 0.5).abs() < 0.001);
+    assert!((linear[959] - 1.0).abs() < 0.0001);
+    assert!((equal_power[0]).abs() < 0.0001);
+    assert!((equal_power[480] - 0.5_f32.sqrt()).abs() < 0.001);
+    assert!((equal_power[959] - 1.0).abs() < 0.0001);
+}
+
+#[test]
+fn punch_crossfade_ramps_each_armed_track() {
+    let (mut renderer, sink) = capture_renderer(2, 32, |recorder| {
+        recorder.set_writable(true);
+        recorder.set_input_available(true);
+        recorder.set_arm(0, true).unwrap();
+        recorder.set_punch_in(8);
+        recorder.set_punch_out(24);
+        recorder.set_auto_rec(true);
+        recorder.set_record(true).unwrap();
+        recorder.play();
+    });
+
+    render_capture(&mut renderer, 16, 1.0, 1.0);
+
+    let writes = sink.writes();
+    assert!(writes.len() > 1);
+    assert!(writes[0].sample < writes.last().unwrap().sample);
+    assert!(writes.iter().all(|write| write.track == 0));
+}
+
+#[test]
+fn mute_solo_and_master_fader_do_not_change_capture_or_recorder_meters() {
+    let (mut renderer, sink) = capture_renderer(2, 4, |recorder| {
+        armed_for_capture(recorder);
+    });
+    {
+        let mixer = renderer.mixer_mut();
+        mixer.channels[0].mute = true;
+        mixer.channels[1].solo = true;
+        mixer.master_fader = 0.0;
+    }
+
+    render_capture(&mut renderer, 1, 0.5, -0.5);
+
+    assert_eq!(sink.writes().len(), 2);
+    assert!(renderer.meter_peaks()[0] > 0.4);
+    assert!(renderer.meter_peaks()[1] > 0.4);
+    assert_eq!(renderer.master_peaks(), [0.0, 0.0]);
+}
+
+#[test]
+fn track_slip_edits_are_rejected_while_a_take_is_active() {
+    let (mut renderer, _sink) = capture_renderer(2, 4, |recorder| {
+        armed_for_capture(recorder);
+    });
+
+    assert!(renderer.set_track_slip_checked(0, 120).is_err());
+
+    let mut state = renderer.recorder();
+    state.stop();
+    renderer.set_recorder_state(state);
+
+    assert!(renderer.set_track_slip_checked(0, 120).is_ok());
+}
+
+#[test]
+fn capture_write_error_stops_take_and_prevents_further_writes() {
+    let mut recorder = RecorderState::new(2, 48_000);
+    recorder.set_song_length(1_000);
+    armed_for_capture(&mut recorder);
+    let sink = FailingCaptureSink::default();
+    sink.failing.store(true, Ordering::SeqCst);
+    let mut renderer = PlaybackRenderer::new_with_capture_sink(
+        Box::new(FakeWampleSource::new(vec![0; 2_000], 2)),
+        recorder,
+        MixerState::new(24, 48_000),
+        Box::new(sink.clone()),
+    );
+
+    render_capture(&mut renderer, CAPTURE_BLOCK_WAMPLES, 0.5, -0.5);
+
+    assert_eq!(renderer.recorder().transport, TransportState::Stopped);
+    assert!(!renderer.recorder().recording);
+    assert!(!renderer.recorder().record_ready);
+    let written = sink.writes().len();
+    let mut state = renderer.recorder();
+    armed_for_capture(&mut state);
+    renderer.set_recorder_state(state);
+    render_capture(&mut renderer, 1, 0.5, -0.5);
+
+    assert_eq!(sink.writes().len(), written);
+    assert!(
+        renderer
+            .take_capture_sink_error()
+            .is_some_and(|error| error.contains("injected"))
+    );
 }

@@ -2,9 +2,11 @@
 
 use super::control::PeakMode;
 use super::*;
+#[cfg(test)]
+use hd24_rust::required_capture_bytes_per_second;
 use hd24_rust::{
-    LOCATE_LOOP_END, LOCATE_LOOP_START, LOCATE_POINT_COUNT, RecorderError, RecorderState,
-    TransportState,
+    InputRoutingPreset, LOCATE_LOOP_END, LOCATE_LOOP_START, LOCATE_POINT_COUNT, LOCATE_PUNCH_IN,
+    LOCATE_PUNCH_OUT, RecorderError, RecorderState, TransportState,
 };
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
@@ -13,6 +15,7 @@ static SET_LOCATE: OnceLock<Mutex<bool>> = OnceLock::new();
 static LOCATE_WAMPLES: OnceLock<Mutex<Vec<u32>>> = OnceLock::new();
 static LAST_ARM_TRACK: OnceLock<Mutex<Option<usize>>> = OnceLock::new();
 static ARM_RANGE_MARKERS: OnceLock<Mutex<Option<(usize, usize)>>> = OnceLock::new();
+static MOUNT_SPEED_BYTES_PER_SECOND: OnceLock<Mutex<u64>> = OnceLock::new();
 
 /// Song metadata shown on the recorder LCD, mirroring the C++ `song()` display.
 #[derive(Default)]
@@ -116,6 +119,24 @@ fn recorder() -> MutexGuard<'static, RecorderState> {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     }
+}
+
+fn mount_speed_bytes() -> MutexGuard<'static, u64> {
+    let mutex = MOUNT_SPEED_BYTES_PER_SECOND.get_or_init(|| Mutex::new(0));
+    match mutex.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+/// Store the measured mount write speed for subsequent song selections.
+pub fn set_mount_speed_bytes_per_second(bytes_per_second: u64) {
+    *mount_speed_bytes() = bytes_per_second;
+}
+
+/// Return the measured mount write speed for the current drive.
+pub fn mount_speed_bytes_per_second() -> u64 {
+    *mount_speed_bytes()
 }
 
 fn set_locate_state() -> MutexGuard<'static, bool> {
@@ -351,6 +372,7 @@ pub fn set_song(
     tracks: u32,
     write_protected: bool,
 ) {
+    set_mount_speed_bytes_per_second(required_capture_bytes_per_second(96_000, MAX_TRACKS));
     set_song_with_locate_points(name, sample_rate, wamples, id, tracks, write_protected, &[]);
 }
 
@@ -371,6 +393,26 @@ pub fn set_song_with_locate_points(
     state.set_song_length(wamples);
     state.seek(0);
     state.stop();
+    state.auto_rec = false;
+    state.all_input = false;
+    state.punch_enabled = false;
+    state.punch_in_wample = 0;
+    state.punch_out_wample = wamples;
+    state.rehearsal = false;
+    state.input_routing = InputRoutingPreset::default();
+    state.set_write_protected(write_protected);
+    state.set_writable(super::write_mode_error().is_none());
+    state.set_input_available(true);
+    state.set_jack_rate(None);
+    state.set_drive_bytes_per_second(mount_speed_bytes_per_second());
+    if let Some(wample) = locate_points.get(LOCATE_PUNCH_IN) {
+        state.set_punch_in(*wample);
+    }
+    if let Some(wample) = locate_points.get(LOCATE_PUNCH_OUT)
+        && !state.set_punch_out(*wample)
+    {
+        state.punch_out_wample = wamples;
+    }
     let _ = state.set_loop(start, end, false);
     drop(state);
     {
@@ -392,6 +434,14 @@ pub fn set_song_with_locate_points(
     super::fluid_setup::apply_set_locate_highlight(false);
     super::fluid_setup::lcd_cancel_timed();
     refresh();
+}
+
+pub fn refresh_write_availability() {
+    let mut state = recorder();
+    state.set_writable(super::write_mode_error().is_none());
+    if !state.writable {
+        state.set_drive_bytes_per_second(0);
+    }
 }
 
 /// Clear the selected song from the recorder state.
@@ -564,6 +614,38 @@ pub fn set_all_input(enabled: bool) {
 
 pub fn all_input() -> bool {
     recorder().all_input
+}
+
+pub fn set_record(enabled: bool) -> Result<(), RecorderError> {
+    recorder().set_record(enabled)?;
+    refresh();
+    Ok(())
+}
+
+pub fn set_rehearsal(enabled: bool) {
+    recorder().set_rehearsal(enabled);
+    refresh();
+}
+
+pub fn set_punch_enabled(enabled: bool) {
+    recorder().set_punch_enabled(enabled);
+    refresh();
+}
+
+pub fn set_punch_in(wample: u32) {
+    recorder().set_punch_in(wample);
+    refresh();
+}
+
+pub fn set_punch_out(wample: u32) -> bool {
+    let accepted = recorder().set_punch_out(wample);
+    refresh();
+    accepted
+}
+
+pub fn set_routing(routing: InputRoutingPreset) {
+    recorder().set_routing(routing);
+    refresh();
 }
 
 /// Return the current transport label.

@@ -17,16 +17,17 @@ use hd24_rust::devices::{detect_fst_drives, system_block_devices};
 use hd24_rust::format::{FormatParams, create_smart_hd24_image, sectors_for_size};
 use hd24_rust::playback::PlaybackRenderer;
 use hd24_rust::recorder::TransportState;
+use hd24_rust::recording::{RecordingCapture, SharedRecordingSink};
 use hd24_rust::{
     CopyFormat, CopyOptions, DEFAULT_SPLIT_BYTES, ImportError, ImportListOptions, ImportWarning,
-    ImportWavOptions, LOCATE_LOOP_END, LOCATE_LOOP_START, LOCATE_POINT_COUNT, MAX_TRACKS, OpenMode,
-    SPLIT_SIZES, TransferController, TransferError, TransferProgress,
-    copy_to_pc_with_progress as transfer_copy_to_pc, create_project, create_song, delete_project,
-    delete_song, erase_track, find_orphan_clusters, format_image,
-    import_track_list_with_progress_and_warnings, import_wav_to_track_with_warnings,
-    normalize_directory_path, plan_copy, read_track_list, recover_orphan_clusters,
-    recover_song_from_power_failure, save_drive_image, save_header_file, set_last_project,
-    set_last_song, set_project_name, set_song_length, set_song_locate_point,
+    ImportWavOptions, InputRoutingPreset, LOCATE_LOOP_END, LOCATE_LOOP_START, LOCATE_POINT_COUNT,
+    LOCATE_PUNCH_IN, LOCATE_PUNCH_OUT, MAX_TRACKS, OpenMode, SPLIT_SIZES, TransferController,
+    TransferError, TransferProgress, copy_to_pc_with_progress as transfer_copy_to_pc,
+    create_project, create_song, delete_project, delete_song, erase_track, find_orphan_clusters,
+    format_image, import_track_list_with_progress_and_warnings, import_wav_to_track_with_warnings,
+    measure_catalog_write_speed, normalize_directory_path, plan_copy, read_track_list,
+    recover_orphan_clusters, recover_song_from_power_failure, save_drive_image, save_header_file,
+    set_last_project, set_last_song, set_project_name, set_song_length, set_song_locate_point,
     set_song_locate_position, set_song_name, set_song_sample_rate, set_song_track_slip,
     set_song_write_protected, set_volume_name, sort_project_songs, stripe_smpte_track,
 };
@@ -142,6 +143,7 @@ static TRANSFER_SETTINGS: OnceLock<Mutex<TransferSettings>> = OnceLock::new();
 static TRANSFER_RUN: OnceLock<Mutex<TransferRunState>> = OnceLock::new();
 static ACTIVE_TRANSFER: OnceLock<Mutex<Option<TransferController>>> = OnceLock::new();
 static PLAYBACK: OnceLock<Mutex<Option<PlaybackSession>>> = OnceLock::new();
+static RECORDING_CAPTURE: OnceLock<Mutex<Arc<Mutex<Option<RecordingCapture>>>>> = OnceLock::new();
 static PENDING_TRACK_SLIPS: OnceLock<Mutex<HashMap<PendingSlipKey, i32>>> = OnceLock::new();
 static AUDIO_BACKEND_KIND: OnceLock<AudioBackendKind> = OnceLock::new();
 
@@ -173,6 +175,69 @@ fn playback_sessions() -> MutexGuard<'static, Option<PlaybackSession>> {
     match mutex.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+fn recording_capture_slot() -> MutexGuard<'static, Arc<Mutex<Option<RecordingCapture>>>> {
+    let mutex = RECORDING_CAPTURE.get_or_init(|| Mutex::new(Arc::new(Mutex::new(None))));
+    match mutex.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+fn recording_capture_lock<'a>(
+    slot: &'a Arc<Mutex<Option<RecordingCapture>>>,
+) -> MutexGuard<'a, Option<RecordingCapture>> {
+    match slot.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+fn take_recording_capture() -> Option<RecordingCapture> {
+    let slot = recording_capture_slot().clone();
+    recording_capture_lock(&slot).take()
+}
+
+fn discard_recording_capture() {
+    if let Some(capture) = take_recording_capture() {
+        capture.cancel();
+    }
+}
+
+fn finalize_recording_capture(final_wamples: u32) {
+    let Some(mut capture) = take_recording_capture() else {
+        return;
+    };
+    if let Some(error) = capture.take_error() {
+        capture.cancel();
+        set_output("status_message", &format!("Recording write error: {error}"));
+        update_snapshot();
+        return;
+    }
+    match capture.commit(final_wamples) {
+        Ok(commit) => {
+            set_output(
+                "status_message",
+                &format!(
+                    "Recording committed: {} wamples, {} clusters",
+                    commit.final_wamples,
+                    commit.used_clusters.len()
+                ),
+            );
+            if let Some(catalog) = stored_catalog() {
+                refresh_catalog(&catalog.path);
+            }
+            update_snapshot();
+        }
+        Err(error) => {
+            set_output(
+                "status_message",
+                &format!("Recording commit failed: {error}"),
+            );
+            update_snapshot();
+        }
     }
 }
 
@@ -319,16 +384,23 @@ fn choose_auto_backend(jack_available: bool) -> AudioBackendKind {
 }
 
 fn backend_kind_after_stop(
-    _current: Option<AudioBackendKind>,
+    current: Option<AudioBackendKind>,
     requested: AudioBackendKind,
     jack_available: bool,
 ) -> Option<AudioBackendKind> {
     match requested {
         AudioBackendKind::Auto => {
             let next = choose_auto_backend(jack_available);
-            is_jack(next).then_some(next)
+            if is_jack(next) {
+                return Some(next);
+            }
+            if matches!(current, Some(AudioBackendKind::PortAudio)) {
+                return Some(AudioBackendKind::PortAudio);
+            }
+            None
         }
-        AudioBackendKind::Null | AudioBackendKind::PortAudio => None,
+        AudioBackendKind::Null => None,
+        AudioBackendKind::PortAudio => Some(AudioBackendKind::PortAudio),
         #[cfg(jack)]
         AudioBackendKind::Jack => jack_available.then_some(AudioBackendKind::Jack),
     }
@@ -470,10 +542,15 @@ fn playback_is_active() -> bool {
         && playback_renderer_state().is_some_and(|state| state.transport != TransportState::Stopped)
 }
 
+fn recording_is_active() -> bool {
+    recorder::state().recording || playback_renderer_state().is_some_and(|state| state.recording)
+}
+
 fn stop_renderer(session: &PlaybackSession) {
     let Ok(mut renderer) = renderer_lock(session) else {
         return;
     };
+    renderer.drain_capture();
     let mut state = renderer.recorder();
     state.stop();
     renderer.set_recorder_state(state);
@@ -517,7 +594,11 @@ fn install_jack_session_after_stop(
 }
 
 fn playback_stop() -> Result<(), AudioBackendError> {
+    let final_wamples = playback_renderer_state()
+        .map(|state| state.position_wample)
+        .unwrap_or(0);
     let result = playback_stop_inner();
+    finalize_recording_capture(final_wamples);
     flush_pending_track_slips();
     result
 }
@@ -534,15 +615,19 @@ fn playback_stop_inner() -> Result<(), AudioBackendError> {
     };
     stop_renderer(&session);
     let keep = backend_kind_after_stop(Some(session.kind), requested, available);
-    if keep.is_some_and(is_jack) {
+    if keep == Some(session.kind) {
         if is_jack(session.kind) {
             session.backend.set_transport(false)?;
-            *playback_sessions() = Some(session);
-            return Ok(());
         }
+        *playback_sessions() = Some(session);
+        return Ok(());
+    }
+    if let Some(next) = keep {
         session.backend.stop()?;
-        let renderer = session.renderer.clone();
-        install_jack_session_after_stop(renderer, requested)?;
+        if is_jack(next) {
+            let renderer = session.renderer.clone();
+            install_jack_session_after_stop(renderer, requested)?;
+        }
         return Ok(());
     }
     session.backend.stop()
@@ -649,14 +734,34 @@ fn replace_session_renderer(
     Ok(())
 }
 
+fn open_playback_renderer(
+    path: &Path,
+    project: usize,
+    song: usize,
+) -> Result<PlaybackRenderer, String> {
+    discard_recording_capture();
+    let mut renderer =
+        PlaybackRenderer::open(path, project, song).map_err(|error| error.to_string())?;
+    match RecordingCapture::open(path, project, song) {
+        Ok(capture) => {
+            let slot = Arc::new(Mutex::new(Some(capture)));
+            renderer.set_capture_sink(Box::new(SharedRecordingSink::new(slot.clone())));
+            *recording_capture_slot() = slot;
+        }
+        Err(_) => {
+            *recording_capture_slot() = Arc::new(Mutex::new(None));
+        }
+    }
+    Ok(renderer)
+}
+
 fn reload_playback_renderer(
     path: &Path,
     project: usize,
     song: usize,
     slips: &[i32],
 ) -> Result<(), String> {
-    let mut renderer =
-        PlaybackRenderer::open(path, project, song).map_err(|error| error.to_string())?;
+    let mut renderer = open_playback_renderer(path, project, song)?;
     for (track, samples) in slips.iter().enumerate() {
         renderer.set_track_slip(track, *samples);
     }
@@ -673,23 +778,83 @@ fn reload_playback_renderer(
     replace_session_renderer(session, &incoming).map_err(|error| error.to_string())
 }
 
-fn renderer_state_from_ui(renderer: &PlaybackRenderer) -> hd24_rust::RecorderState {
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct PunchTransitions {
+    started: bool,
+    stopped: bool,
+}
+
+fn punch_transitions(
+    renderer_state: &hd24_rust::RecorderState,
+    ui: &hd24_rust::RecorderState,
+    preserve_playback: bool,
+) -> PunchTransitions {
+    PunchTransitions {
+        started: preserve_playback
+            && !renderer_state.record_ready
+            && ui.record_ready
+            && !ui.auto_rec
+            && !ui.rehearsal,
+        stopped: preserve_playback
+            && renderer_state.recording
+            && !ui.recording
+            && !ui.auto_rec
+            && !ui.rehearsal,
+    }
+}
+
+fn recorder_state_from_ui(
+    renderer: &PlaybackRenderer,
+    preserve_playback: bool,
+) -> hd24_rust::RecorderState {
     let ui = recorder::state();
     let mut state = renderer.recorder();
-    state.position_wample = ui.position_wample.min(state.song_wamples);
-    state.loop_enabled = ui.loop_enabled;
-    state.loop_start = ui.loop_start.min(state.song_wamples);
-    state.loop_end = ui.loop_end.min(state.song_wamples);
-    state.armed = ui.armed;
-    state.selected_track = ui.selected_track.min(state.armed.len().saturating_sub(1));
-    state.transport = ui.transport;
-    state.auto_input = ui.auto_input;
-    state.auto_rec = ui.auto_rec;
-    state.all_input = ui.all_input;
-    if state.loop_start >= state.loop_end {
-        state.loop_enabled = false;
+    let renderer_position = state.position_wample;
+    let renderer_transport = state.transport;
+    let renderer_song_wamples = state.song_wamples;
+    let renderer_sample_rate = state.sample_rate;
+    let punches = punch_transitions(&state, &ui, preserve_playback);
+    if !preserve_playback {
+        state.song_wamples = ui.song_wamples;
+        state.sample_rate = ui.sample_rate.max(1);
+        state.position_wample = ui.position_wample.min(state.song_wamples);
+        state.transport = ui.transport;
+    }
+    state.copy_capture_controls_from(&ui);
+    if preserve_playback {
+        state.position_wample = renderer_position;
+        state.transport = renderer_transport;
+        state.song_wamples = renderer_song_wamples;
+        state.sample_rate = renderer_sample_rate;
+        if punches.started {
+            state.punch_in_wample = renderer_position;
+        }
+        if punches.stopped {
+            state.punch_out_wample = renderer_position;
+        }
     }
     state
+}
+
+fn renderer_state_from_ui(renderer: &PlaybackRenderer) -> hd24_rust::RecorderState {
+    recorder_state_from_ui(renderer, false)
+}
+
+fn renderer_controls_from_ui(renderer: &PlaybackRenderer) -> hd24_rust::RecorderState {
+    recorder_state_from_ui(renderer, true)
+}
+
+fn apply_playback_backend_rate(session: &PlaybackSession) {
+    let rate = session.backend.sample_rate();
+    let Ok(mut renderer) = renderer_lock(session) else {
+        return;
+    };
+    let mut state = renderer.recorder();
+    state.set_jack_rate(rate);
+    renderer.set_recorder_state(state);
+    let mut ui = recorder::state();
+    ui.set_jack_rate(rate);
+    recorder::apply_state(ui);
 }
 
 fn playback_start() {
@@ -709,7 +874,7 @@ fn playback_start() {
         return;
     }
 
-    let mut renderer = match PlaybackRenderer::open(&catalog.path, project, song as usize) {
+    let mut renderer = match open_playback_renderer(&catalog.path, project, song as usize) {
         Ok(renderer) => renderer,
         Err(error) => {
             set_output("status_message", &format!("Cannot open playback: {error}"));
@@ -724,10 +889,10 @@ fn playback_start() {
     let sample_rate = renderer.output_rate();
     let renderer = Arc::new(Mutex::new(renderer));
 
-    if let Some(session) = playback_sessions().as_mut()
-        && is_jack(session.kind)
-        && session.backend.is_running()
-    {
+    let requested = requested_audio_backend();
+    let available = jack_available();
+    let reuse_jack = should_reuse_jack_session(requested, playback_sessions().as_ref(), available);
+    if reuse_jack && let Some(session) = playback_sessions().as_mut() {
         if let Err(error) = replace_session_renderer(session, &renderer) {
             set_output(
                 "status_message",
@@ -749,12 +914,17 @@ fn playback_start() {
             );
             return;
         }
-        set_output("status_message", "Playing through jack");
+        apply_playback_backend_rate(session);
+        let name = session.name;
+        set_output("status_message", &format!("Playing through {name}"));
         return;
     }
 
+    if let Some(mut session) = playback_sessions().take() {
+        let _ = session.backend.stop();
+    }
     let source: Arc<Mutex<dyn AudioSource>> = renderer.clone();
-    let candidates = backend_candidates_for(requested_audio_backend(), jack_available());
+    let candidates = backend_candidates_for(requested, available);
     let StartedBackend {
         backend,
         name,
@@ -778,7 +948,53 @@ fn playback_start() {
         name,
         kind,
     });
+    if let Some(session) = playback_sessions().as_ref() {
+        apply_playback_backend_rate(session);
+    }
     set_output("status_message", &format!("Playing through {name}"));
+}
+
+fn should_reuse_jack_session(
+    requested: AudioBackendKind,
+    session: Option<&PlaybackSession>,
+    jack_available: bool,
+) -> bool {
+    let Some(session) = session else {
+        return false;
+    };
+    if !is_jack(session.kind) || !session.backend.is_running() {
+        return false;
+    }
+    match requested {
+        AudioBackendKind::Auto => jack_available,
+        AudioBackendKind::Null | AudioBackendKind::PortAudio => false,
+        #[cfg(jack)]
+        AudioBackendKind::Jack => true,
+    }
+}
+
+fn should_sync_stopped_meters(session: Option<&PlaybackSession>) -> bool {
+    let Some(session) = session else {
+        return false;
+    };
+    if !session.backend.is_running() {
+        return false;
+    }
+    let Ok(renderer) = renderer_lock(session) else {
+        return false;
+    };
+    let state = renderer.recorder();
+    if state.transport != TransportState::Stopped {
+        return false;
+    }
+    if state.all_input {
+        return true;
+    }
+    state
+        .armed
+        .iter()
+        .enumerate()
+        .any(|(track, _)| state.is_track_monitoring_input(track))
 }
 
 fn playback_pause() {
@@ -817,15 +1033,51 @@ fn playback_seek(wample: u32) {
 }
 
 fn playback_sync_recorder() {
+    let error = {
+        let sessions = playback_sessions();
+        let Some(session) = sessions.as_ref() else {
+            return;
+        };
+        let Ok(mut renderer) = renderer_lock(session) else {
+            return;
+        };
+        let (punches, position) = {
+            let state = renderer.recorder();
+            (
+                punch_transitions(&state, &recorder::state(), true),
+                state.position_wample,
+            )
+        };
+        if punches.started {
+            renderer.stage_locate_edit(LOCATE_PUNCH_IN, position);
+        }
+        if punches.stopped {
+            renderer.stage_locate_edit(LOCATE_PUNCH_OUT, position);
+        }
+        let state = renderer_controls_from_ui(&renderer);
+        renderer.set_recorder_state(state);
+        renderer.take_capture_sink_error()
+    };
+    if let Some(error) = error {
+        handle_capture_failure(&error);
+    }
+}
+
+fn take_playback_capture_error() -> Option<String> {
     let sessions = playback_sessions();
-    let Some(session) = sessions.as_ref() else {
-        return;
-    };
+    let session = sessions.as_ref()?;
     let Ok(mut renderer) = renderer_lock(session) else {
-        return;
+        return None;
     };
-    let state = recorder::state();
-    renderer.set_recorder_state(state);
+    renderer.take_capture_sink_error()
+}
+
+fn handle_capture_failure(error: &str) {
+    let _ = playback_stop();
+    recorder::stop();
+    let _ = take_playback_capture_error();
+    set_output("status_message", &format!("Recording write error: {error}"));
+    update_snapshot();
 }
 
 pub(crate) fn playback_update_mixer() {
@@ -880,12 +1132,21 @@ fn playback_channel_peaks() -> Vec<f32> {
 }
 
 fn sync_playback_position() {
+    if let Some(error) = take_playback_capture_error() {
+        handle_capture_failure(&error);
+        return;
+    }
     let running = playback_is_running();
     let active = playback_is_active();
     let was_active = PLAYBACK_TIMER_WAS_ACTIVE.swap(active, Ordering::SeqCst);
 
     if !active {
         fluid_setup::tick_recorder_indicators();
+        if running && should_sync_stopped_meters(playback_sessions().as_ref()) {
+            fluid_setup::sync_recorder_meters(&playback_meter_peaks());
+            update_snapshot();
+            return;
+        }
         let stale_session = playback_sessions().is_some() && !running;
         if !was_active && !stale_session {
             return;
@@ -1060,6 +1321,25 @@ fn require_write_mode() -> bool {
     false
 }
 
+fn refresh_mount_speed(catalog: &DriveCatalog, options: &CatalogOpenOptions) {
+    let can_test =
+        options.mode == OpenMode::ReadWrite && options.header_path.is_none() && !options.force;
+    if !can_test {
+        recorder::set_mount_speed_bytes_per_second(0);
+        return;
+    }
+    match measure_catalog_write_speed(catalog) {
+        Ok(bytes_per_second) => recorder::set_mount_speed_bytes_per_second(bytes_per_second),
+        Err(error) => {
+            recorder::set_mount_speed_bytes_per_second(0);
+            set_output(
+                "status_message",
+                &format!("Mount speed test failed: {error}"),
+            );
+        }
+    }
+}
+
 fn persist_project_selection() {
     let Some(catalog) = stored_catalog() else {
         return;
@@ -1116,8 +1396,9 @@ fn open_initial_catalog_with_options(
         header_path: options.header.clone(),
         force: options.force,
     };
-    match DriveCatalog::open_with_options(path, catalog_options) {
+    match DriveCatalog::open_with_options(path, catalog_options.clone()) {
         Ok(catalog) => {
+            refresh_mount_speed(&catalog, &catalog_options);
             settings::remember_image(&catalog.path);
             Ok(Some(catalog))
         }
@@ -3896,7 +4177,8 @@ fn open_catalog_with_options(
     path: &Path,
     options: CatalogOpenOptions,
 ) -> Result<(), hd24_rust::SectorError> {
-    let catalog = DriveCatalog::open_with_options(path, options)?;
+    let catalog = DriveCatalog::open_with_options(path, options.clone())?;
+    refresh_mount_speed(&catalog, &options);
     settings::remember_image(&catalog.path);
     update_widgets(&catalog);
     Ok(())
@@ -4283,7 +4565,7 @@ fn write_protect_confirmed(choice: Option<i32>) -> bool {
 }
 
 fn update_track_slip_controls() {
-    let active = choice_value_opt("song_track_slip").is_some();
+    let active = choice_value_opt("song_track_slip").is_some() && !recording_is_active();
     for id in [
         "song_edit_track_slip",
         "song_track_slip_minus",
@@ -4335,7 +4617,6 @@ fn refresh_track_slip_widgets(project_index: usize, song_index: usize, track: us
     if let Some(mut choice) = app::widget_from_id::<menu::Choice>("song_track_slip") {
         choice.set_value((track - 1) as i32);
     }
-    update_track_slip_controls();
     update_snapshot();
 }
 
@@ -4391,7 +4672,14 @@ fn step_selected_track_slip(direction: i32) {
 }
 
 fn set_track_slip(track: usize, samples: i32) {
-    // TODO: ignore track slip edits while recording is active, once recording is supported.
+    if recording_is_active() {
+        set_output(
+            "status_message",
+            "Track slip cannot be changed during recording",
+        );
+        update_snapshot();
+        return;
+    }
     let Some((catalog, project_index, song_index, song)) = selected_song("set track slip for")
     else {
         set_output("status_message", "No song selected");
@@ -4452,8 +4740,8 @@ fn set_track_slip(track: usize, samples: i32) {
             "status_message",
             &format!("Cannot refresh playback: {error}"),
         );
-        update_snapshot();
     }
+    update_snapshot();
 }
 fn update_song_write_protection() {
     let Some(widget) = app::widget_from_id::<button::CheckButton>("song_write_protected") else {
@@ -4750,7 +5038,6 @@ fn refresh_song_info() {
     populate_locate_points(&song.locate_points);
     populate_track_slips(song);
     update_locate_controls();
-    update_track_slip_controls();
     let wamples = song.locate_point_wamples.last().copied().unwrap_or(0);
     recorder::set_song_with_locate_points(
         &song.name,
@@ -4870,6 +5157,10 @@ fn apply_command(command: Command) {
     match command {
         Command::DriveSafety(enabled) => {
             fluid_setup::set_drive_safety(enabled);
+            recorder::refresh_write_availability();
+            if enabled && let Some(catalog) = stored_catalog() {
+                refresh_mount_speed(&catalog, &CatalogOpenOptions::new(OpenMode::ReadWrite));
+            }
             update_snapshot();
         }
         Command::SelectTab(tab) => select_tab(tab),
@@ -5049,9 +5340,30 @@ fn apply_recorder_command(command: RecorderCommand) {
         RecorderCommand::AutoInput(enabled) => {
             apply_input_monitoring(recorder::set_auto_input, enabled)
         }
-        RecorderCommand::AutoRec(enabled) => recorder::set_auto_rec(enabled),
+        RecorderCommand::AutoRec(enabled) => {
+            recorder::set_auto_rec(enabled);
+            playback_sync_recorder();
+        }
         RecorderCommand::AllInput(enabled) => {
             apply_input_monitoring(recorder::set_all_input, enabled)
+        }
+        RecorderCommand::Record(enabled) => {
+            if let Err(error) = recorder::set_record(enabled) {
+                set_output("status_message", &format!("Cannot arm recording: {error}"));
+            }
+            playback_sync_recorder();
+        }
+        RecorderCommand::Rehearse(enabled) => {
+            recorder::set_rehearsal(enabled);
+            playback_sync_recorder();
+        }
+        RecorderCommand::Punch(enabled) => {
+            recorder::set_punch_enabled(enabled);
+            playback_sync_recorder();
+        }
+        RecorderCommand::Route(routing) => {
+            recorder::set_routing(routing);
+            playback_sync_recorder();
         }
         RecorderCommand::PeakMode => fluid_setup::lcd_show_peak_mode(recorder::cycle_peak_mode()),
         RecorderCommand::PeakClear => {
@@ -5096,7 +5408,16 @@ fn apply_recorder_locate_point(point: RecorderLocatePoint) {
     match point {
         RecorderLocatePoint::LoopStart => recorder::set_loop_start(position),
         RecorderLocatePoint::LoopEnd => recorder::set_loop_end(position),
-        RecorderLocatePoint::PunchIn | RecorderLocatePoint::PunchOut => recorder::refresh(),
+        RecorderLocatePoint::PunchIn => {
+            recorder::set_punch_in(position);
+            playback_sync_recorder();
+        }
+        RecorderLocatePoint::PunchOut => {
+            if !recorder::set_punch_out(position) {
+                set_output("status_message", "Punch-out must be after punch-in");
+            }
+            playback_sync_recorder();
+        }
     }
 }
 
@@ -5154,6 +5475,7 @@ fn select_song(index: usize) {
 }
 
 fn update_snapshot() {
+    update_track_slip_controls();
     store_snapshot(snapshot_from_widgets());
 }
 
@@ -5195,6 +5517,12 @@ fn snapshot_from_widgets() -> Snapshot {
         _ => Vec::new(),
     };
     let (audio_backend, audio_running) = playback_status();
+    let recorder_state = recorder::state();
+    let input_routing = match recorder_state.input_routing {
+        InputRoutingPreset::LeftOddRightEven => "l-odd-r-even",
+        InputRoutingPreset::RightOddLeftEven => "r-odd-l-even",
+    }
+    .to_owned();
     Snapshot {
         tab,
         tab_visible,
@@ -5210,6 +5538,24 @@ fn snapshot_from_widgets() -> Snapshot {
         auto_input: recorder::auto_input(),
         auto_rec: recorder::auto_rec(),
         all_input: recorder::all_input(),
+        record_ready: recorder_state.record_ready,
+        recording: recorder_state.recording,
+        rehearse: recorder_state.rehearsal,
+        punch_enabled: recorder_state.punch_enabled,
+        punch_in_wample: recorder_state.punch_in_wample,
+        punch_out_wample: recorder_state.punch_out_wample,
+        input_routing,
+        armed_tracks: recorder_state
+            .armed
+            .iter()
+            .take(recorder_state.logical_channels)
+            .copied()
+            .collect(),
+        capture_rate: recorder_state.capture_rate(),
+        rate_mismatch: recorder_state.rate_mismatch(),
+        drive_bytes_per_second: recorder_state.drive_bytes_per_second(),
+        capture_bytes_per_second: recorder_state.capture_bytes_per_second(),
+        drive_speed_ok: recorder_state.drive_speed_ok(),
         peak_mode: recorder::peak_mode(),
         peak_track_mode: recorder::peak_track_mode(0),
         selected_channel: mixer::selected_channel(),

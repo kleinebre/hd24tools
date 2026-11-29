@@ -6,6 +6,8 @@
 use std::error::Error;
 use std::fmt;
 
+use crate::mount_speed::required_capture_bytes_per_second;
+
 /// Playback state shown by the Recorder tab.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum TransportState {
@@ -18,13 +20,37 @@ pub enum TransportState {
     Paused,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum InputRoutingPreset {
+    #[default]
+    LeftOddRightEven,
+    RightOddLeftEven,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrackInputSource {
+    None,
+    StereoLeft,
+    StereoRight,
+    JackPort(usize),
+}
+
 /// Errors raised while editing recorder state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RecorderError {
     /// Track index is outside the mixer.
     InvalidTrack(usize),
     /// Loop bounds are empty or outside the song.
-    InvalidLoop { start: u32, end: u32 },
+    InvalidLoop {
+        start: u32,
+        end: u32,
+    },
+    RecordingUnavailable,
+    /// Measured drive throughput cannot sustain the capture rate.
+    DriveTooSlow {
+        measured_bytes_per_second: u64,
+        required_bytes_per_second: u64,
+    },
 }
 
 impl fmt::Display for RecorderError {
@@ -34,6 +60,14 @@ impl fmt::Display for RecorderError {
             Self::InvalidLoop { start, end } => {
                 write!(formatter, "invalid loop range: {start}..{end}")
             }
+            Self::RecordingUnavailable => write!(formatter, "recording is unavailable"),
+            Self::DriveTooSlow {
+                measured_bytes_per_second,
+                required_bytes_per_second,
+            } => write!(
+                formatter,
+                "drive too slow for capture rate ({measured_bytes_per_second} B/s, need {required_bytes_per_second} B/s)"
+            ),
         }
     }
 }
@@ -58,9 +92,22 @@ pub struct RecorderState {
     /// Wample just past the loop.
     pub loop_end: u32,
     pub auto_input: bool,
-    /// AUTO REC toggle state. Punch-in behaviour is not wired up yet.
     pub auto_rec: bool,
     pub all_input: bool,
+    pub record_ready: bool,
+    pub recording: bool,
+    pub punch_enabled: bool,
+    pub punch_in_wample: u32,
+    pub punch_out_wample: u32,
+    pub rehearsal: bool,
+    pub input_routing: InputRoutingPreset,
+    pub writable: bool,
+    pub write_protected: bool,
+    pub input_available: bool,
+    pub jack_rate: Option<u32>,
+    drive_bytes_per_second: u64,
+    pub track_inputs: Vec<Option<TrackInputSource>>,
+    auto_engaged: bool,
     /// Number of logical tracks in the selected song.
     pub logical_channels: usize,
     /// Per-track record-arm flags.
@@ -83,6 +130,20 @@ impl RecorderState {
             auto_input: false,
             auto_rec: false,
             all_input: false,
+            record_ready: false,
+            recording: false,
+            punch_enabled: false,
+            punch_in_wample: 0,
+            punch_out_wample: sample_rate,
+            rehearsal: false,
+            input_routing: InputRoutingPreset::default(),
+            writable: true,
+            write_protected: false,
+            input_available: true,
+            jack_rate: None,
+            drive_bytes_per_second: 0,
+            track_inputs: vec![None; tracks],
+            auto_engaged: false,
             logical_channels: tracks,
             armed: vec![false; tracks],
             selected_track: 0,
@@ -92,6 +153,12 @@ impl RecorderState {
     /// Start playback.
     pub fn play(&mut self) {
         self.transport = TransportState::Playing;
+        if self.record_ready && !self.auto_rec && !self.rehearsal {
+            self.punch_in_wample = self.position_wample;
+            self.recording = self.can_capture();
+            return;
+        }
+        self.refresh_capture();
     }
 
     /// Pause playback.
@@ -104,17 +171,22 @@ impl RecorderState {
     /// Stop playback.
     pub fn stop(&mut self) {
         self.transport = TransportState::Stopped;
+        self.recording = false;
+        self.record_ready = false;
+        self.auto_engaged = false;
     }
 
     /// Move the playhead, clamped to the selected song.
     pub fn seek(&mut self, wample: u32) {
         self.position_wample = wample.min(self.song_wamples);
+        self.refresh_capture();
     }
 
     /// Advance the playhead by `wamples`, honouring loop and end-of-song.
     pub fn advance(&mut self, wamples: u32) {
         if self.loop_enabled && self.loop_start < self.loop_end {
             self.advance_looping(wamples);
+            self.refresh_capture();
             return;
         }
         self.position_wample = self
@@ -123,7 +195,9 @@ impl RecorderState {
             .min(self.song_wamples);
         if self.position_wample >= self.song_wamples {
             self.stop();
+            return;
         }
+        self.refresh_capture();
     }
 
     /// Set the song length.
@@ -156,6 +230,40 @@ impl RecorderState {
         if self.selected_track >= channels {
             self.selected_track = 0;
         }
+    }
+
+    pub fn copy_capture_controls_from(&mut self, other: &Self) {
+        self.auto_input = other.auto_input;
+        self.auto_rec = other.auto_rec;
+        self.all_input = other.all_input;
+        self.record_ready = other.record_ready;
+        self.recording = other.recording;
+        self.punch_enabled = other.punch_enabled;
+        self.punch_in_wample = other.punch_in_wample.min(self.song_wamples);
+        self.punch_out_wample = other.punch_out_wample.min(self.song_wamples);
+        self.rehearsal = other.rehearsal;
+        self.input_routing = other.input_routing;
+        self.writable = other.writable;
+        self.write_protected = other.write_protected;
+        self.input_available = other.input_available;
+        self.jack_rate = other.jack_rate;
+        self.drive_bytes_per_second = other.drive_bytes_per_second;
+        let input_count = self.track_inputs.len().max(other.track_inputs.len());
+        self.track_inputs = other.track_inputs.clone();
+        self.track_inputs.resize(input_count, None);
+        self.auto_engaged = other.auto_engaged;
+        let armed_count = self.armed.len().max(other.armed.len());
+        self.logical_channels = other.logical_channels.min(armed_count);
+        self.armed = other.armed.clone();
+        self.armed.resize(armed_count, false);
+        self.selected_track = other.selected_track.min(self.armed.len().saturating_sub(1));
+        self.loop_enabled = other.loop_enabled;
+        self.loop_start = other.loop_start.min(self.song_wamples);
+        self.loop_end = other.loop_end.min(self.song_wamples);
+        if self.loop_start >= self.loop_end {
+            self.loop_enabled = false;
+        }
+        self.refresh_capture();
     }
 
     /// Set one track's record-arm flag.
@@ -229,11 +337,16 @@ impl RecorderState {
 
     pub fn set_auto_rec(&mut self, enabled: bool) {
         self.auto_rec = enabled;
+        if !enabled {
+            self.auto_engaged = false;
+            self.recording = false;
+        }
     }
 
     pub fn toggle_auto_rec(&mut self) -> bool {
-        self.auto_rec = !self.auto_rec;
-        self.auto_rec
+        let enabled = !self.auto_rec;
+        self.set_auto_rec(enabled);
+        enabled
     }
 
     pub fn set_all_input(&mut self, enabled: bool) {
@@ -243,6 +356,136 @@ impl RecorderState {
     pub fn toggle_all_input(&mut self) -> bool {
         self.all_input = !self.all_input;
         self.all_input
+    }
+
+    pub fn set_writable(&mut self, writable: bool) {
+        self.writable = writable;
+    }
+
+    pub fn set_write_protected(&mut self, protected: bool) {
+        self.write_protected = protected;
+    }
+
+    pub fn set_input_available(&mut self, available: bool) {
+        self.input_available = available;
+    }
+
+    pub fn set_jack_rate(&mut self, rate: Option<u32>) {
+        self.jack_rate = rate;
+    }
+
+    /// Record the measured sustained write throughput of the mounted drive.
+    pub fn set_drive_bytes_per_second(&mut self, bytes_per_second: u64) {
+        self.drive_bytes_per_second = bytes_per_second;
+    }
+
+    /// Measured sustained write throughput of the mounted drive.
+    pub fn drive_bytes_per_second(&self) -> u64 {
+        self.drive_bytes_per_second
+    }
+
+    /// Required sustained write throughput for the current capture settings.
+    pub fn capture_bytes_per_second(&self) -> u64 {
+        required_capture_bytes_per_second(self.capture_rate(), self.logical_channels)
+    }
+
+    /// Whether the mounted drive can sustain the current capture settings.
+    pub fn drive_speed_ok(&self) -> bool {
+        self.drive_bytes_per_second > 0
+            && self.drive_bytes_per_second >= self.capture_bytes_per_second()
+    }
+
+    pub fn capture_rate(&self) -> u32 {
+        self.jack_rate.unwrap_or(self.sample_rate)
+    }
+
+    pub fn rate_mismatch(&self) -> bool {
+        self.jack_rate.is_some_and(|rate| rate != self.sample_rate)
+    }
+
+    pub fn set_record(&mut self, enabled: bool) -> Result<(), RecorderError> {
+        if !enabled {
+            self.cancel_record();
+            return Ok(());
+        }
+        if self.rehearsal {
+            return Ok(());
+        }
+        if let Some(error) = self.record_unavailable_error() {
+            return Err(error);
+        }
+        if self.transport == TransportState::Playing {
+            if self.auto_rec {
+                return Ok(());
+            }
+            self.punch_in_wample = self.position_wample;
+            self.record_ready = true;
+            self.recording = self.can_capture();
+            return Ok(());
+        }
+        self.record_ready = true;
+        self.auto_engaged = self.auto_rec;
+        self.recording = false;
+        Ok(())
+    }
+
+    pub fn set_punch_enabled(&mut self, enabled: bool) {
+        self.punch_enabled = enabled;
+    }
+
+    pub fn toggle_punch_enabled(&mut self) -> bool {
+        self.punch_enabled = !self.punch_enabled;
+        self.punch_enabled
+    }
+
+    pub fn set_punch_in(&mut self, wample: u32) {
+        self.punch_in_wample = wample.min(self.song_wamples);
+    }
+
+    pub fn set_punch_out(&mut self, wample: u32) -> bool {
+        let wample = wample.min(self.song_wamples);
+        if wample <= self.punch_in_wample {
+            return false;
+        }
+        self.punch_out_wample = wample;
+        true
+    }
+
+    pub fn set_rehearsal(&mut self, enabled: bool) {
+        self.rehearsal = enabled;
+    }
+
+    pub fn set_routing(&mut self, routing: InputRoutingPreset) {
+        self.input_routing = routing;
+    }
+
+    pub fn set_track_input(
+        &mut self,
+        track: usize,
+        source: TrackInputSource,
+    ) -> Result<(), RecorderError> {
+        let stored = self
+            .track_inputs
+            .get_mut(track)
+            .ok_or(RecorderError::InvalidTrack(track))?;
+        *stored = Some(source);
+        Ok(())
+    }
+
+    pub fn input_source_for_track(&self, track: usize) -> TrackInputSource {
+        if let Some(Some(source)) = self.track_inputs.get(track) {
+            return *source;
+        }
+        if track >= self.armed.len() {
+            return TrackInputSource::None;
+        }
+        let odd = track.is_multiple_of(2);
+        match (self.input_routing, odd) {
+            (InputRoutingPreset::LeftOddRightEven, true) => TrackInputSource::StereoLeft,
+            (InputRoutingPreset::LeftOddRightEven, false) => TrackInputSource::StereoRight,
+            (InputRoutingPreset::RightOddLeftEven, true) => TrackInputSource::StereoRight,
+            (InputRoutingPreset::RightOddLeftEven, false) => TrackInputSource::StereoLeft,
+        }
     }
 
     pub fn is_track_monitoring_input(&self, track: usize) -> bool {
@@ -258,7 +501,90 @@ impl RecorderState {
         if !armed {
             return false;
         }
-        !(self.transport == TransportState::Playing && self.auto_input)
+        if self.transport != TransportState::Playing {
+            return true;
+        }
+        if !self.auto_input {
+            return true;
+        }
+        self.recording || self.is_in_punch_window()
+    }
+
+    fn record_unavailable_error(&self) -> Option<RecorderError> {
+        if !self.writable || self.write_protected || !self.input_available {
+            return Some(RecorderError::RecordingUnavailable);
+        }
+        if !self.drive_speed_ok() {
+            return Some(RecorderError::DriveTooSlow {
+                measured_bytes_per_second: self.drive_bytes_per_second,
+                required_bytes_per_second: self.capture_bytes_per_second(),
+            });
+        }
+        None
+    }
+
+    fn can_record(&self) -> bool {
+        self.record_unavailable_error().is_none()
+    }
+
+    fn can_capture(&self) -> bool {
+        self.can_record() && self.any_armed()
+    }
+
+    fn is_in_punch_window(&self) -> bool {
+        if self.rehearsal {
+            return self.position_is_in_gate();
+        }
+        self.auto_rec && self.auto_engaged && self.position_is_in_gate()
+    }
+
+    fn position_is_in_gate(&self) -> bool {
+        if self.punch_out_wample <= self.punch_in_wample {
+            return false;
+        }
+        if self.position_wample < self.punch_in_wample
+            || self.position_wample >= self.punch_out_wample
+        {
+            return false;
+        }
+        if self.loop_enabled && self.loop_start < self.loop_end {
+            return self.position_wample >= self.loop_start.max(self.punch_in_wample)
+                && self.position_wample < self.loop_end.min(self.punch_out_wample);
+        }
+        true
+    }
+
+    fn refresh_capture(&mut self) {
+        if self.transport != TransportState::Playing {
+            self.recording = false;
+            return;
+        }
+        if !self.can_capture() {
+            self.recording = false;
+            return;
+        }
+        if self.rehearsal {
+            self.recording = false;
+            return;
+        }
+        if !self.auto_rec {
+            return;
+        }
+        let inside = self.is_in_punch_window();
+        let was_recording = self.recording;
+        self.recording = inside;
+        if was_recording && !inside {
+            self.record_ready = false;
+        }
+    }
+
+    fn cancel_record(&mut self) {
+        if self.transport == TransportState::Playing && self.recording {
+            self.punch_out_wample = self.position_wample;
+        }
+        self.recording = false;
+        self.record_ready = false;
+        self.auto_engaged = false;
     }
 
     /// Select a track.

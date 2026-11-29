@@ -2,7 +2,24 @@
 
 ## Status
 
-Design complete; implementation deferred. No source changes in this change.
+Core implementation is in place: recorder state, punch/routing model, capture
+renderer, stop commit barrier and socket commands. REC and REHEARSE GUI buttons
+emit commands; routing is exposed through `rec-route` until a preset selector is
+added. JACK input ports and the default PortAudio stereo input supply
+`CaptureFrames` through the renderer capture sink, which writes batched samples
+into the selected song's HD24 audio blocks without metadata word swapping. Song
+selection now refreshes punch points and write protection; manual and rehearsal
+punch edges stage Locate 21/22 updates for the STOP commit while auto punches leave
+the stored points unchanged. Track-slip edits are rejected during a take, and the
+REC indicator follows recorder state. A capture write error now stops the take,
+retries pending writes during the error stop, clears Record Ready, and surfaces
+the error in the status message. A take reserves free clusters in-process,
+writes audio through a provisional song view, and commits song-entry, allocation,
+drive-usage mirrors and backup metadata at STOP. A bounded mount-time write probe
+uses only the scratch undo area and refuses recording when sustained throughput
+cannot cover the selected song rate and armed-track count. Remaining acceptance
+work is listed in the test plan below: simulated crash/recovery, PortAudio device
+selection, and high-rate/equal-power render coverage.
 
 ## Goal
 
@@ -80,8 +97,8 @@ playback before recording.
 - **AUTO INPUT**: armed tracks monitor disk outside the punch window and live
   input during an active punch or rehearsal window.
 - **ALL INPUT**: all tracks monitor input; this overrides AUTO INPUT.
-- **AUTO REC**: on/off toggle for automatic punch-in. Currently state-only;
-  punch-in behaviour is not wired up yet.
+- **AUTO REC**: on/off toggle for automatic punch-in between Punch In and Punch
+  Out when a valid window is stored.
 - Normal playback: unarmed tracks monitor disk.
 - Mute/solo are post-recorder mixer features: they affect monitoring only. An
   armed, muted, or unsoloed track is still recorded; input still reaches the
@@ -92,7 +109,10 @@ according to AUTO INPUT / ALL INPUT, including the switch during a punch. They a
 upstream of the mixer, so mixer mute/solo, pan, EQ, and faders do not change them;
 the mixer has its own VU meters for what is actually heard. For example, recorder
 meters can show clipping while the mixer master fader is fully down and nothing is
-audible. This matches the regular HD24 workflow.
+audible. This matches the regular HD24 workflow. While the transport is stopped,
+armed tracks (or every track when ALL INPUT is enabled) still meter live input;
+the backend remains active for monitoring, outputs stay silent, and playback does
+not advance.
 
 ### 5. Arm recording / Record Ready
 
@@ -333,7 +353,8 @@ already marked used but not linked to a song.
 
 1. Stop capture and drain queued audio writes.
 2. Write the RAM song-entry, allocation-table, and drive-usage mirrors, including
-   final wamples on the first pass and locate edits.
+   final wamples on the first pass. Staged punch locate edits are written in the
+   same song metadata block before its checksum is finalized.
 3. Clear pending admin state, Record Ready, and in-process reservations.
 
 ## Crossfades, synchronization, and glitch avoidance
@@ -383,7 +404,7 @@ configurable, defaulting to linear, with equal-power available for comparison.
 - Keep previous/current/next cache valid around playhead to avoid read stalls.
 - Meter/UI updates are decoupled from callback (atomic/lock-free snapshot).
 
-## Control/socket commands (planned)
+## Control/socket commands
 
 - `rec-record <on|off>` - set the REC button state. The socket only drives the UI;
   the recorder interprets the state change as Record Ready or manual punch in/out
@@ -394,18 +415,21 @@ configurable, defaulting to linear, with equal-power available for comparison.
 - `rec-route <l-odd-r-even|r-odd-l-even>` - routing preset.
 - Existing locate/set-locate/arm commands reused.
 
-Snapshot should include REC button state, record-ready, recording-active,
-auto-rec, rehearse, punch enabled, punch in/out, routing, and armed tracks.
+Snapshot includes record-ready, recording-active, auto-rec, rehearse, punch
+enabled, punch in/out, routing, armed tracks, capture rate and rate mismatch.
 
 ## Safety and errors
 
 - No `unwrap()`/`expect()` in production code.
 - Refuse recording on read-only source, write-protected song, missing input
   backend, or invalid format/rate.
-- **Write failure mid-take** (disk full, writer overflow, or other I/O): stop
-  capture and transport, drain queued audio writes, run the normal stop commit for
-  committed audio, surface the error, and clear Record Ready. Never drop input
-  silently.
+- **Write failure mid-take** (disk full, writer overflow, or other I/O): the
+  renderer retains the first error, stops capture and transport, keeps failed
+  audio pending for the error stop's drain, clears Record Ready, and surfaces
+  `Recording write error: ...` in the status message. Never drop input silently.
+- **Stop commit**: audio is drained first, then the RAM mirrors update the song
+  entry, allocation table, drive usage and backup metadata; tail reservations are
+  released and a failed commit is reported as `Recording commit failed: ...`.
 - **Track slip**: disable the track-slip buttons and UI while a take is active,
   and reject socket edits too; no pending track-slip state is needed for recording.
   Playback-only edits still use the existing flush-at-stop behavior.
@@ -423,11 +447,14 @@ auto-rec, rehearse, punch enabled, punch in/out, routing, and armed tracks.
 
 ### Mount-time speed test
 
-- Drive mounting should include a bounded sustained-write speed test that writes
-  only to the FST undo area, sized from `undo_buffer_audio_blocks` and the audio
-  block sector count. This region is scratch and is cleared at power-off.
-- Compare measured throughput with the required capture rate for the armed
-  tracks and song rate; refuse recording before a take if the drive is too slow.
+- Drive mounting includes a bounded sustained-write probe that writes only to the
+  FST undo area, sized from `undo_buffer_audio_blocks` and the audio block sector
+  count. This region is scratch and is cleared at power-off.
+- The probe runs after a normal read/write mount and when Drive Safety is enabled.
+  Forced and header-overlaid recovery views are skipped because they are read-only.
+- The measured throughput is compared with the required capture rate for the
+  effective rate, logical-track count and high-rate channel multiplier. Recording
+  is refused before a take when the mounted drive cannot sustain that rate.
 - Raw external drives have no overlay to discard, so this preflight plus the
   stop-and-commit error path is their protection.
 
@@ -453,7 +480,8 @@ auto-rec, rehearse, punch enabled, punch in/out, routing, and armed tracks.
 - Mute/solo: armed tracks are still written when muted or unsoloed; only
   monitoring is affected.
 - Metering: recorder meters follow disk/input monitor selection and ignore mixer
-  mute/solo/fader; mixer VUs show the audible output.
+  mute/solo/fader; mixer VUs show the audible output. Stopped armed/ALL INPUT
+  tracks meter live input without advancing the transport or opening outputs.
 - JACK rate mismatch: recording uses the JACK rate, the mismatch is surfaced
   before the take, and STOP leaves the stored song rate unchanged.
 - Tail cleanup: reservations beyond the maximum recorded length are released at

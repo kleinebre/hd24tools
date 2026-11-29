@@ -901,7 +901,9 @@ fn setup_recorder_layout(layout: &mut fluid_ui::RecorderLayout) {
     );
     set_id(&mut layout.button_rec, "recorder_visual_rec");
     set_gif(&mut layout.button_rec, "button_rec.gif");
-    layout.button_rec.set_callback(|_| {});
+    layout.button_rec.set_callback(|widget| {
+        send_command(Command::Recorder(RecorderCommand::Record(widget.value())));
+    });
     set_id(&mut layout.button_autoinput, "recorder_visual_auto_input");
     layout.button_autoinput.set_callback(|widget| {
         send_command(Command::Recorder(RecorderCommand::AutoInput(
@@ -992,6 +994,9 @@ fn wire_recorder_locate_loop(layout: &mut fluid_ui::RecorderLayout) {
     set_id(&mut layout.button_rehearse, "recorder_visual_rehearse");
     set_gif(&mut layout.button_rehearse, "button_lrc.gif");
     align_lrc_button(&mut layout.button_rehearse, enums::Align::TopLeft);
+    layout.button_rehearse.set_callback(|widget| {
+        send_command(Command::Recorder(RecorderCommand::Rehearse(widget.value())));
+    });
     set_id(&mut layout.button_punchin, "recorder_visual_punchin");
     set_gif(&mut layout.button_punchin, "button_lrc_led.gif");
     align_lrc_button(&mut layout.button_punchin, enums::Align::Top);
@@ -2053,8 +2058,8 @@ fn sync_transport_images(state: &hd24_rust::RecorderState) {
         "button_play.gif",
         "button_play_dn.gif",
     );
-    let rec_lit = app::widget_from_id::<button::Button>("recorder_visual_rec")
-        .is_some_and(|widget| widget.value());
+    let rec_lit = state.record_ready || state.recording;
+    set_visual_button("recorder_visual_rec", rec_lit);
     set_state_gif::<button::Button>(
         "recorder_visual_rec",
         rec_lit,
@@ -2117,6 +2122,7 @@ pub fn sync_recorder() {
     }
     set_visual_button("recorder_visual_auto_input", state.auto_input);
     set_visual_button("recorder_visual_auto_rec", state.auto_rec);
+    set_visual_button("recorder_visual_rehearse", state.rehearsal);
     set_visual_button("recorder_visual_all_input", state.all_input);
     set_visual_button("recorder_visual_loopmode", state.loop_enabled);
     set_state_gif::<button::Button>(

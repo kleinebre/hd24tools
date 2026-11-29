@@ -11,6 +11,8 @@ use std::sync::{Arc, Mutex};
 
 pub const AUDIO_FRAMES_PER_BUFFER: usize = 512;
 
+pub(crate) const PORTAUDIO_INPUT_CHANNELS: usize = 2;
+
 /// Number of JACK dry-track and monitor port pairs.
 #[cfg(jack)]
 pub const JACK_TRACK_PORTS: usize = 24;
@@ -159,6 +161,11 @@ pub struct JackRenderRequest<'a> {
 pub trait AudioSource: Send {
     fn render(&mut self, frames: usize, output: &mut [f32]) -> usize;
 
+    /// Render one callback with interleaved stereo input frames.
+    fn render_with_input(&mut self, frames: usize, _input: &[f32], output: &mut [f32]) -> usize {
+        self.render(frames, output)
+    }
+
     /// Report whether all-input monitoring is active.
     #[cfg(jack)]
     fn all_input(&self) -> bool {
@@ -209,6 +216,10 @@ pub trait AudioBackend: Send {
     fn stop(&mut self) -> Result<(), AudioBackendError>;
 
     fn is_running(&self) -> bool;
+
+    fn sample_rate(&self) -> Option<u32> {
+        None
+    }
 
     fn set_transport(&mut self, _playing: bool) -> Result<(), AudioBackendError> {
         Ok(())
@@ -323,6 +334,7 @@ pub struct PortAudioBackend {
     user_data: Option<*mut c_void>,
     initialized: bool,
     running: bool,
+    sample_rate: Option<u32>,
 }
 
 unsafe impl Send for PortAudioBackend {}
@@ -336,6 +348,7 @@ impl PortAudioBackend {
             user_data: None,
             initialized: false,
             running: false,
+            sample_rate: None,
         }
     }
 
@@ -444,7 +457,7 @@ impl PortAudioBackend {
     }
 
     unsafe extern "C" fn stream_callback(
-        _input: *const c_void,
+        input: *const c_void,
         output: *mut c_void,
         frames: c_ulong,
         _time: *const c_void,
@@ -460,12 +473,22 @@ impl PortAudioBackend {
         let Some(sample_count) = frame_count.checked_mul(2) else {
             return PA_ABORT;
         };
+        let Some(input_sample_count) = frame_count.checked_mul(PORTAUDIO_INPUT_CHANNELS) else {
+            return PA_ABORT;
+        };
+        let silent_input: Vec<f32>;
+        let input_frames: &[f32] = if input.is_null() {
+            silent_input = vec![0.0; input_sample_count];
+            &silent_input
+        } else {
+            unsafe { slice::from_raw_parts(input.cast::<f32>(), input_sample_count) }
+        };
         let output_frames =
             unsafe { slice::from_raw_parts_mut(output.cast::<f32>(), sample_count) };
         let source = unsafe { &*user_data.cast::<Arc<Mutex<dyn AudioSource>>>() };
         match source.try_lock() {
             Ok(mut source) => {
-                source.render(frame_count, output_frames);
+                source.render_with_input(frame_count, input_frames, output_frames);
             }
             Err(_) => output_frames.fill(0.0),
         }
@@ -505,7 +528,7 @@ impl AudioBackend for PortAudioBackend {
         let code = unsafe {
             (api.open_default_stream)(
                 &mut stream,
-                0,
+                PORTAUDIO_INPUT_CHANNELS as c_int,
                 2,
                 PA_FLOAT_32,
                 f64::from(sample_rate),
@@ -536,6 +559,7 @@ impl AudioBackend for PortAudioBackend {
             return Err(error);
         }
         self.running = true;
+        self.sample_rate = Some(sample_rate);
         Ok(())
     }
 
@@ -548,6 +572,10 @@ impl AudioBackend for PortAudioBackend {
 
     fn is_running(&self) -> bool {
         self.running
+    }
+
+    fn sample_rate(&self) -> Option<u32> {
+        self.sample_rate
     }
 }
 
@@ -1020,6 +1048,13 @@ impl AudioBackend for JackBackend {
 
     fn is_running(&self) -> bool {
         self.running && self.alive.load(Ordering::Acquire)
+    }
+
+    fn sample_rate(&self) -> Option<u32> {
+        let api = self.api.as_ref()?;
+        let client = self.client?;
+        let rate = unsafe { (api.sample_rate)(client) };
+        (rate != 0).then_some(rate)
     }
 
     fn set_transport(&mut self, playing: bool) -> Result<(), AudioBackendError> {

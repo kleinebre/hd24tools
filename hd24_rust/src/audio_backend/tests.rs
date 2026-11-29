@@ -34,6 +34,7 @@ fn null_backend_starts_renders_and_stops() {
     assert_eq!(output, vec![0.25; 8]);
     assert_eq!(source.lock().unwrap().rendered_frames, 4);
     assert!(!backend.is_running());
+    assert_eq!(backend.sample_rate(), None);
 }
 
 #[test]
@@ -49,12 +50,71 @@ fn null_backend_rejects_invalid_transitions() {
     );
 }
 
+struct InputCaptureSource {
+    captured_input: Arc<Mutex<Vec<f32>>>,
+}
+
+impl AudioSource for InputCaptureSource {
+    fn render(&mut self, frames: usize, output: &mut [f32]) -> usize {
+        output.fill(0.0);
+        frames.min(output.len() / 2)
+    }
+
+    fn render_with_input(&mut self, frames: usize, input: &[f32], output: &mut [f32]) -> usize {
+        let rendered = frames.min(output.len() / 2);
+        *self.captured_input.lock().unwrap() = input.to_vec();
+        output[..rendered * 2].fill(0.75);
+        rendered
+    }
+}
+
+#[test]
+fn audio_source_render_with_input_defaults_to_render() {
+    let mut source = CountingSource::default();
+    let mut output = vec![0.0; 4];
+
+    let rendered = source.render_with_input(2, &[1.0, 2.0, 3.0, 4.0], &mut output);
+
+    assert_eq!(rendered, 2);
+    assert_eq!(output, vec![0.25; 4]);
+    assert_eq!(source.rendered_frames, 2);
+}
+
 #[test]
 fn portaudio_backend_has_a_stable_name() {
     let backend = PortAudioBackend::new();
 
     assert_eq!(backend.name(), "portaudio");
     assert!(!backend.is_running());
+    assert_eq!(backend.sample_rate(), None);
+    assert_eq!(PORTAUDIO_INPUT_CHANNELS, 2);
+}
+
+#[test]
+fn portaudio_callback_passes_stereo_input_to_source() {
+    let captured_input = Arc::new(Mutex::new(Vec::new()));
+    let source: Arc<Mutex<dyn AudioSource>> = Arc::new(Mutex::new(InputCaptureSource {
+        captured_input: captured_input.clone(),
+    }));
+    let user_data = Box::into_raw(Box::new(source.clone())).cast::<c_void>();
+    let input = [0.1_f32, 0.2, 0.3, 0.4];
+    let mut output = [0.0_f32; 4];
+
+    let status = unsafe {
+        PortAudioBackend::stream_callback(
+            input.as_ptr().cast(),
+            output.as_mut_ptr().cast(),
+            2,
+            std::ptr::null(),
+            0,
+            user_data,
+        )
+    };
+
+    let _ = unsafe { Box::from_raw(user_data.cast::<Arc<Mutex<dyn AudioSource>>>()) };
+    assert_eq!(status, PA_CONTINUE);
+    assert_eq!(output, [0.75; 4]);
+    assert_eq!(*captured_input.lock().unwrap(), input);
 }
 
 #[cfg(unix)]

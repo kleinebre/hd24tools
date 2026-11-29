@@ -18,6 +18,7 @@ pub mod hexview;
 pub mod image;
 pub mod import;
 pub mod mixer;
+pub mod mount_speed;
 pub mod mutation;
 pub mod pcm;
 pub mod pcm_input;
@@ -25,6 +26,7 @@ pub mod playback;
 pub mod progress;
 pub mod raw;
 pub mod recorder;
+pub mod recording;
 pub mod sector;
 pub mod smart;
 pub mod smpte;
@@ -94,25 +96,41 @@ pub use mixer::{
     EQ_BANDS, EqBand, MIXER_CHANNELS, MixError, MixerChannel, MixerState, fader_to_gain,
     gain_to_fader,
 };
+pub use mount_speed::{
+    MountSpeedResult, SPEED_TEST_WINDOW, measure_catalog_write_speed, measure_mount_write_speed,
+    required_capture_bytes_per_second, undo_area_range,
+};
 pub use mutation::{
-    create_project, create_song, delete_project, delete_song, find_orphan_clusters,
-    find_orphan_clusters_on_source, recover_orphan_clusters, recover_orphan_clusters_on_source,
-    set_last_project, set_last_song, set_project_name, set_song_length, set_song_locate_point,
-    set_song_locate_position, set_song_name, set_song_sample_rate, set_song_track_slip,
-    set_song_write_protected, set_volume_name, sort_project_songs,
+    RecordingCommitResult, RecordingTarget, allocation_runs_for_clusters, commit_recording,
+    commit_recording_with_locate_edits, create_project, create_song, delete_project, delete_song,
+    find_orphan_clusters, find_orphan_clusters_on_source, open_recording_target,
+    plan_all_free_recording_clusters, plan_recording_clusters, recover_orphan_clusters,
+    recover_orphan_clusters_on_source, release_recording_clusters, set_last_project, set_last_song,
+    set_project_name, set_song_length, set_song_locate_point, set_song_locate_position,
+    set_song_name, set_song_sample_rate, set_song_track_slip, set_song_write_protected,
+    set_volume_name, sort_project_songs,
 };
 pub use pcm::{
     PcmError, convert_be_to_be, convert_be_to_be_into, convert_be_to_le, convert_be_to_le_into,
     decode_be_sample, decode_sample, encode_be_sample, encode_le_sample, sample_bytes,
 };
 pub use pcm_input::{
-    InputError, PREFERRED_BITS_PER_SAMPLE, PcmInput, SampleFormat, read_pcm_input,
-    read_pcm_input_file,
+    InputError, InputSample, PREFERRED_BITS_PER_SAMPLE, PcmInput, SampleFormat,
+    input_sample_to_i24, read_pcm_input, read_pcm_input_file,
 };
-pub use playback::{PlaybackError, PlaybackRenderer};
+pub use playback::{
+    CAPTURE_BLOCK_WAMPLES, CaptureEvent, CaptureFrames, CaptureSink, CapturedWample,
+    CrossfadeCurve, PlaybackError, PlaybackRenderer, RecordEvent, crossfade_gain_table,
+};
 pub use progress::{TransferController, TransferProgress};
 pub use raw::RawSectorSource;
-pub use recorder::{RecorderError, RecorderState, TransportState};
+pub use recorder::{
+    InputRoutingPreset, RecorderError, RecorderState, TrackInputSource, TransportState,
+};
+pub use recording::{
+    ADMIN_COMMIT_ORDER, AdminWrite, LocateEdit, RecordingCapture, RecordingCommit,
+    RecordingSession, SharedRecordingSink, SongCaptureSink,
+};
 pub use sector::{SECTOR_SIZE, SectorSource};
 pub use smart::{SMART_IMAGE_SIGNATURE, SmartHeader, SmartSectorSource};
 pub use smpte::{

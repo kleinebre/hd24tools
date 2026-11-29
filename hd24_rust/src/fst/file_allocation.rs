@@ -73,6 +73,24 @@ impl FileAllocationTable {
         &self.entries
     }
 
+    /// Append allocation runs, rejecting tables that would exceed capacity.
+    pub fn append(&mut self, runs: &[FileAllocationEntry]) -> Result<(), SectorError> {
+        let len =
+            self.entries
+                .len()
+                .checked_add(runs.len())
+                .ok_or(SectorError::InvalidMetadata(
+                    "allocation entry count overflows",
+                ))?;
+        if len > self.capacity {
+            return Err(SectorError::InvalidMetadata(
+                "song allocation table is full",
+            ));
+        }
+        self.entries.extend_from_slice(runs);
+        Ok(())
+    }
+
     pub fn len(&self) -> usize {
         self.entries.len()
     }

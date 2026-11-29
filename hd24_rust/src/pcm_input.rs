@@ -34,6 +34,31 @@ impl fmt::Display for SampleFormat {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum InputSample {
+    I16(i16),
+    I24(i32),
+    I32(i32),
+    F32(f32),
+}
+
+pub fn input_sample_to_i24(sample: InputSample) -> i32 {
+    const MIN: i32 = -8_388_607;
+    const MAX: i32 = 8_388_607;
+    let value = match sample {
+        InputSample::I16(value) => i32::from(value) << 8,
+        InputSample::I24(value) => value,
+        InputSample::I32(value) => value >> 8,
+        InputSample::F32(value) => {
+            if value.is_nan() {
+                return 0;
+            }
+            (value.clamp(-1.0, 1.0) * MAX as f32).round() as i32
+        }
+    };
+    value.clamp(MIN, MAX)
+}
+
 /// Decoded samples from a WAV or AIFF input file.
 ///
 /// `samples` are interleaved by channel and normalized to signed 24-bit

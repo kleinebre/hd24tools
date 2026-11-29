@@ -316,7 +316,24 @@ impl SongAudio {
         project: usize,
         song: usize,
     ) -> Result<(Self, WordSwapSource<Box<dyn SectorSource>>), AudioError> {
-        let source = open_sector_source(image, OpenMode::ReadOnly)?;
+        Self::open_with_mode(image, project, song, OpenMode::ReadOnly)
+    }
+
+    pub fn open_for_write(
+        image: &Path,
+        project: usize,
+        song: usize,
+    ) -> Result<(Self, WordSwapSource<Box<dyn SectorSource>>), AudioError> {
+        Self::open_with_mode(image, project, song, OpenMode::ReadWrite)
+    }
+
+    fn open_with_mode(
+        image: &Path,
+        project: usize,
+        song: usize,
+        mode: OpenMode,
+    ) -> Result<(Self, WordSwapSource<Box<dyn SectorSource>>), AudioError> {
+        let source = open_sector_source(image, mode)?;
         let mut fst = WordSwapSource::new(source);
         let superblock = Superblock::read(&mut fst)?;
         let drive = DriveInfo::read(&mut fst)?;

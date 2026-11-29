@@ -3,7 +3,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::thread;
 
-use hd24_rust::CopyFormat;
+use hd24_rust::{CopyFormat, InputRoutingPreset};
 
 /// Top-level tabs exposed by the UI control API.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -151,6 +151,10 @@ pub enum RecorderCommand {
     AutoInput(bool),
     AutoRec(bool),
     AllInput(bool),
+    Record(bool),
+    Rehearse(bool),
+    Punch(bool),
+    Route(InputRoutingPreset),
     /// Cycle the Recorder peak-hold mode.
     PeakMode,
     /// Reset held Recorder peaks.
@@ -397,6 +401,21 @@ pub fn parse_command(line: &str) -> Result<Command, String> {
             .map(|enabled| Command::Recorder(RecorderCommand::AutoRec(enabled))),
         "rec-all-input" => parse_bool(argument, "rec-all-input")
             .map(|enabled| Command::Recorder(RecorderCommand::AllInput(enabled))),
+        "rec-record" => parse_bool(argument, "rec-record")
+            .map(|enabled| Command::Recorder(RecorderCommand::Record(enabled))),
+        "rec-rehearse" => parse_bool(argument, "rec-rehearse")
+            .map(|enabled| Command::Recorder(RecorderCommand::Rehearse(enabled))),
+        "rec-punch" => parse_bool(argument, "rec-punch")
+            .map(|enabled| Command::Recorder(RecorderCommand::Punch(enabled))),
+        "rec-route" => match argument {
+            "l-odd-r-even" => Ok(Command::Recorder(RecorderCommand::Route(
+                InputRoutingPreset::LeftOddRightEven,
+            ))),
+            "r-odd-l-even" => Ok(Command::Recorder(RecorderCommand::Route(
+                InputRoutingPreset::RightOddLeftEven,
+            ))),
+            _ => Err(format!("invalid routing preset: {argument}")),
+        },
         "rec-peakmode" => match argument.is_empty() {
             true => Ok(Command::Recorder(RecorderCommand::PeakMode)),
             false => Err(format!("invalid rec-peakmode arguments: {argument}")),
@@ -448,6 +467,19 @@ pub struct Snapshot {
     pub auto_input: bool,
     pub auto_rec: bool,
     pub all_input: bool,
+    pub record_ready: bool,
+    pub recording: bool,
+    pub rehearse: bool,
+    pub punch_enabled: bool,
+    pub punch_in_wample: u32,
+    pub punch_out_wample: u32,
+    pub input_routing: String,
+    pub armed_tracks: Vec<bool>,
+    pub capture_rate: u32,
+    pub rate_mismatch: bool,
+    pub drive_bytes_per_second: u64,
+    pub capture_bytes_per_second: u64,
+    pub drive_speed_ok: bool,
     pub peak_mode: PeakMode,
     pub peak_track_mode: PeakMode,
     pub selected_channel: usize,
@@ -490,6 +522,19 @@ impl Default for Snapshot {
             auto_input: false,
             auto_rec: false,
             all_input: false,
+            record_ready: false,
+            recording: false,
+            rehearse: false,
+            punch_enabled: false,
+            punch_in_wample: 0,
+            punch_out_wample: 0,
+            input_routing: "l-odd-r-even".to_owned(),
+            armed_tracks: Vec::new(),
+            capture_rate: 48_000,
+            rate_mismatch: false,
+            drive_bytes_per_second: 0,
+            capture_bytes_per_second: 0,
+            drive_speed_ok: false,
             peak_mode: PeakMode::default(),
             peak_track_mode: PeakMode::default(),
             selected_channel: 0,
@@ -535,6 +580,16 @@ impl Snapshot {
 
     /// Render the snapshot as newline-separated `key=value` pairs.
     pub fn text(&self) -> String {
+        format!(
+            "{}{}{}{}",
+            self.selection_fields(),
+            self.recorder_fields(),
+            self.mixer_fields(),
+            self.transfer_fields()
+        )
+    }
+
+    fn selection_fields(&self) -> String {
         let project = self
             .project
             .map_or_else(|| "none".to_owned(), |value| value.to_string());
@@ -548,22 +603,20 @@ impl Snapshot {
             .collect::<Vec<_>>()
             .join(",");
         format!(
-            "tab={}\ntab_visible={}\nproject={project}\nsong={song}\nprojects={}\nsongs={}\n\
-              track_slips={track_slips}\n\
-              transport={}\nposition_wample={}\nloop_enabled={}\nset_locate={}\n\
-              auto_input={}\nauto_rec={}\nall_input={}\npeak_mode={}\n\
-              peak_track_mode={}\nselected_channel={}\n\
-              mixer_bypass={}\nmaster_fader={}\nstatus_message={}\n\
-               drive_write_enabled={}\naudio_backend={}\naudio_running={}\n\
-               copy_format={}\ntransfer_image={}\ntransfer_volume={}\n\
-              transfer_project={}\ntransfer_song={}\ntransfer_rate={}\ntransfer_tracks={}\n\
-             transfer_copies={}\ntransfer_list={}\ntransfer_sources={}\n\
-             transfer_overwrite={}\ntransfer_running={}\ntransfer_percent={}\n\
-             transfer_cancelled={}\n",
-            self.tab,
-            self.tab_visible,
-            self.project_count,
-            self.song_count,
+            "tab={}\ntab_visible={}\nproject={project}\nsong={song}\nprojects={}\nsongs={}\ntrack_slips={track_slips}\n",
+            self.tab, self.tab_visible, self.project_count, self.song_count
+        )
+    }
+
+    fn recorder_fields(&self) -> String {
+        let armed_tracks = self
+            .armed_tracks
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        format!(
+            "transport={}\nposition_wample={}\nloop_enabled={}\nset_locate={}\nauto_input={}\nauto_rec={}\nall_input={}\nrecord_ready={}\nrecording={}\nrehearse={}\npunch_enabled={}\npunch_in_wample={}\npunch_out_wample={}\ninput_routing={}\narmed_tracks={armed_tracks}\ncapture_rate={}\nrate_mismatch={}\ndrive_bytes_per_second={}\ncapture_bytes_per_second={}\ndrive_speed_ok={}\n",
             self.transport,
             self.position_wample,
             self.loop_enabled,
@@ -571,6 +624,24 @@ impl Snapshot {
             self.auto_input,
             self.auto_rec,
             self.all_input,
+            self.record_ready,
+            self.recording,
+            self.rehearse,
+            self.punch_enabled,
+            self.punch_in_wample,
+            self.punch_out_wample,
+            self.input_routing,
+            self.capture_rate,
+            self.rate_mismatch,
+            self.drive_bytes_per_second,
+            self.capture_bytes_per_second,
+            self.drive_speed_ok
+        )
+    }
+
+    fn mixer_fields(&self) -> String {
+        format!(
+            "peak_mode={}\npeak_track_mode={}\nselected_channel={}\nmixer_bypass={}\nmaster_fader={}\nstatus_message={}\ndrive_write_enabled={}\naudio_backend={}\naudio_running={}\n",
             self.peak_mode.name(),
             self.peak_track_mode.name(),
             self.selected_channel,
@@ -579,7 +650,13 @@ impl Snapshot {
             self.status_message,
             self.drive_write_enabled,
             self.audio_backend,
-            self.audio_running,
+            self.audio_running
+        )
+    }
+
+    fn transfer_fields(&self) -> String {
+        format!(
+            "copy_format={}\ntransfer_image={}\ntransfer_volume={}\ntransfer_project={}\ntransfer_song={}\ntransfer_rate={}\ntransfer_tracks={}\ntransfer_copies={}\ntransfer_list={}\ntransfer_sources={}\ntransfer_overwrite={}\ntransfer_running={}\ntransfer_percent={}\ntransfer_cancelled={}\n",
             self.copy_format.name(),
             self.transfer_image,
             self.transfer_volume,

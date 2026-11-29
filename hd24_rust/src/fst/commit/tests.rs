@@ -7,6 +7,7 @@ use crate::fst::commit::{
     FST_AREA_END_SECTOR, FstBlock, backup_start_sector, blocks_for_sectors, commit_ok_sectors,
     commit_sectors, metadata_blocks,
 };
+use crate::recording::{ADMIN_COMMIT_ORDER, AdminWrite, LocateEdit, RecordingSession};
 use crate::sector::{SECTOR_SIZE, SectorSource};
 use crate::{OpenMode, open_sector_source};
 
@@ -222,4 +223,107 @@ fn commit_sectors_rejects_read_only_sources() {
 
     let error = commit_sectors(&mut source, &[1], false).err().unwrap();
     assert!(matches!(error, SectorError::ReadOnly));
+}
+
+#[test]
+fn recording_admin_writes_stay_pending_until_stop() {
+    let mut session = RecordingSession::begin(true, 0);
+
+    session.reserve_cluster(10);
+    session.record_wample(0, 3, 100);
+    session.mirror_song_wamples(480);
+
+    assert_eq!(
+        session.pending_admin_writes(),
+        vec![
+            AdminWrite::SongEntry,
+            AdminWrite::Allocation,
+            AdminWrite::DriveUsage
+        ]
+    );
+
+    session.stage_locate_edit(21, 1_234);
+    assert_eq!(
+        session.pending_admin_writes(),
+        vec![
+            AdminWrite::SongEntry,
+            AdminWrite::LocatePoints,
+            AdminWrite::Allocation,
+            AdminWrite::DriveUsage
+        ]
+    );
+
+    let commit = session.commit();
+    assert_eq!(
+        commit.admin_writes,
+        vec![
+            AdminWrite::SongEntry,
+            AdminWrite::LocatePoints,
+            AdminWrite::Allocation,
+            AdminWrite::DriveUsage
+        ]
+    );
+    assert_eq!(
+        commit.locate_edits,
+        vec![LocateEdit {
+            index: 21,
+            wamples: 1_234
+        }]
+    );
+}
+
+#[test]
+fn stop_commit_drains_audio_before_admin_mirrors() {
+    assert_eq!(
+        ADMIN_COMMIT_ORDER,
+        [
+            "audio",
+            "song_entry",
+            "locate_points",
+            "allocation",
+            "drive_usage",
+            "clear_pending"
+        ]
+    );
+
+    let commit = RecordingSession::begin(true, 0).commit();
+    assert_eq!(commit.audio_blocks_flushed, 0);
+}
+
+#[test]
+fn first_pass_commits_final_wamples_later_passes_keep_song_length() {
+    let mut first = RecordingSession::begin(true, 0);
+    first.record_wample(0, 0, 1);
+    first.mirror_song_wamples(1_500);
+    assert_eq!(first.commit().final_wamples, 1_500);
+
+    let mut overdub = RecordingSession::begin(false, 1_500);
+    overdub.record_wample(400, 0, 2);
+    overdub.mirror_song_wamples(4_800);
+    assert_eq!(overdub.commit().final_wamples, 1_500);
+}
+
+#[test]
+fn tail_cleanup_releases_reservations_beyond_final_playhead() {
+    let mut session = RecordingSession::begin(true, 0);
+    assert!(session.reserve_cluster(1));
+    assert!(session.reserve_cluster(2));
+    assert!(session.reserve_cluster(3));
+    assert!(session.reserve_cluster(4));
+    assert!(session.reserve_cluster(5));
+
+    let released = session.release_clusters_beyond(340, 100);
+
+    assert_eq!(released, vec![5]);
+    assert!(session.is_reserved(4));
+    assert!(!session.is_reserved(5));
+}
+
+#[test]
+fn in_flight_clusters_cannot_be_reserved_twice() {
+    let mut session = RecordingSession::begin(true, 0);
+
+    assert!(session.reserve_cluster(7));
+    assert!(!session.reserve_cluster(7));
+    assert!(session.is_reserved(7));
 }

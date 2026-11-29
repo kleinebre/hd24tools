@@ -617,7 +617,7 @@ fn socket_server_forwards_commands_and_reports_state() {
         reader.read_line(&mut state).unwrap();
     }
     assert!(state.starts_with("songs="));
-    for _ in 0..40 {
+    for _ in 0..60 {
         state.clear();
         reader.read_line(&mut state).unwrap();
         if state.starts_with("transfer_cancelled=") {
@@ -639,4 +639,39 @@ fn socket_server_forwards_commands_and_reports_state() {
 
     drop(server);
     assert!(!path.exists());
+}
+
+#[test]
+fn snapshot_includes_realtime_recording_fields() {
+    let text = Snapshot::default().text();
+    let keys = [
+        "record_ready",
+        "recording",
+        "rehearse",
+        "punch_enabled",
+        "punch_in_wample",
+        "punch_out_wample",
+        "input_routing",
+        "armed_tracks",
+        "capture_rate",
+        "rate_mismatch",
+        "drive_bytes_per_second",
+        "capture_bytes_per_second",
+        "drive_speed_ok",
+    ];
+
+    for key in keys {
+        assert!(text.contains(&format!("{key}=")), "missing {key}");
+    }
+}
+
+#[test]
+fn parses_realtime_recording_commands() {
+    assert!(parse_command("rec-record on").is_ok());
+    assert!(parse_command("rec-record off").is_ok());
+    assert!(parse_command("rec-rehearse on").is_ok());
+    assert!(parse_command("rec-punch on").is_ok());
+    assert!(parse_command("rec-route l-odd-r-even").is_ok());
+    assert!(parse_command("rec-route r-odd-l-even").is_ok());
+    assert!(parse_command("rec-route sideways").is_err());
 }

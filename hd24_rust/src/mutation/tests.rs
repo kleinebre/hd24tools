@@ -7,8 +7,8 @@ use crate::format::{
 use crate::fst::checksum::metadata_block_checksum_valid;
 use crate::fst::commit::commit_ok_sectors;
 use crate::fst::{
-    DriveUsageTable, FileAllocationTable, LOCATE_POINT_COUNT, LOCATE_PUNCH_IN, SONG_MAX_TRACKS,
-    track_slip_limit,
+    DriveUsageTable, FileAllocationTable, LOCATE_POINT_COUNT, LOCATE_PUNCH_IN, LOCATE_PUNCH_OUT,
+    SONG_MAX_TRACKS, track_slip_limit,
 };
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -1354,4 +1354,137 @@ fn create_song_mirrors_song_blocks_and_keeps_checksums_valid() {
     let mut allocation = [0u8; 5 * SECTOR_SIZE];
     fst.read_sectors(121, &mut allocation).unwrap();
     assert!(metadata_block_checksum_valid(&allocation));
+}
+
+#[test]
+fn recording_commit_writes_admin_mirrors_and_releases_tail_clusters() {
+    let path = TempPath::new("mutation_commit_recording");
+    let total_sectors = MIN_TOTAL_SECTORS + AUDIO_BLOCK_SECTORS * 3;
+    create_smart_hd24_image(path.path(), &FormatParams::new(total_sectors), false).unwrap();
+    create_song(path.path(), 1, "Take", 48_000, 2).unwrap();
+
+    let (superblock, song, _, _) = song_metadata(path.path(), 1);
+    let wamples_per_block = song
+        .wamples_per_block(superblock.audio_block_sectors)
+        .unwrap();
+    let reserved = plan_recording_clusters(path.path(), 1, 1, wamples_per_block * 2).unwrap();
+    assert_eq!(reserved, vec![0, 1]);
+
+    let commit = commit_recording(path.path(), 1, 1, true, wamples_per_block, &reserved).unwrap();
+    assert_eq!(commit.final_wamples, wamples_per_block);
+    assert_eq!(commit.used_clusters, vec![0]);
+    assert_eq!(commit.released_clusters, vec![1]);
+
+    let (superblock, song, allocation, usage) = song_metadata(path.path(), 1);
+    assert_eq!(song.wamples, wamples_per_block);
+    assert_eq!(song.audio_blocks, 1);
+    assert_eq!(allocation.entries().len(), 1);
+    assert_eq!(allocation.entries()[0].audio_blocks, 1);
+    assert_eq!(usage.get(0), Some(true));
+    assert_eq!(usage.get(1), Some(false));
+    assert_eq!(usage.checksum(), 0);
+    assert_eq!(superblock.free_clusters, 3);
+    let catalog = DriveCatalog::open(path.path(), OpenMode::ReadOnly).unwrap();
+    assert_eq!(catalog.free_clusters, 3);
+
+    let mut source = open_sector_source(path.path(), OpenMode::ReadOnly).unwrap();
+    assert!(commit_ok_sectors(&mut source, &[0], true).unwrap());
+}
+
+#[test]
+fn recording_commit_keeps_song_length_on_later_passes() {
+    let path = TempPath::new("mutation_commit_overdub");
+    let total_sectors = MIN_TOTAL_SECTORS + AUDIO_BLOCK_SECTORS * 3;
+    create_smart_hd24_image(path.path(), &FormatParams::new(total_sectors), false).unwrap();
+    create_song(path.path(), 1, "Take", 48_000, 2).unwrap();
+
+    let (superblock, song, _, _) = song_metadata(path.path(), 1);
+    let wamples_per_block = song
+        .wamples_per_block(superblock.audio_block_sectors)
+        .unwrap();
+    let first_reserved = plan_recording_clusters(path.path(), 1, 1, wamples_per_block).unwrap();
+    commit_recording(path.path(), 1, 1, true, wamples_per_block, &first_reserved).unwrap();
+
+    let commit = commit_recording(path.path(), 1, 1, false, wamples_per_block * 2, &[1]).unwrap();
+
+    assert_eq!(commit.final_wamples, wamples_per_block);
+    assert!(commit.used_clusters.is_empty());
+    assert_eq!(commit.released_clusters, vec![1]);
+
+    let (superblock, song, allocation, usage) = song_metadata(path.path(), 1);
+    assert_eq!(song.wamples, wamples_per_block);
+    assert_eq!(song.audio_blocks, 1);
+    assert_eq!(allocation.entries().len(), 1);
+    assert_eq!(usage.get(1), Some(false));
+    assert_eq!(superblock.free_clusters, 3);
+}
+
+#[test]
+fn recording_reservations_are_not_reused_until_released() {
+    let path = TempPath::new("mutation_reservations");
+    let total_sectors = MIN_TOTAL_SECTORS + AUDIO_BLOCK_SECTORS * 3;
+    create_smart_hd24_image(path.path(), &FormatParams::new(total_sectors), false).unwrap();
+    create_song(path.path(), 1, "Take", 48_000, 2).unwrap();
+
+    let (superblock, song, _, _) = song_metadata(path.path(), 1);
+    let wamples_per_block = song
+        .wamples_per_block(superblock.audio_block_sectors)
+        .unwrap();
+    let first = plan_recording_clusters(path.path(), 1, 1, wamples_per_block).unwrap();
+    let second = plan_recording_clusters(path.path(), 1, 1, wamples_per_block).unwrap();
+    assert_eq!(first, vec![0]);
+    assert_eq!(second, vec![1]);
+
+    release_recording_clusters(path.path(), &first);
+    let third = plan_recording_clusters(path.path(), 1, 1, wamples_per_block).unwrap();
+    assert_eq!(third, vec![0]);
+    release_recording_clusters(path.path(), &second);
+    release_recording_clusters(path.path(), &third);
+}
+
+#[test]
+fn recording_commit_persists_punch_locate_edits() {
+    let path = TempPath::new("mutation_punch_locate");
+    let total_sectors = MIN_TOTAL_SECTORS + AUDIO_BLOCK_SECTORS * 2;
+    create_smart_hd24_image(path.path(), &FormatParams::new(total_sectors), false).unwrap();
+    let song_index = create_song(path.path(), 1, "Take", 48_000, 2).unwrap();
+
+    let (superblock, song, _, _) = song_metadata(path.path(), 1);
+    let wamples_per_block = song
+        .wamples_per_block(superblock.audio_block_sectors)
+        .unwrap();
+    let reserved = plan_recording_clusters(path.path(), 1, song_index, wamples_per_block).unwrap();
+    let punch_in = 1_200;
+    let punch_out = 2_400;
+
+    commit_recording_with_locate_edits(
+        path.path(),
+        1,
+        song_index,
+        true,
+        wamples_per_block,
+        &reserved,
+        &[
+            LocateEdit {
+                index: LOCATE_PUNCH_IN,
+                wamples: punch_in,
+            },
+            LocateEdit {
+                index: LOCATE_PUNCH_OUT,
+                wamples: punch_out,
+            },
+        ],
+    )
+    .unwrap();
+
+    let (_, updated, _, _) = song_metadata(path.path(), 1);
+    assert_eq!(
+        updated.locate_point(LOCATE_PUNCH_IN).unwrap().timecode,
+        punch_in
+    );
+    assert_eq!(
+        updated.locate_point(LOCATE_PUNCH_OUT).unwrap().timecode,
+        punch_out
+    );
+    assert_eq!(updated.wamples, wamples_per_block);
 }

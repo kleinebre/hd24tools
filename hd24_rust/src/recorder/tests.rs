@@ -1,4 +1,5 @@
 use super::*;
+use crate::mount_speed::required_capture_bytes_per_second;
 
 #[test]
 fn new_state_starts_stopped_at_zero() {
@@ -207,4 +208,444 @@ fn arm_all_dot_arms_then_clears_logical_channels() {
 
     assert!(!recorder.arm_all_or_clear());
     assert!(recorder.armed.iter().all(|armed| !armed));
+}
+
+fn recording_state() -> RecorderState {
+    let mut recorder = RecorderState::new(4, 48_000);
+    recorder.set_song_length(48_000);
+    recorder.set_writable(true);
+    recorder.set_input_available(true);
+    recorder.set_drive_bytes_per_second(required_capture_bytes_per_second(96_000, 24));
+    recorder.set_arm(0, true).unwrap();
+    recorder.set_arm(1, true).unwrap();
+    recorder
+}
+
+#[test]
+fn new_state_starts_with_recording_disabled_and_default_routing() {
+    let recorder = RecorderState::new(4, 48_000);
+
+    assert!(!recorder.record_ready);
+    assert!(!recorder.recording);
+    assert!(!recorder.punch_enabled);
+    assert!(!recorder.rehearsal);
+    assert_eq!(recorder.punch_in_wample, 0);
+    assert_eq!(recorder.punch_out_wample, 48_000);
+    assert_eq!(recorder.input_routing, InputRoutingPreset::LeftOddRightEven);
+}
+
+#[test]
+fn record_ready_requires_writable_source_and_input() {
+    let mut recorder = recording_state();
+    recorder.set_writable(false);
+
+    assert!(recorder.set_record(true).is_err());
+    assert!(!recorder.record_ready);
+
+    recorder.set_writable(true);
+    recorder.set_write_protected(true);
+    assert!(recorder.set_record(true).is_err());
+    assert!(!recorder.record_ready);
+
+    recorder.set_write_protected(false);
+    recorder.set_input_available(false);
+    assert!(recorder.set_record(true).is_err());
+    assert!(!recorder.record_ready);
+
+    recorder.set_input_available(true);
+    recorder.set_record(true).unwrap();
+    assert!(recorder.record_ready);
+}
+
+#[test]
+fn record_ready_requires_sufficient_drive_speed() {
+    let mut recorder = recording_state();
+    recorder.set_drive_bytes_per_second(0);
+
+    let error = recorder.set_record(true).err().unwrap();
+
+    assert!(matches!(error, RecorderError::DriveTooSlow { .. }));
+    assert!(!recorder.record_ready);
+
+    recorder.set_drive_bytes_per_second(required_capture_bytes_per_second(96_000, 24));
+    recorder.set_record(true).unwrap();
+    assert!(recorder.record_ready);
+}
+
+#[test]
+fn record_ready_can_precede_arming_and_does_not_start_transport() {
+    let mut recorder = recording_state();
+    recorder.set_all_armed(false);
+
+    recorder.set_record(true).unwrap();
+
+    assert!(recorder.record_ready);
+    assert_eq!(recorder.transport, TransportState::Stopped);
+    assert!(!recorder.recording);
+}
+
+#[test]
+fn record_ready_toggles_off_before_play() {
+    let mut recorder = recording_state();
+
+    recorder.set_record(true).unwrap();
+    recorder.set_record(false).unwrap();
+
+    assert!(!recorder.record_ready);
+    assert!(!recorder.recording);
+}
+
+#[test]
+fn record_with_no_armed_tracks_does_not_capture() {
+    let mut recorder = recording_state();
+    recorder.set_all_armed(false);
+    recorder.set_record(true).unwrap();
+
+    recorder.play();
+
+    assert!(recorder.record_ready);
+    assert!(!recorder.recording);
+}
+
+#[test]
+fn rec_during_playback_punches_in_and_out_without_stopping_transport() {
+    let mut recorder = recording_state();
+    recorder.play();
+    recorder.seek(100);
+
+    recorder.set_record(true).unwrap();
+    assert!(recorder.recording);
+    assert_eq!(recorder.punch_in_wample, 100);
+
+    recorder.advance(50);
+    recorder.set_record(false).unwrap();
+
+    assert!(!recorder.recording);
+    assert!(!recorder.record_ready);
+    assert_eq!(recorder.transport, TransportState::Playing);
+    assert_eq!(recorder.punch_out_wample, 150);
+    assert!(recorder.armed[0]);
+    assert!(recorder.armed[1]);
+
+    recorder.seek(200);
+    recorder.set_record(true).unwrap();
+    assert!(recorder.recording);
+    assert_eq!(recorder.punch_in_wample, 200);
+}
+
+#[test]
+fn record_ready_then_play_starts_manual_capture_immediately() {
+    let mut recorder = recording_state();
+    recorder.set_record(true).unwrap();
+
+    recorder.play();
+
+    assert_eq!(recorder.transport, TransportState::Playing);
+    assert!(recorder.recording);
+}
+
+#[test]
+fn stop_finalizes_take_and_clears_record_ready() {
+    let mut recorder = recording_state();
+    recorder.set_record(true).unwrap();
+    recorder.play();
+
+    recorder.stop();
+
+    assert_eq!(recorder.transport, TransportState::Stopped);
+    assert!(!recorder.recording);
+    assert!(!recorder.record_ready);
+    assert!(recorder.armed[0]);
+}
+
+#[test]
+fn auto_rec_captures_only_inside_the_punch_window() {
+    let mut recorder = recording_state();
+    recorder.set_punch_in(100);
+    recorder.set_punch_out(200);
+    recorder.set_auto_rec(true);
+    recorder.set_record(true).unwrap();
+    recorder.seek(90);
+    recorder.play();
+
+    recorder.advance(10);
+    assert!(recorder.recording);
+    recorder.advance(99);
+    assert!(recorder.recording);
+    recorder.advance(1);
+    assert!(!recorder.recording);
+    assert!(!recorder.record_ready);
+    assert!(recorder.auto_rec);
+}
+
+#[test]
+fn auto_rec_starts_immediately_after_punch_in_but_ignores_record_after_punch_out() {
+    let mut recorder = recording_state();
+    recorder.set_punch_in(100);
+    recorder.set_punch_out(200);
+    recorder.set_auto_rec(true);
+    recorder.set_record(true).unwrap();
+    recorder.seek(140);
+    recorder.play();
+
+    assert!(recorder.recording);
+
+    recorder.seek(210);
+    recorder.advance(1);
+    assert!(!recorder.recording);
+
+    recorder.set_record(true).unwrap();
+    assert!(!recorder.recording);
+}
+
+#[test]
+fn auto_rec_with_loop_uses_intersection_of_loop_and_punch_windows() {
+    let mut recorder = recording_state();
+    recorder.set_loop(50, 180, true).unwrap();
+    recorder.set_punch_in(100);
+    recorder.set_punch_out(160);
+    recorder.set_auto_rec(true);
+    recorder.set_record(true).unwrap();
+    recorder.seek(95);
+    recorder.play();
+
+    recorder.advance(5);
+    assert!(recorder.recording);
+
+    recorder.advance(60);
+    assert!(!recorder.recording);
+
+    recorder.advance(20);
+    assert_eq!(recorder.position_wample, 50);
+    assert!(!recorder.recording);
+
+    recorder.advance(50);
+    assert!(recorder.recording);
+}
+
+#[test]
+fn punch_out_at_or_before_punch_in_is_ignored() {
+    let mut recorder = recording_state();
+    recorder.set_punch_in(100);
+    assert!(!recorder.set_punch_out(100));
+
+    assert_eq!(recorder.punch_out_wample, 48_000);
+    assert!(!recorder.set_punch_out(99));
+    assert_eq!(recorder.punch_out_wample, 48_000);
+}
+
+#[test]
+fn auto_rec_does_not_capture_with_an_empty_punch_window() {
+    let mut recorder = recording_state();
+    recorder.set_punch_in(100);
+    recorder.punch_out_wample = 90;
+    recorder.set_auto_rec(true);
+    recorder.set_record(true).unwrap();
+    recorder.seek(110);
+    recorder.play();
+
+    recorder.advance(10);
+
+    assert!(!recorder.recording);
+}
+
+#[test]
+fn stale_punch_points_never_start_capture() {
+    let mut recorder = recording_state();
+    recorder.set_punch_in(100);
+    recorder.set_punch_out(200);
+    recorder.seek(90);
+    recorder.play();
+
+    recorder.set_record(false).unwrap();
+    recorder.advance(150);
+
+    assert!(!recorder.recording);
+    assert!(!recorder.record_ready);
+}
+
+#[test]
+fn manual_punch_overwrites_stored_punch_points() {
+    let mut recorder = recording_state();
+    recorder.set_punch_in(100);
+    recorder.set_punch_out(200);
+    recorder.seek(300);
+    recorder.play();
+
+    recorder.set_record(true).unwrap();
+    recorder.advance(25);
+    recorder.set_record(false).unwrap();
+
+    assert_eq!(recorder.punch_in_wample, 300);
+    assert_eq!(recorder.punch_out_wample, 325);
+}
+
+#[test]
+fn punch_gate_toggle_is_independent_of_auto_rec() {
+    let mut recorder = recording_state();
+
+    assert!(recorder.toggle_punch_enabled());
+    assert!(recorder.punch_enabled);
+    assert!(!recorder.auto_rec);
+
+    recorder.set_auto_rec(true);
+    assert!(!recorder.toggle_punch_enabled());
+    assert!(!recorder.punch_enabled);
+    assert!(recorder.auto_rec);
+}
+
+#[test]
+fn rehearsal_switches_monitoring_without_writing() {
+    let mut recorder = recording_state();
+    recorder.set_punch_in(100);
+    recorder.set_punch_out(200);
+    recorder.set_auto_input(true);
+    recorder.set_rehearsal(true);
+    recorder.seek(90);
+    recorder.play();
+
+    recorder.advance(10);
+    assert!(recorder.is_track_monitoring_input(0));
+    assert!(!recorder.recording);
+
+    recorder.advance(100);
+    assert!(!recorder.is_track_monitoring_input(0));
+    assert!(!recorder.recording);
+}
+
+#[test]
+fn auto_input_monitors_input_during_active_punch() {
+    let mut recorder = recording_state();
+    recorder.set_punch_in(100);
+    recorder.set_punch_out(200);
+    recorder.set_auto_input(true);
+    recorder.set_auto_rec(true);
+    recorder.set_record(true).unwrap();
+    recorder.seek(90);
+    recorder.play();
+
+    recorder.advance(5);
+    assert!(!recorder.is_track_monitoring_input(0));
+
+    recorder.advance(5);
+    assert!(recorder.is_track_monitoring_input(0));
+
+    recorder.advance(100);
+    assert!(!recorder.is_track_monitoring_input(0));
+}
+
+#[test]
+fn routing_presets_map_stereo_sides_to_odd_and_even_tracks() {
+    let mut recorder = recording_state();
+
+    assert_eq!(
+        recorder.input_source_for_track(0),
+        TrackInputSource::StereoLeft
+    );
+    assert_eq!(
+        recorder.input_source_for_track(1),
+        TrackInputSource::StereoRight
+    );
+    assert_eq!(
+        recorder.input_source_for_track(2),
+        TrackInputSource::StereoLeft
+    );
+    assert_eq!(
+        recorder.input_source_for_track(3),
+        TrackInputSource::StereoRight
+    );
+
+    recorder.set_routing(InputRoutingPreset::RightOddLeftEven);
+    assert_eq!(
+        recorder.input_source_for_track(0),
+        TrackInputSource::StereoRight
+    );
+    assert_eq!(
+        recorder.input_source_for_track(1),
+        TrackInputSource::StereoLeft
+    );
+}
+
+#[test]
+fn per_track_input_assignment_overrides_routing_preset() {
+    let mut recorder = recording_state();
+
+    recorder
+        .set_track_input(0, TrackInputSource::JackPort(7))
+        .unwrap();
+
+    assert_eq!(
+        recorder.input_source_for_track(0),
+        TrackInputSource::JackPort(7)
+    );
+    assert_eq!(
+        recorder.input_source_for_track(1),
+        TrackInputSource::StereoRight
+    );
+    assert_eq!(
+        recorder.set_track_input(4, TrackInputSource::StereoLeft),
+        Err(RecorderError::InvalidTrack(4))
+    );
+}
+
+#[test]
+fn jack_rate_mismatch_is_reported_without_restamping_song_rate() {
+    let mut recorder = recording_state();
+    recorder.set_record(true).unwrap();
+    recorder.play();
+
+    recorder.set_jack_rate(Some(44_100));
+
+    assert!(recorder.rate_mismatch());
+    assert_eq!(recorder.capture_rate(), 44_100);
+    assert_eq!(recorder.sample_rate, 48_000);
+
+    recorder.stop();
+    assert_eq!(recorder.sample_rate, 48_000);
+}
+
+#[test]
+fn capture_controls_copy_preserves_playback_position() {
+    let mut target = RecorderState::new(2, 48_000);
+    target.set_song_length(96_000);
+    target.seek(1_000);
+    target.play();
+    let mut source = RecorderState::new(2, 48_000);
+    source.set_song_length(96_000);
+    source.set_drive_bytes_per_second(required_capture_bytes_per_second(96_000, 24));
+    source.set_auto_rec(true);
+    source.set_record(true).unwrap();
+    source.set_punch_in(10);
+    source.set_punch_out(20);
+    source.set_jack_rate(Some(44_100));
+    source.set_write_protected(true);
+    source.set_arm(0, true).unwrap();
+    source.seek(9_000);
+
+    target.copy_capture_controls_from(&source);
+
+    assert_eq!(target.position_wample, 1_000);
+    assert_eq!(target.song_wamples, 96_000);
+    assert!(target.auto_rec);
+    assert!(target.record_ready);
+    assert_eq!(target.jack_rate, Some(44_100));
+    assert!(target.write_protected);
+    assert!(target.armed[0]);
+    assert!(!target.recording);
+
+    target.set_write_protected(false);
+    target.seek(15);
+
+    assert!(target.recording);
+}
+
+#[test]
+fn capture_controls_copy_does_not_shrink_track_vectors() {
+    let mut target = RecorderState::new(6, 48_000);
+    let source = RecorderState::new(2, 48_000);
+
+    target.copy_capture_controls_from(&source);
+
+    assert_eq!(target.armed.len(), 6);
+    assert_eq!(target.track_inputs.len(), 6);
 }

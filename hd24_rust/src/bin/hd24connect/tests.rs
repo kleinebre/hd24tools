@@ -6,9 +6,9 @@ use hd24_rust::format::{
     AUDIO_BLOCK_SECTORS, FormatParams, MIN_TOTAL_SECTORS, create_smart_hd24_image,
 };
 use hd24_rust::{
-    BitTable, CopyFormat, ImportWarning, LOCATE_LOOP_END, LOCATE_LOOP_START, LOCATE_POINT_COUNT,
-    LOCATE_PUNCH_IN, LOCATE_PUNCH_OUT, SectorSource, Superblock, WavWriter, WordSwapSource,
-    open_sector_source,
+    BitTable, CaptureSink, CopyFormat, ImportWarning, LOCATE_LOOP_END, LOCATE_LOOP_START,
+    LOCATE_POINT_COUNT, LOCATE_PUNCH_IN, LOCATE_PUNCH_OUT, SectorSource, Superblock, WavWriter,
+    WordSwapSource, open_sector_source, required_capture_bytes_per_second,
 };
 use std::fs::File;
 use std::panic::{self, AssertUnwindSafe};
@@ -180,7 +180,11 @@ fn gui_test_path() -> PathBuf {
 fn gui_test_catalog() -> DriveCatalog {
     let path = gui_test_path();
     if path.exists() {
-        DriveCatalog::open(&path, OpenMode::ReadOnly).unwrap()
+        let temp = TempPath::new("gui_catalog");
+        std::fs::copy(&path, temp.path()).unwrap();
+        let temp_path = temp.path().to_path_buf();
+        std::mem::forget(temp);
+        DriveCatalog::open(&temp_path, OpenMode::ReadOnly).unwrap()
     } else {
         DriveCatalog::empty()
     }
@@ -475,10 +479,18 @@ fn stop_backend_redetects_only_for_auto_selection() {
     assert_eq!(
         backend_kind_after_stop(
             Some(AudioBackendKind::PortAudio),
+            AudioBackendKind::Auto,
+            false
+        ),
+        Some(AudioBackendKind::PortAudio)
+    );
+    assert_eq!(
+        backend_kind_after_stop(
+            Some(AudioBackendKind::PortAudio),
             AudioBackendKind::PortAudio,
             true
         ),
-        None
+        Some(AudioBackendKind::PortAudio)
     );
     assert_eq!(
         backend_kind_after_stop(Some(AudioBackendKind::Null), AudioBackendKind::Null, false),
@@ -631,6 +643,107 @@ mod auto_fallback {
             AudioBackendError::Failed("jack unavailable".to_owned())
         );
         assert_eq!(log.entries(), vec![(AudioBackendKind::Jack, 0)]);
+    }
+
+    struct ReuseBackend {
+        running: bool,
+    }
+
+    impl AudioBackend for ReuseBackend {
+        fn name(&self) -> &'static str {
+            "jack"
+        }
+
+        fn start(
+            &mut self,
+            _sample_rate: u32,
+            _source: Arc<Mutex<dyn AudioSource>>,
+        ) -> Result<(), AudioBackendError> {
+            self.running = true;
+            Ok(())
+        }
+
+        fn stop(&mut self) -> Result<(), AudioBackendError> {
+            self.running = false;
+            Ok(())
+        }
+
+        fn is_running(&self) -> bool {
+            self.running
+        }
+    }
+
+    fn jack_session(running: bool) -> PlaybackSession {
+        PlaybackSession {
+            backend: Box::new(ReuseBackend { running }),
+            renderer: Arc::new(Mutex::new(PlaybackRenderer::idle())),
+            name: "jack",
+            kind: AudioBackendKind::Jack,
+        }
+    }
+
+    fn monitor_session(running: bool, armed: bool, all_input: bool) -> PlaybackSession {
+        let mut renderer = PlaybackRenderer::idle();
+        let mut state = renderer.recorder();
+        if armed {
+            state.set_arm(0, true).unwrap();
+        }
+        state.set_all_input(all_input);
+        renderer.set_recorder_state(state);
+        PlaybackSession {
+            backend: Box::new(ReuseBackend { running }),
+            renderer: Arc::new(Mutex::new(renderer)),
+            name: "portaudio",
+            kind: AudioBackendKind::PortAudio,
+        }
+    }
+
+    #[test]
+    fn stale_jack_session_is_not_reused_in_auto_mode() {
+        let session = jack_session(false);
+        assert!(!should_reuse_jack_session(
+            AudioBackendKind::Auto,
+            Some(&session),
+            false
+        ));
+    }
+
+    #[test]
+    fn running_jack_session_is_not_reused_when_portaudio_requested() {
+        let session = jack_session(true);
+        assert!(!should_reuse_jack_session(
+            AudioBackendKind::PortAudio,
+            Some(&session),
+            true
+        ));
+    }
+
+    #[test]
+    fn running_jack_session_is_reused_for_auto_when_jack_available() {
+        let session = jack_session(true);
+        assert!(should_reuse_jack_session(
+            AudioBackendKind::Auto,
+            Some(&session),
+            true
+        ));
+    }
+
+    #[test]
+    fn stopped_meters_sync_for_armed_running_session() {
+        let session = monitor_session(true, true, false);
+        assert!(should_sync_stopped_meters(Some(&session)));
+    }
+
+    #[test]
+    fn stopped_meters_sync_for_all_input_without_arm() {
+        let session = monitor_session(true, false, true);
+        assert!(should_sync_stopped_meters(Some(&session)));
+    }
+
+    #[test]
+    fn stopped_meters_do_not_sync_for_stopped_backend() {
+        let session = monitor_session(false, true, false);
+        assert!(!should_sync_stopped_meters(Some(&session)));
     }
 }
 
@@ -1158,7 +1271,7 @@ fn recorder_buttons_drive_playback_through_control_layer() {
 }
 
 #[test]
-fn record_button_has_no_callback() {
+fn record_button_emits_rec_commands() {
     on_gui_thread(|| {
         let _app = app::App::default();
         let _window = build_window(&gui_test_catalog());
@@ -1167,10 +1280,21 @@ fn record_button_has_no_callback() {
         while receiver.recv().is_some() {}
 
         let mut record = app::widget_from_id::<button::Button>("recorder_visual_rec").unwrap();
+        record.set_value(true);
         record.do_callback();
         std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(
+            receiver.recv(),
+            Some(Command::Recorder(RecorderCommand::Record(true)))
+        );
 
-        assert!(receiver.recv().is_none(), "REC emitted a control command");
+        record.set_value(false);
+        record.do_callback();
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(
+            receiver.recv(),
+            Some(Command::Recorder(RecorderCommand::Record(false)))
+        );
         assert_eq!(recorder::transport_label(), "STOP");
     });
 }
@@ -1181,16 +1305,19 @@ fn rec_button_artwork_follows_its_own_toggle_value() {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
         let _window = build_window(&gui_test_catalog());
+        apply_command(Command::DriveSafety(true));
+        recorder::set_song("Three", 48_000, 96_000, 1, 2, false);
 
-        let mut rec = app::widget_from_id::<button::Button>("recorder_visual_rec")
+        apply_command(Command::Recorder(RecorderCommand::Record(true)));
+
+        let rec = app::widget_from_id::<button::Button>("recorder_visual_rec")
             .unwrap_or_else(|| panic!("no rec button"));
-        rec.set_value(true);
-        fluid_setup::sync_recorder();
         assert!(rec.value());
         assert_state_gif("recorder_visual_rec", "button_rec_dn.gif");
 
-        rec.set_value(false);
+        apply_command(Command::Recorder(RecorderCommand::Record(false)));
         fluid_setup::sync_recorder();
+
         assert!(!rec.value());
         assert_state_gif("recorder_visual_rec", "button_rec.gif");
     });
@@ -1502,6 +1629,39 @@ fn auto_rec_button_toggles_state_and_visual_independently() {
         apply_command(recv_control_command(&receiver));
         assert!(!recorder::state().auto_rec);
         assert!(!current_snapshot().auto_rec);
+    });
+}
+
+#[test]
+fn rec_and_rehearse_buttons_update_recording_state() {
+    on_gui_thread(|| {
+        fluid_setup::reset_visual_cache();
+        let _app = app::App::default();
+        let _window = build_window(&gui_test_catalog());
+        apply_command(Command::DriveSafety(true));
+        recorder::set_song("Three", 48_000, 96_000, 1, 2, false);
+        apply_command(Command::Recorder(RecorderCommand::Stop));
+        let receiver = app::channel::<Command>().1;
+        while receiver.recv().is_some() {}
+
+        let mut record = app::widget_from_id::<button::Button>("recorder_visual_rec").unwrap();
+        record.set_value(true);
+        record.do_callback();
+        apply_command(recv_control_command(&receiver));
+        assert!(recorder::state().record_ready);
+        assert!(current_snapshot().record_ready);
+
+        let mut rehearse =
+            app::widget_from_id::<button::Button>("recorder_visual_rehearse").unwrap();
+        rehearse.set_value(true);
+        rehearse.do_callback();
+        apply_command(recv_control_command(&receiver));
+        assert!(recorder::state().rehearsal);
+        assert!(current_snapshot().rehearse);
+        assert_eq!(
+            fluid_setup::visual_button_value("recorder_visual_rehearse"),
+            Some(true)
+        );
     });
 }
 
@@ -5480,6 +5640,7 @@ fn stop_input_test_playback(renderer: &Arc<Mutex<PlaybackRenderer>>) {
     state.stop();
     renderer.set_recorder_state(state);
     drop(renderer);
+    let _ = playback_stop();
     sync_playback_position();
 }
 
@@ -5877,5 +6038,464 @@ fn scripted_transfer_reports_warnings_without_prompting() {
         let status = app::widget_from_id::<output::Output>("status_message").unwrap();
         assert!(status.value().starts_with("Transfer complete: 1 tracks"));
         assert!(status.value().contains("warnings: 2"));
+    });
+}
+
+struct FixedRateBackend {
+    rate: Option<u32>,
+}
+
+impl AudioBackend for FixedRateBackend {
+    fn name(&self) -> &'static str {
+        "fixed"
+    }
+
+    fn start(
+        &mut self,
+        _sample_rate: u32,
+        _source: Arc<Mutex<dyn AudioSource>>,
+    ) -> Result<(), AudioBackendError> {
+        Ok(())
+    }
+
+    fn stop(&mut self) -> Result<(), AudioBackendError> {
+        Ok(())
+    }
+
+    fn is_running(&self) -> bool {
+        true
+    }
+
+    fn sample_rate(&self) -> Option<u32> {
+        self.rate
+    }
+}
+
+#[test]
+fn backend_rate_mismatch_is_surfaced() {
+    on_gui_thread(|| {
+        fluid_setup::reset_visual_cache();
+        let _app = app::App::default();
+        let _window = build_window(&gui_test_catalog());
+        recorder::set_song("Rate", 48_000, 96_000, 1, 2, false);
+        let renderer = install_input_test_playback(false, false);
+        {
+            let mut sessions = playback_sessions();
+            let session = sessions.as_mut().unwrap();
+            session.backend = Box::new(FixedRateBackend { rate: Some(44_100) });
+        }
+
+        if let Some(session) = playback_sessions().as_ref() {
+            apply_playback_backend_rate(session);
+        }
+        update_snapshot();
+
+        assert_eq!(renderer.lock().unwrap().recorder().jack_rate, Some(44_100));
+        assert!(current_snapshot().rate_mismatch);
+        stop_input_test_playback(&renderer);
+    });
+}
+
+#[test]
+fn playback_start_state_includes_recording_controls() {
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        let tracks = 2;
+        let mut renderer_state = hd24_rust::RecorderState::new(tracks, 48_000);
+        renderer_state.set_song_length(96_000);
+        let renderer = PlaybackRenderer::new(
+            Box::new(LoudWampleSource { tracks }),
+            renderer_state,
+            hd24_rust::MixerState::new(tracks, 48_000),
+        );
+        let mut ui = hd24_rust::RecorderState::new(tracks, 48_000);
+        ui.set_song_length(96_000);
+        ui.set_auto_rec(true);
+        ui.set_all_input(true);
+        ui.set_rehearsal(true);
+        ui.set_punch_enabled(true);
+        ui.set_punch_in(1_000);
+        assert!(ui.set_punch_out(2_000));
+        ui.set_routing(hd24_rust::InputRoutingPreset::RightOddLeftEven);
+        ui.set_jack_rate(Some(44_100));
+        ui.set_write_protected(true);
+        ui.set_arm(0, true).unwrap();
+        ui.seek(5_000);
+        recorder::apply_state(ui);
+
+        let built = renderer_state_from_ui(&renderer);
+
+        assert_eq!(built.position_wample, 5_000);
+        assert!(built.auto_rec);
+        assert!(built.all_input);
+        assert!(built.rehearsal);
+        assert!(built.punch_enabled);
+        assert_eq!(built.punch_in_wample, 1_000);
+        assert_eq!(built.punch_out_wample, 2_000);
+        assert_eq!(
+            built.input_routing,
+            hd24_rust::InputRoutingPreset::RightOddLeftEven
+        );
+        assert_eq!(built.jack_rate, Some(44_100));
+        assert!(built.rate_mismatch());
+        assert!(built.write_protected);
+        assert!(built.armed[0]);
+    });
+}
+
+#[test]
+fn recorder_sync_keeps_renderer_playhead() {
+    on_gui_thread(|| {
+        let renderer = install_input_test_playback(false, false);
+        {
+            let mut renderer = renderer.lock().unwrap();
+            let mut state = renderer.recorder();
+            state.seek(1_234);
+            renderer.set_recorder_state(state);
+        }
+        let mut ui = recorder::state();
+        ui.position_wample = 0;
+        ui.auto_rec = true;
+        recorder::apply_state(ui);
+
+        playback_sync_recorder();
+
+        let state = renderer.lock().unwrap().recorder();
+        assert_eq!(state.position_wample, 1_234);
+        assert!(state.auto_rec);
+        stop_input_test_playback(&renderer);
+    });
+}
+
+#[test]
+fn rec_visual_syncs_from_recorder_state() {
+    on_gui_thread(|| {
+        fluid_setup::reset_visual_cache();
+        let _app = app::App::default();
+        let _window = build_window(&gui_test_catalog());
+        apply_command(Command::DriveSafety(true));
+        recorder::set_song("Three", 48_000, 96_000, 1, 2, false);
+
+        apply_command(Command::Recorder(RecorderCommand::Record(true)));
+        assert!(recorder::state().record_ready);
+        assert_eq!(
+            fluid_setup::visual_button_value("recorder_visual_rec"),
+            Some(true)
+        );
+
+        apply_command(Command::Recorder(RecorderCommand::Stop));
+        assert_eq!(
+            fluid_setup::visual_button_value("recorder_visual_rec"),
+            Some(false)
+        );
+    });
+}
+
+#[test]
+fn punch_points_load_with_song_metadata() {
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        recorder::set_song("Reset", 48_000, 10_000, 1, 2, false);
+        let mut points = vec![0; LOCATE_POINT_COUNT];
+        points[LOCATE_PUNCH_IN] = 1_000;
+        points[LOCATE_PUNCH_OUT] = 2_000;
+
+        recorder::set_song_with_locate_points("Punch", 48_000, 10_000, 1, 2, false, &points);
+
+        let state = recorder::state();
+        assert_eq!(state.punch_in_wample, 1_000);
+        assert_eq!(state.punch_out_wample, 2_000);
+    });
+}
+
+#[test]
+fn recording_is_refused_for_write_protected_or_read_only_drives() {
+    on_gui_thread(|| {
+        fluid_setup::reset_visual_cache();
+        let _app = app::App::default();
+        let _window = build_window(&gui_test_catalog());
+        apply_command(Command::DriveSafety(true));
+        recorder::set_song("Protected", 48_000, 96_000, 1, 2, true);
+
+        apply_command(Command::Recorder(RecorderCommand::Record(true)));
+
+        assert!(!recorder::state().record_ready);
+        assert_eq!(
+            output_value("status_message"),
+            "Cannot arm recording: recording is unavailable"
+        );
+
+        recorder::set_song("Writable", 48_000, 96_000, 1, 2, false);
+        apply_command(Command::DriveSafety(false));
+        apply_command(Command::Recorder(RecorderCommand::Record(true)));
+
+        assert!(!recorder::state().record_ready);
+        assert_eq!(
+            output_value("status_message"),
+            "Cannot arm recording: recording is unavailable"
+        );
+        apply_command(Command::DriveSafety(false));
+    });
+}
+
+struct StatusErrorSink;
+
+impl CaptureSink for StatusErrorSink {
+    fn write(&mut self, _wample: u32, _track: usize, _sample: i32) {}
+
+    fn take_error(&mut self) -> Option<String> {
+        Some("injected app write failure".to_owned())
+    }
+}
+
+#[derive(Clone, Default)]
+struct AppLocateEditSink {
+    edits: Arc<Mutex<Vec<(usize, u32)>>>,
+}
+
+impl CaptureSink for AppLocateEditSink {
+    fn write(&mut self, _wample: u32, _track: usize, _sample: i32) {}
+
+    fn stage_locate_edit(&mut self, index: usize, wamples: u32) {
+        self.edits.lock().unwrap().push((index, wamples));
+    }
+}
+
+fn install_erroring_recording(renderer: &Arc<Mutex<PlaybackRenderer>>) {
+    {
+        let mut renderer = renderer.lock().unwrap();
+        renderer.set_capture_sink(Box::new(StatusErrorSink));
+        let mut state = renderer.recorder();
+        state.set_writable(true);
+        state.set_input_available(true);
+        state.set_drive_bytes_per_second(required_capture_bytes_per_second(96_000, MAX_TRACKS));
+        state.set_arm(0, true).unwrap();
+        state.set_arm(1, true).unwrap();
+        state.set_record(true).unwrap();
+        renderer.set_recorder_state(state);
+    }
+    let mut ui = recorder::state();
+    ui.set_writable(true);
+    ui.set_input_available(true);
+    ui.set_drive_bytes_per_second(required_capture_bytes_per_second(96_000, MAX_TRACKS));
+    ui.set_arm(0, true).unwrap();
+    ui.set_arm(1, true).unwrap();
+    ui.set_record(true).unwrap();
+    recorder::apply_state(ui);
+}
+
+#[test]
+fn playback_timer_detects_capture_write_error_and_stops_take() {
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        let _window = build_window(&gui_test_catalog());
+        let renderer = install_input_test_playback(false, false);
+        install_erroring_recording(&renderer);
+
+        sync_playback_position();
+
+        assert!(!recorder::state().record_ready);
+        assert!(!playback_is_active());
+        assert_eq!(
+            output_value("status_message"),
+            "Recording write error: injected app write failure"
+        );
+        stop_input_test_playback(&renderer);
+    });
+}
+
+#[test]
+fn playback_stop_commits_recording_admin_mirrors() {
+    on_gui_thread(|| {
+        let temp = TempPath::new("commit_stop");
+        create_smart_hd24_image(temp.path(), &FormatParams::new(MIN_TOTAL_SECTORS), false).unwrap();
+        create_song(temp.path(), 1, "Take", 48_000, 2).unwrap();
+        let catalog = DriveCatalog::open(temp.path(), OpenMode::ReadWrite).unwrap();
+        let _app = app::App::default();
+        let _window = build_window(&catalog);
+        apply_command(Command::DriveSafety(false));
+
+        let (preview, _) = hd24_rust::SongAudio::open(temp.path(), 1, 1).unwrap();
+        let wamples_per_block = preview
+            .song()
+            .wamples_per_block(preview.superblock().audio_block_sectors)
+            .unwrap();
+
+        let renderer = open_playback_renderer(temp.path(), 1, 1).unwrap();
+        let renderer = Arc::new(Mutex::new(renderer));
+        let source: Arc<Mutex<dyn AudioSource>> = renderer.clone();
+        let mut backend = audio_backend();
+        assert!(backend.start(48_000, source).is_ok());
+        *playback_sessions() = Some(PlaybackSession {
+            backend,
+            renderer: renderer.clone(),
+            name: "null",
+            kind: AudioBackendKind::Null,
+        });
+
+        let slot = recording_capture_slot().clone();
+        {
+            let mut capture = recording_capture_lock(&slot);
+            let capture = capture.as_mut().unwrap();
+            capture.write(0, 0, 1_111_111);
+            capture.flush();
+        }
+        {
+            let mut renderer = renderer.lock().unwrap();
+            let mut state = renderer.recorder();
+            state.position_wample = wamples_per_block;
+            renderer.set_recorder_state(state);
+        }
+
+        let _ = playback_stop();
+
+        let (audio, _) = hd24_rust::SongAudio::open(temp.path(), 1, 1).unwrap();
+        assert_eq!(audio.song().wamples, wamples_per_block);
+        assert_eq!(audio.song().audio_blocks, 1);
+    });
+}
+
+#[test]
+fn playback_sync_detects_capture_write_error_and_stops_take() {
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        let _window = build_window(&gui_test_catalog());
+        let renderer = install_input_test_playback(false, false);
+        install_erroring_recording(&renderer);
+
+        playback_sync_recorder();
+
+        assert!(!recorder::state().record_ready);
+        assert!(!playback_is_active());
+        assert_eq!(
+            output_value("status_message"),
+            "Recording write error: injected app write failure"
+        );
+        stop_input_test_playback(&renderer);
+    });
+}
+
+#[test]
+fn track_slip_edits_are_refused_during_recording() {
+    if !gui_test_path().exists() {
+        return;
+    }
+    on_gui_thread(|| {
+        fluid_setup::reset_visual_cache();
+        let _app = app::App::default();
+        let image = TempPath::new("track_slip_recording");
+        std::fs::copy(gui_test_path(), image.path()).unwrap();
+        let catalog = DriveCatalog::open(image.path(), OpenMode::ReadOnly).unwrap();
+        let _window = build_window(&catalog);
+        enable_drive_write_mode();
+        apply_command(Command::SelectProject(1));
+        apply_command(Command::SelectSong(1));
+        let renderer = install_input_test_playback(false, false);
+        {
+            let mut renderer = renderer.lock().unwrap();
+            let mut state = renderer.recorder();
+            state.set_arm(0, true).unwrap();
+            state.recording = true;
+            renderer.set_recorder_state(state);
+        }
+        sync_playback_position();
+        assert!(
+            !app::widget_from_id::<button::Button>("song_edit_track_slip")
+                .unwrap()
+                .active()
+        );
+
+        let before = stored_slip(&image, 1);
+        set_track_slip(1, before.saturating_add(1));
+
+        assert_eq!(stored_slip(&image, 1), before);
+        assert_eq!(
+            output_value("status_message"),
+            "Track slip cannot be changed during recording"
+        );
+        stop_input_test_playback(&renderer);
+        apply_command(Command::DriveSafety(false));
+    });
+}
+
+#[test]
+fn mount_speed_gate_reaches_recorder_and_snapshot() {
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        let _window = build_window(&gui_test_catalog());
+        let fast = required_capture_bytes_per_second(96_000, MAX_TRACKS);
+
+        recorder::set_mount_speed_bytes_per_second(fast);
+        recorder::set_song("speed", 48_000, 48_000, 1, 2, false);
+
+        assert_eq!(recorder::state().drive_bytes_per_second(), fast);
+        assert!(recorder::state().drive_speed_ok());
+        let snapshot = snapshot_from_widgets();
+        assert_eq!(snapshot.drive_bytes_per_second, fast);
+        assert_eq!(
+            snapshot.capture_bytes_per_second,
+            required_capture_bytes_per_second(48_000, 2)
+        );
+        assert!(snapshot.drive_speed_ok);
+
+        recorder::set_mount_speed_bytes_per_second(0);
+        recorder::set_song_with_locate_points("slow", 48_000, 48_000, 1, 2, false, &[]);
+        assert!(!recorder::state().drive_speed_ok());
+
+        recorder::set_mount_speed_bytes_per_second(fast);
+    });
+}
+
+#[test]
+fn manual_punch_stages_locate_edits_for_stop_commit() {
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        let renderer = install_input_test_playback(false, false);
+        let sink = AppLocateEditSink::default();
+        {
+            let mut renderer = renderer.lock().unwrap();
+            renderer.set_capture_sink(Box::new(sink.clone()));
+            let mut state = renderer.recorder();
+            state.position_wample = 1_234;
+            state.record_ready = false;
+            state.recording = false;
+            state.auto_rec = false;
+            state.rehearsal = false;
+            renderer.set_recorder_state(state);
+        }
+        let mut ui = recorder::state();
+        ui.record_ready = true;
+        ui.recording = false;
+        ui.auto_rec = false;
+        ui.rehearsal = false;
+        recorder::apply_state(ui);
+
+        playback_sync_recorder();
+
+        assert_eq!(
+            sink.edits.lock().unwrap().as_slice(),
+            &[(LOCATE_PUNCH_IN, 1_234)]
+        );
+
+        {
+            let mut renderer = renderer.lock().unwrap();
+            let mut state = renderer.recorder();
+            state.position_wample = 2_345;
+            state.record_ready = true;
+            state.recording = true;
+            renderer.set_recorder_state(state);
+        }
+        let mut ui = recorder::state();
+        ui.record_ready = false;
+        ui.recording = false;
+        recorder::apply_state(ui);
+
+        playback_sync_recorder();
+
+        assert_eq!(
+            sink.edits.lock().unwrap().as_slice(),
+            &[(LOCATE_PUNCH_IN, 1_234), (LOCATE_PUNCH_OUT, 2_345)]
+        );
+        stop_input_test_playback(&renderer);
     });
 }

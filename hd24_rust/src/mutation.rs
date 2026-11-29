@@ -4,7 +4,12 @@
 //! honor Drive Safety, retry failed device writes read-only, and keep smart
 //! images sparse.
 
+use std::collections::BTreeSet;
 use std::path::Path;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::sync::MutexGuard;
+use std::sync::OnceLock;
 
 use crate::error::SectorError;
 use crate::format::{finalize_metadata_block, set_names};
@@ -12,19 +17,30 @@ use crate::fst::commit::{FST_AREA_END_SECTOR, commit_sectors};
 use crate::fst::{
     AUDIO_BLOCKS_OFFSET, BitTable, DRIVE_INFO_SECTOR, DRIVE_LAST_PROJECT_OFFSET,
     DRIVE_PROJECT_COUNT_OFFSET, DRIVE_PROJECT_LIST_OFFSET, DriveInfo, FileAllocationEntry,
-    LOCATE_NAME_LEN, LOCATE_POINT_BYTES, LOCATE_POINT_COUNT, LOCATE_POINTS_OFFSET,
-    MAX_AUDIO_BLOCKS, MAX_PROJECT_ENTRIES, MAX_SONGS_PER_PROJECT, PROJECT_LAST_SONG_OFFSET,
-    PROJECT_LONG_NAME_OFFSET, PROJECT_SONG_COUNT_OFFSET, PROJECT_SONG_LIST_OFFSET, ProjectInfo,
-    SAMPLE_RATE_OFFSET, SONG_INFO_BYTES, SONG_LENGTH_OFFSET, SONG_LONG_NAME_OFFSET,
-    SONG_MAX_TRACKS, SONG_SHORT_NAME_OFFSET, SUPERBLOCK_CURRENT_SONGS_OFFSET,
-    SUPERBLOCK_FREE_CLUSTERS_OFFSET, SongEntry, Superblock, TRACK_SLIP_OFFSET, VOLUME_OFFSET,
-    WRITE_PROTECT_BIT, WRITE_PROTECT_OFFSET, WordSwapSource, build_empty_song, physical_track_slot,
-    track_slip_limit,
+    FileAllocationTable, LOCATE_NAME_LEN, LOCATE_POINT_BYTES, LOCATE_POINT_COUNT,
+    LOCATE_POINTS_OFFSET, MAX_AUDIO_BLOCKS, MAX_PROJECT_ENTRIES, MAX_SONGS_PER_PROJECT,
+    PROJECT_LAST_SONG_OFFSET, PROJECT_LONG_NAME_OFFSET, PROJECT_SONG_COUNT_OFFSET,
+    PROJECT_SONG_LIST_OFFSET, ProjectInfo, SAMPLE_RATE_OFFSET, SONG_INFO_BYTES, SONG_LENGTH_OFFSET,
+    SONG_LONG_NAME_OFFSET, SONG_MAX_TRACKS, SONG_SHORT_NAME_OFFSET,
+    SUPERBLOCK_CURRENT_SONGS_OFFSET, SUPERBLOCK_FREE_CLUSTERS_OFFSET, SongEntry, Superblock,
+    TRACK_SLIP_OFFSET, VOLUME_OFFSET, WRITE_PROTECT_BIT, WRITE_PROTECT_OFFSET, WordSwapSource,
+    build_empty_song, physical_track_slot, track_slip_limit,
 };
+use crate::recording::LocateEdit;
 use crate::sector::{SECTOR_SIZE, SectorSource};
 use crate::{OpenMode, open_sector_source};
 
 type TrackedSource = WordSwapSource<DirtySectorSource<Box<dyn SectorSource>>>;
+
+static RECORDING_RESERVATIONS: OnceLock<Mutex<BTreeSet<(PathBuf, u32)>>> = OnceLock::new();
+
+fn recording_reservations() -> MutexGuard<'static, BTreeSet<(PathBuf, u32)>> {
+    let mutex = RECORDING_RESERVATIONS.get_or_init(|| Mutex::new(BTreeSet::new()));
+    match mutex.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
 
 struct DirtySectorSource<S> {
     inner: S,
@@ -355,6 +371,19 @@ pub(crate) fn set_song_locate_point_on_source(
     )
 }
 
+fn write_locate_position(
+    buffer: &mut [u8],
+    locate_index: usize,
+    wamples: u32,
+) -> Result<(), SectorError> {
+    if locate_index >= LOCATE_POINT_COUNT {
+        return Err(SectorError::InvalidMetadata("locate index is out of range"));
+    }
+    let offset = LOCATE_POINTS_OFFSET + locate_index * LOCATE_POINT_BYTES;
+    write_u32_be(buffer, offset, wamples);
+    Ok(())
+}
+
 fn set_song_locate_fields_on_source(
     source: &mut impl SectorSource,
     project_index: usize,
@@ -378,7 +407,7 @@ fn set_song_locate_fields_on_source(
         return Err(SectorError::InvalidMetadata("song is write protected"));
     }
     let offset = LOCATE_POINTS_OFFSET + locate_index * LOCATE_POINT_BYTES;
-    write_u32_be(&mut song.song_buffer, offset, wamples);
+    write_locate_position(&mut song.song_buffer, locate_index, wamples)?;
     if let Some(name) = name {
         let bytes = padded_locate_name(name);
         let name_offset = offset + 4;
@@ -1043,8 +1072,382 @@ pub fn set_song_length_on_source(
         wamples,
         silence_new,
     )?;
-    write_song_metadata(source, &mut song, blocks_after, actual)?;
+    write_song_metadata(source, &mut song, blocks_after, actual, &[])?;
     Ok(actual)
+}
+
+/// Result of applying a recording's deferred admin mirrors at stop.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordingCommitResult {
+    pub final_wamples: u32,
+    pub used_clusters: Vec<u32>,
+    pub released_clusters: Vec<u32>,
+}
+
+/// Writable metadata and sector source used to build a provisional take view.
+pub struct RecordingTarget {
+    pub superblock: Superblock,
+    pub song: SongEntry,
+    pub allocation: FileAllocationTable,
+    pub source: WordSwapSource<Box<dyn SectorSource>>,
+    pub first_pass: bool,
+}
+
+/// Open writable metadata for a take without changing the on-disk FST.
+pub fn open_recording_target(
+    path: impl AsRef<Path>,
+    project_index: usize,
+    song_index: usize,
+) -> Result<RecordingTarget, SectorError> {
+    if project_index == 0 {
+        return Err(SectorError::InvalidMetadata("project index is one-based"));
+    }
+    if song_index == 0 {
+        return Err(SectorError::InvalidMetadata("song index is one-based"));
+    }
+    let source = open_sector_source(path, OpenMode::ReadWrite)?;
+    let mut fst = WordSwapSource::new(source);
+    let song = locate_song(&mut fst, project_index, song_index)?;
+    if song.song.is_write_protected() {
+        return Err(SectorError::InvalidMetadata("song is write protected"));
+    }
+    let first_pass = song.song.wamples == 0 && song.allocation.is_empty();
+    Ok(RecordingTarget {
+        superblock: song.superblock,
+        song: song.song,
+        allocation: song.allocation,
+        source: fst,
+        first_pass,
+    })
+}
+
+/// Build contiguous allocation runs for already-reserved recording clusters.
+pub fn allocation_runs_for_clusters(
+    clusters: &[u32],
+    superblock: &Superblock,
+) -> Result<Vec<FileAllocationEntry>, SectorError> {
+    allocation_runs(clusters, superblock)
+}
+
+/// Reserve all free audio clusters for an in-progress take.
+pub fn plan_all_free_recording_clusters(
+    path: impl AsRef<Path>,
+    project_index: usize,
+    song_index: usize,
+) -> Result<Vec<u32>, SectorError> {
+    if project_index == 0 {
+        return Err(SectorError::InvalidMetadata("project index is one-based"));
+    }
+    if song_index == 0 {
+        return Err(SectorError::InvalidMetadata("song index is one-based"));
+    }
+    let path = path.as_ref();
+    let source = open_sector_source(path, OpenMode::ReadOnly)?;
+    let mut fst = WordSwapSource::new(source);
+    let song = locate_song(&mut fst, project_index, song_index)?;
+    if song.song.is_write_protected() {
+        return Err(SectorError::InvalidMetadata("song is write protected"));
+    }
+    let usage = BitTable::read(
+        &mut fst,
+        song.superblock.drive_usage_start_sector,
+        song.superblock.drive_usage_sectors,
+    )?;
+    if usage.checksum() != 0 {
+        return Err(SectorError::InvalidMetadata(
+            "drive usage checksum is invalid",
+        ));
+    }
+    let reserved = recording_reservations();
+    let excluded = reserved
+        .iter()
+        .filter(|(reserved_path, _)| reserved_path.as_path() == path)
+        .map(|(_, cluster)| *cluster)
+        .collect::<BTreeSet<_>>();
+    let clusters = (0..song.superblock.cluster_count())
+        .filter(|cluster| usage.get(*cluster as usize) == Some(false))
+        .filter(|cluster| !excluded.contains(cluster))
+        .collect::<Vec<_>>();
+    drop(reserved);
+    reserve_clusters_for_path(path, clusters)
+}
+
+fn reserve_clusters_for_path(path: &Path, clusters: Vec<u32>) -> Result<Vec<u32>, SectorError> {
+    let mut reserved = recording_reservations();
+    for cluster in &clusters {
+        if !reserved.insert((path.to_path_buf(), *cluster)) {
+            return Err(SectorError::InvalidMetadata(
+                "recording cluster was reserved twice",
+            ));
+        }
+    }
+    Ok(clusters)
+}
+
+/// Reserve audio clusters for an in-progress take without changing on-disk metadata.
+pub fn plan_recording_clusters(
+    path: impl AsRef<Path>,
+    project_index: usize,
+    song_index: usize,
+    wamples: u32,
+) -> Result<Vec<u32>, SectorError> {
+    if project_index == 0 {
+        return Err(SectorError::InvalidMetadata("project index is one-based"));
+    }
+    if song_index == 0 {
+        return Err(SectorError::InvalidMetadata("song index is one-based"));
+    }
+    let path = path.as_ref();
+    let source = open_sector_source(path, OpenMode::ReadOnly)?;
+    let mut fst = WordSwapSource::new(source);
+    let song = locate_song(&mut fst, project_index, song_index)?;
+    if song.song.is_write_protected() {
+        return Err(SectorError::InvalidMetadata("song is write protected"));
+    }
+    if wamples == 0 {
+        return Ok(Vec::new());
+    }
+    let required = song
+        .song
+        .required_audio_blocks(wamples, song.superblock.audio_block_sectors)?;
+    let allocated = u32::try_from(song.allocation.total_audio_blocks())
+        .map_err(|_| SectorError::InvalidMetadata("song allocation count overflows"))?;
+    if required <= allocated {
+        return Ok(Vec::new());
+    }
+    let blocks_per_cluster = song.superblock.audio_blocks_per_cluster;
+    if blocks_per_cluster == 0 {
+        return Err(SectorError::InvalidMetadata(
+            "audio blocks per cluster is zero",
+        ));
+    }
+    let needed = (required - allocated).div_ceil(blocks_per_cluster);
+    let mut usage = BitTable::read(
+        &mut fst,
+        song.superblock.drive_usage_start_sector,
+        song.superblock.drive_usage_sectors,
+    )?;
+    if usage.checksum() != 0 {
+        return Err(SectorError::InvalidMetadata(
+            "drive usage checksum is invalid",
+        ));
+    }
+    let reserved = recording_reservations();
+    let excluded = reserved
+        .iter()
+        .filter(|(reserved_path, _)| reserved_path.as_path() == path)
+        .map(|(_, cluster)| *cluster)
+        .collect::<BTreeSet<_>>();
+    let clusters = allocate_clusters_excluding(
+        &mut usage,
+        song.superblock.cluster_count(),
+        needed,
+        &excluded,
+    )?;
+    drop(reserved);
+    reserve_clusters_for_path(path, clusters)
+}
+
+/// Release cluster reservations after a cancelled or failed take.
+pub fn release_recording_clusters(path: impl AsRef<Path>, clusters: &[u32]) {
+    let path = path.as_ref();
+    let mut reserved = recording_reservations();
+    for cluster in clusters {
+        reserved.remove(&(path.to_path_buf(), *cluster));
+    }
+}
+
+/// Apply the RAM recording mirrors to disk and mirror the changed metadata blocks.
+pub fn commit_recording(
+    path: impl AsRef<Path>,
+    project_index: usize,
+    song_index: usize,
+    first_pass: bool,
+    final_wamples: u32,
+    reserved_clusters: &[u32],
+) -> Result<RecordingCommitResult, SectorError> {
+    commit_recording_with_locate_edits(
+        path,
+        project_index,
+        song_index,
+        first_pass,
+        final_wamples,
+        reserved_clusters,
+        &[],
+    )
+}
+
+pub fn commit_recording_with_locate_edits(
+    path: impl AsRef<Path>,
+    project_index: usize,
+    song_index: usize,
+    first_pass: bool,
+    final_wamples: u32,
+    reserved_clusters: &[u32],
+    locate_edits: &[LocateEdit],
+) -> Result<RecordingCommitResult, SectorError> {
+    if project_index == 0 {
+        return Err(SectorError::InvalidMetadata("project index is one-based"));
+    }
+    if song_index == 0 {
+        return Err(SectorError::InvalidMetadata("song index is one-based"));
+    }
+    let path = path.as_ref();
+    let mut clusters = reserved_clusters.to_vec();
+    clusters.sort_unstable();
+    clusters.dedup();
+    let result = mutate_with_commit(path, |fst| {
+        commit_recording_on_source(
+            fst,
+            project_index,
+            song_index,
+            first_pass,
+            final_wamples,
+            &clusters,
+            locate_edits,
+        )
+    })?;
+    release_recording_clusters(path, &clusters);
+    Ok(result)
+}
+
+fn recording_cluster_allocation(
+    song: &WritableSong,
+    first_pass: bool,
+    final_wamples: u32,
+    reserved_clusters: &[u32],
+) -> Result<(u32, u32, Vec<u32>, Vec<u32>), SectorError> {
+    let target_wamples = if first_pass {
+        final_wamples
+    } else {
+        song.song.wamples
+    };
+    let blocks_per_cluster = song.superblock.audio_blocks_per_cluster;
+    if blocks_per_cluster == 0 {
+        return Err(SectorError::InvalidMetadata(
+            "audio blocks per cluster is zero",
+        ));
+    }
+    let required = if target_wamples == 0 {
+        0
+    } else {
+        song.song
+            .required_audio_blocks(target_wamples, song.superblock.audio_block_sectors)?
+    };
+    let allocated = u32::try_from(song.allocation.total_audio_blocks())
+        .map_err(|_| SectorError::InvalidMetadata("song allocation count overflows"))?;
+    let needed = required
+        .div_ceil(blocks_per_cluster)
+        .saturating_sub(allocated.div_ceil(blocks_per_cluster));
+    let used = reserved_clusters
+        .iter()
+        .copied()
+        .take(needed as usize)
+        .collect::<Vec<_>>();
+    let released = reserved_clusters
+        .iter()
+        .copied()
+        .skip(used.len())
+        .collect::<Vec<_>>();
+    Ok((target_wamples, allocated, used, released))
+}
+
+fn mark_recording_usage(
+    usage: &mut BitTable,
+    used: &[u32],
+    released: &[u32],
+) -> Result<(), SectorError> {
+    for cluster in used {
+        let index = usize::try_from(*cluster)
+            .map_err(|_| SectorError::InvalidMetadata("cluster index overflows"))?;
+        match usage.get(index) {
+            Some(false) => {
+                usage.set(index, true).ok_or(SectorError::InvalidMetadata(
+                    "cluster index is out of range",
+                ))?;
+            }
+            Some(true) => {
+                return Err(SectorError::InvalidMetadata(
+                    "recording cluster is already allocated",
+                ));
+            }
+            None => {
+                return Err(SectorError::InvalidMetadata(
+                    "cluster index is out of range",
+                ));
+            }
+        }
+    }
+    for cluster in released {
+        let index = usize::try_from(*cluster)
+            .map_err(|_| SectorError::InvalidMetadata("cluster index overflows"))?;
+        usage.set(index, false);
+    }
+    Ok(())
+}
+
+fn commit_recording_on_source(
+    source: &mut impl SectorSource,
+    project_index: usize,
+    song_index: usize,
+    first_pass: bool,
+    final_wamples: u32,
+    reserved_clusters: &[u32],
+    locate_edits: &[LocateEdit],
+) -> Result<RecordingCommitResult, SectorError> {
+    if !source.is_writable() {
+        return Err(SectorError::ReadOnly);
+    }
+    let mut song = locate_song(source, project_index, song_index)?;
+    if song.song.is_write_protected() {
+        return Err(SectorError::InvalidMetadata("song is write protected"));
+    }
+    let (target_wamples, allocated, used, released) =
+        recording_cluster_allocation(&song, first_pass, final_wamples, reserved_clusters)?;
+    let mut usage = BitTable::read(
+        source,
+        song.superblock.drive_usage_start_sector,
+        song.superblock.drive_usage_sectors,
+    )?;
+    if usage.checksum() != 0 {
+        return Err(SectorError::InvalidMetadata(
+            "drive usage checksum is invalid",
+        ));
+    }
+    mark_recording_usage(&mut usage, &used, &released)?;
+    let runs = allocation_runs(&used, &song.superblock)?;
+    let entries = song.allocation.len().checked_add(runs.len());
+    match entries {
+        Some(len) if len <= song.allocation.capacity() => {}
+        _ => {
+            return Err(SectorError::InvalidMetadata(
+                "song allocation table is full",
+            ));
+        }
+    }
+    if !runs.is_empty() {
+        write_allocation_table(source, &mut song, &runs)?;
+    }
+    let added_blocks = u32::try_from(used.len())
+        .unwrap_or(u32::MAX)
+        .saturating_mul(song.superblock.audio_blocks_per_cluster);
+    let blocks_after = allocated
+        .checked_add(added_blocks)
+        .ok_or(SectorError::InvalidMetadata("audio block count overflows"))?;
+    let actual = actual_wamples(
+        &song.song,
+        &song.superblock,
+        blocks_after,
+        target_wamples,
+        false,
+    )?;
+    write_drive_usage(source, &song.superblock, &usage)?;
+    write_song_metadata(source, &mut song, blocks_after, actual, locate_edits)?;
+    Ok(RecordingCommitResult {
+        final_wamples: actual,
+        used_clusters: used,
+        released_clusters: released,
+    })
 }
 
 /// Find audio clusters marked used on disk but not referenced by any song.
@@ -1216,7 +1619,7 @@ pub fn recover_orphan_clusters_on_source(
         false,
     )?;
     write_allocation_table(source, &mut song, &runs)?;
-    write_song_metadata(source, &mut song, blocks_after, wamples)?;
+    write_song_metadata(source, &mut song, blocks_after, wamples, &[])?;
     u32::try_from(orphans.len())
         .map_err(|_| SectorError::InvalidMetadata("orphan cluster count overflows"))
 }
@@ -1373,6 +1776,15 @@ fn allocate_clusters(
     cluster_count: u32,
     needed: u32,
 ) -> Result<Vec<u32>, SectorError> {
+    allocate_clusters_excluding(usage, cluster_count, needed, &BTreeSet::new())
+}
+
+fn allocate_clusters_excluding(
+    usage: &mut BitTable,
+    cluster_count: u32,
+    needed: u32,
+    excluded: &BTreeSet<u32>,
+) -> Result<Vec<u32>, SectorError> {
     let mut clusters = Vec::with_capacity(needed as usize);
     let mut cluster = 0u32;
     let mut wrapped = false;
@@ -1388,7 +1800,10 @@ fn allocate_clusters(
             continue;
         }
         let index = cluster as usize;
-        if usage.get(index) == Some(false) && usage.set(index, true) == Some(false) {
+        if !excluded.contains(&cluster)
+            && usage.get(index) == Some(false)
+            && usage.set(index, true) == Some(false)
+        {
             clusters.push(cluster);
         }
         cluster += 1;
@@ -1548,9 +1963,13 @@ fn write_song_metadata(
     song: &mut WritableSong,
     audio_blocks: u32,
     wamples: u32,
+    locate_edits: &[LocateEdit],
 ) -> Result<(), SectorError> {
     write_u32_be(&mut song.song_buffer, AUDIO_BLOCKS_OFFSET, audio_blocks);
     write_u32_be(&mut song.song_buffer, SONG_LENGTH_OFFSET, wamples);
+    for edit in locate_edits {
+        write_locate_position(&mut song.song_buffer, edit.index, edit.wamples)?;
+    }
     finalize_metadata_block(&mut song.song_buffer, song.song_sector)?;
     source
         .write_sectors(song.song_sector as u64, &song.song_buffer)
