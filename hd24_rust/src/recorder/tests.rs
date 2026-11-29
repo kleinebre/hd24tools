@@ -177,6 +177,23 @@ fn auto_and_all_input_toggle_independently() {
 }
 
 #[test]
+fn auto_rec_toggle_defaults_off_and_toggles_independently() {
+    let mut recorder = RecorderState::new(2, 48_000);
+
+    assert!(!recorder.auto_rec);
+    assert!(recorder.toggle_auto_rec());
+    assert!(recorder.auto_rec);
+    assert!(!recorder.auto_input);
+    assert!(!recorder.all_input);
+
+    recorder.set_auto_input(true);
+    assert!(recorder.auto_rec);
+    assert!(!recorder.toggle_auto_rec());
+    assert!(!recorder.auto_rec);
+    assert!(recorder.auto_input);
+}
+
+#[test]
 fn arm_all_dot_arms_then_clears_logical_channels() {
     let mut recorder = RecorderState::new(24, 48_000);
     recorder.set_logical_channels(3);

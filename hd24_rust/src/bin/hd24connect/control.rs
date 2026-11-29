@@ -149,6 +149,7 @@ pub enum RecorderCommand {
     ArmRange(u32, u32, bool),
     Jog(i32),
     AutoInput(bool),
+    AutoRec(bool),
     AllInput(bool),
     /// Cycle the Recorder peak-hold mode.
     PeakMode,
@@ -392,6 +393,8 @@ pub fn parse_command(line: &str) -> Result<Command, String> {
             .map(|delta| Command::Recorder(RecorderCommand::Jog(delta))),
         "rec-auto-input" => parse_bool(argument, "rec-auto-input")
             .map(|enabled| Command::Recorder(RecorderCommand::AutoInput(enabled))),
+        "rec-auto-rec" => parse_bool(argument, "rec-auto-rec")
+            .map(|enabled| Command::Recorder(RecorderCommand::AutoRec(enabled))),
         "rec-all-input" => parse_bool(argument, "rec-all-input")
             .map(|enabled| Command::Recorder(RecorderCommand::AllInput(enabled))),
         "rec-peakmode" => match argument.is_empty() {
@@ -443,6 +446,7 @@ pub struct Snapshot {
     pub loop_enabled: bool,
     pub set_locate: bool,
     pub auto_input: bool,
+    pub auto_rec: bool,
     pub all_input: bool,
     pub peak_mode: PeakMode,
     pub peak_track_mode: PeakMode,
@@ -484,6 +488,7 @@ impl Default for Snapshot {
             loop_enabled: false,
             set_locate: false,
             auto_input: false,
+            auto_rec: false,
             all_input: false,
             peak_mode: PeakMode::default(),
             peak_track_mode: PeakMode::default(),
@@ -546,7 +551,7 @@ impl Snapshot {
             "tab={}\ntab_visible={}\nproject={project}\nsong={song}\nprojects={}\nsongs={}\n\
               track_slips={track_slips}\n\
               transport={}\nposition_wample={}\nloop_enabled={}\nset_locate={}\n\
-              auto_input={}\nall_input={}\npeak_mode={}\n\
+              auto_input={}\nauto_rec={}\nall_input={}\npeak_mode={}\n\
               peak_track_mode={}\nselected_channel={}\n\
               mixer_bypass={}\nmaster_fader={}\nstatus_message={}\n\
                drive_write_enabled={}\naudio_backend={}\naudio_running={}\n\
@@ -564,6 +569,7 @@ impl Snapshot {
             self.loop_enabled,
             self.set_locate,
             self.auto_input,
+            self.auto_rec,
             self.all_input,
             self.peak_mode.name(),
             self.peak_track_mode.name(),

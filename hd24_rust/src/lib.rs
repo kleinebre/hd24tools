@@ -52,7 +52,7 @@ pub fn normalize_directory_path(value: &str) -> String {
 }
 
 pub use aiff::{AIFF_HEADER_BYTES, AiffError, AiffWriter, read_pcm_aiff, read_pcm_aiff_file};
-pub use audio::{AudioError, AudioRange, SongAudio, WavRange};
+pub use audio::{AudioBlockCache, AudioError, AudioRange, SongAudio, WavRange};
 pub use audio_backend::{
     AudioBackend, AudioBackendError, AudioSource, NullAudioBackend, PortAudioBackend,
 };
@@ -102,8 +102,8 @@ pub use mutation::{
     set_song_write_protected, set_volume_name, sort_project_songs,
 };
 pub use pcm::{
-    PcmError, convert_be_to_be, convert_be_to_le, decode_be_sample, decode_sample,
-    encode_be_sample, encode_le_sample, sample_bytes,
+    PcmError, convert_be_to_be, convert_be_to_be_into, convert_be_to_le, convert_be_to_le_into,
+    decode_be_sample, decode_sample, encode_be_sample, encode_le_sample, sample_bytes,
 };
 pub use pcm_input::{
     InputError, PREFERRED_BITS_PER_SAMPLE, PcmInput, SampleFormat, read_pcm_input,

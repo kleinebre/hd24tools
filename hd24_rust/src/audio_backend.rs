@@ -153,7 +153,7 @@ pub struct JackRenderRequest<'a> {
     /// Whether all-input monitoring is active.
     pub all_input: bool,
     /// One input buffer per monitor port.
-    pub inputs: &'a [Vec<f32>],
+    pub inputs: &'a [&'a [f32]],
 }
 
 pub trait AudioSource: Send {
@@ -167,8 +167,13 @@ pub trait AudioSource: Send {
 
     /// Render one JACK callback into one buffer per output port.
     #[cfg(jack)]
-    fn render_jack(&mut self, request: &JackRenderRequest, outputs: &mut [Vec<f32>]) -> usize {
-        let frames = request.frames.min(outputs.first().map_or(0, Vec::len));
+    fn render_jack(&mut self, request: &JackRenderRequest, outputs: &mut [&mut [f32]]) -> usize {
+        let frames = request
+            .frames
+            .min(outputs.first().map_or(0, |buffer| buffer.len()));
+        for buffer in outputs.iter_mut() {
+            buffer.fill(0.0);
+        }
         let mut stereo = vec![0.0; frames.saturating_mul(2)];
         let rendered = self.render(frames, &mut stereo);
         for frame in 0..rendered {
@@ -184,7 +189,7 @@ pub trait AudioSource: Send {
 }
 
 #[cfg(jack)]
-fn set_channel(channels: &mut [Vec<f32>], channel: usize, frame: usize, value: f32) {
+fn set_channel(channels: &mut [&mut [f32]], channel: usize, frame: usize, value: f32) {
     if let Some(buffer) = channels.get_mut(channel)
         && let Some(sample) = buffer.get_mut(frame)
     {
@@ -904,21 +909,16 @@ impl JackBackend {
             }
             inputs.push(unsafe { slice::from_raw_parts(pointer.cast::<f32>(), frame_count) });
         }
-        let mut rendered: Vec<Vec<f32>> = outputs.iter().map(|buffer| buffer.to_vec()).collect();
-        let input_buffers: Vec<Vec<f32>> = inputs.iter().map(|buffer| buffer.to_vec()).collect();
         let request = JackRenderRequest {
             frames: frame_count,
             transport_frame,
             playing,
             all_input,
-            inputs: &input_buffers,
+            inputs: &inputs,
         };
         match user.source.try_lock() {
             Ok(mut source) => {
-                source.render_jack(&request, &mut rendered);
-                for (target, values) in outputs.iter_mut().zip(rendered) {
-                    target.copy_from_slice(&values);
-                }
+                source.render_jack(&request, &mut outputs);
             }
             Err(_) => silence_buffers(&mut outputs),
         }

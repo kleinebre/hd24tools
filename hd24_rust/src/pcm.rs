@@ -107,7 +107,9 @@ pub fn convert_be_to_le(
     input_bits: u16,
     output_bits: u16,
 ) -> Result<Vec<u8>, PcmError> {
-    convert_be(input, input_bits, output_bits, encode_le_sample)
+    let mut output = Vec::new();
+    convert_be_to_le_into(input, input_bits, output_bits, &mut output)?;
+    Ok(output)
 }
 
 pub fn convert_be_to_be(
@@ -115,15 +117,36 @@ pub fn convert_be_to_be(
     input_bits: u16,
     output_bits: u16,
 ) -> Result<Vec<u8>, PcmError> {
-    convert_be(input, input_bits, output_bits, encode_be_sample)
+    let mut output = Vec::new();
+    convert_be_to_be_into(input, input_bits, output_bits, &mut output)?;
+    Ok(output)
 }
 
-fn convert_be(
+pub fn convert_be_to_le_into(
+    input: &[u8],
+    input_bits: u16,
+    output_bits: u16,
+    output: &mut Vec<u8>,
+) -> Result<(), PcmError> {
+    convert_be_into(input, input_bits, output_bits, encode_le_sample, output)
+}
+
+pub fn convert_be_to_be_into(
+    input: &[u8],
+    input_bits: u16,
+    output_bits: u16,
+    output: &mut Vec<u8>,
+) -> Result<(), PcmError> {
+    convert_be_into(input, input_bits, output_bits, encode_be_sample, output)
+}
+
+fn convert_be_into(
     input: &[u8],
     input_bits: u16,
     output_bits: u16,
     encode: fn(i32, u16, &mut [u8]) -> bool,
-) -> Result<Vec<u8>, PcmError> {
+    output: &mut Vec<u8>,
+) -> Result<(), PcmError> {
     let input_width = sample_bytes(input_bits).ok_or(PcmError::UnsupportedBits(input_bits))?;
     let output_width = sample_bytes(output_bits).ok_or(PcmError::UnsupportedBits(output_bits))?;
     if !input.len().is_multiple_of(input_width) {
@@ -134,7 +157,13 @@ fn convert_be(
     }
 
     let sample_count = input.len() / input_width;
-    let mut output = vec![0u8; sample_count * output_width];
+    let byte_count = sample_count
+        .checked_mul(output_width)
+        .ok_or(PcmError::NotSampleAligned {
+            length: input.len(),
+            sample_bytes: output_width,
+        })?;
+    output.resize(byte_count, 0);
     for (source, target) in input
         .chunks_exact(input_width)
         .zip(output.chunks_exact_mut(output_width))
@@ -150,7 +179,7 @@ fn convert_be(
             return Err(PcmError::UnsupportedBits(output_bits));
         }
     }
-    Ok(output)
+    Ok(())
 }
 
 #[cfg(test)]

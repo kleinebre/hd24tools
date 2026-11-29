@@ -522,10 +522,10 @@ impl AudioSource for PlaybackRenderer {
     }
 
     #[cfg(jack)]
-    fn render_jack(&mut self, request: &JackRenderRequest, outputs: &mut [Vec<f32>]) -> usize {
+    fn render_jack(&mut self, request: &JackRenderRequest, outputs: &mut [&mut [f32]]) -> usize {
         let frames = request
             .frames
-            .min(outputs.iter().map(Vec::len).min().unwrap_or(0));
+            .min(outputs.first().map_or(0, |buffer| buffer.len()));
         self.meter_peaks.fill(0.0);
         self.mixer.clear_peaks();
         self.master_peaks = [0.0, 0.0];
@@ -548,29 +548,24 @@ impl AudioSource for PlaybackRenderer {
             if !self.read_frame(position) {
                 break;
             }
-            let mut monitored = self.frame_samples.clone();
             if request.all_input {
-                for (index, sample) in monitored.iter_mut().enumerate() {
-                    *sample = request
+                for (index, sample) in self.frame_samples.iter_mut().enumerate() {
+                    let value = request
                         .inputs
                         .get(index)
                         .and_then(|buffer| buffer.get(rendered))
                         .copied()
                         .unwrap_or(0.0);
+                    *sample = value;
                     if let Some(peak) = self.meter_peaks.get_mut(index) {
-                        *peak = (*peak).max(sample.abs());
+                        *peak = (*peak).max(value.abs());
                     }
                 }
             }
             for (index, sample) in self.frame_samples.iter().enumerate() {
-                let value = if request.all_input {
-                    monitored.get(index).copied().unwrap_or(0.0)
-                } else {
-                    *sample
-                };
-                set_channel(outputs, index, rendered, value);
+                set_channel(outputs, index, rendered, *sample);
             }
-            let (left, right) = self.mixer.mix_frame(&monitored);
+            let (left, right) = self.mixer.mix_frame(&self.frame_samples);
             set_channel(outputs, JACK_TRACK_PORTS, rendered, left);
             set_channel(outputs, JACK_TRACK_PORTS + 1, rendered, right);
             self.recorder.advance(1);
@@ -585,7 +580,7 @@ impl AudioSource for PlaybackRenderer {
 }
 
 #[cfg(jack)]
-fn set_channel(channels: &mut [Vec<f32>], channel: usize, frame: usize, value: f32) {
+fn set_channel(channels: &mut [&mut [f32]], channel: usize, frame: usize, value: f32) {
     if let Some(buffer) = channels.get_mut(channel)
         && let Some(sample) = buffer.get_mut(frame)
     {

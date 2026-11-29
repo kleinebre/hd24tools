@@ -1,7 +1,43 @@
 use super::*;
 use crate::EqBand;
+use crate::error::SectorError;
+use crate::sector::SectorSource;
 use crate::tests::support::{MemorySource, allocation, song, superblock};
 use std::io::Cursor;
+
+struct CountingSource {
+    inner: MemorySource,
+    reads: usize,
+}
+
+impl CountingSource {
+    fn new(inner: MemorySource) -> Self {
+        Self { inner, reads: 0 }
+    }
+}
+
+impl SectorSource for CountingSource {
+    fn sector_count(&self) -> u64 {
+        self.inner.sector_count()
+    }
+
+    fn is_writable(&self) -> bool {
+        self.inner.is_writable()
+    }
+
+    fn description(&self) -> &'static str {
+        self.inner.description()
+    }
+
+    fn read_sectors(&mut self, start: u64, buffer: &mut [u8]) -> Result<usize, SectorError> {
+        self.reads += 1;
+        self.inner.read_sectors(start, buffer)
+    }
+
+    fn write_sectors(&mut self, start: u64, buffer: &[u8]) -> Result<usize, SectorError> {
+        self.inner.write_sectors(start, buffer)
+    }
+}
 
 fn write_be_sample(buffer: &mut [u8], offset: usize, value: u32) {
     let bytes = value.to_be_bytes();
@@ -147,6 +183,53 @@ fn deinterlaces_high_rate_samples_in_time_order() {
             0x09, 0x17, 0x18, 0x19, 0x0a, 0x0b, 0x0c, 0x1a, 0x1b, 0x1c,
         ]
     );
+}
+
+#[test]
+fn reads_wamples_into_reusable_buffers() {
+    let audio =
+        SongAudio::new(superblock(6), song(2, 88_200, 24, 4), allocation(&[(1, 1)])).unwrap();
+    let mut source = high_rate_source();
+    let mut cache = AudioBlockCache::new(&audio);
+    let mut output = vec![0xaa; 3];
+
+    audio
+        .read_track_wamples_into(&mut source, 0, 0, 4, &mut cache, &mut output)
+        .unwrap();
+
+    assert_eq!(
+        output,
+        [
+            0x01, 0x02, 0x03, 0x11, 0x12, 0x13, 0x04, 0x05, 0x06, 0x14, 0x15, 0x16, 0x07, 0x08,
+            0x09, 0x17, 0x18, 0x19, 0x0a, 0x0b, 0x0c, 0x1a, 0x1b, 0x1c,
+        ]
+    );
+    let capacity = output.capacity();
+
+    audio
+        .read_track_wamples_into(&mut source, 0, 1, 1, &mut cache, &mut output)
+        .unwrap();
+
+    assert_eq!(output, [0x04, 0x05, 0x06, 0x14, 0x15, 0x16]);
+    assert_eq!(output.len(), 6);
+    assert_eq!(output.capacity(), capacity);
+}
+
+#[test]
+fn caches_the_audio_block_across_tracks() {
+    let audio =
+        SongAudio::new(superblock(3), song(4, 48_000, 24, 4), allocation(&[(1, 1)])).unwrap();
+    let mut source = CountingSource::new(normal_source());
+    let mut cache = AudioBlockCache::new(&audio);
+    let mut output = Vec::new();
+
+    for track in 0..4 {
+        audio
+            .read_track_wamples_into(&mut source, track, 0, 3, &mut cache, &mut output)
+            .unwrap();
+    }
+
+    assert_eq!(source.reads, 1);
 }
 
 #[test]

@@ -1470,6 +1470,42 @@ fn auto_and_all_input_buttons_drive_monitoring_flags() {
 }
 
 #[test]
+fn auto_rec_button_toggles_state_and_visual_independently() {
+    on_gui_thread(|| {
+        fluid_setup::reset_visual_cache();
+        let _app = app::App::default();
+        let _window = build_window(&gui_test_catalog());
+        recorder::set_song("Three", 48_000, 96_000, 1, 2, false);
+        apply_command(Command::Recorder(RecorderCommand::AutoRec(false)));
+        apply_command(Command::Recorder(RecorderCommand::AutoInput(false)));
+        apply_command(Command::Recorder(RecorderCommand::AllInput(false)));
+        let receiver = app::channel::<Command>().1;
+        while receiver.recv().is_some() {}
+
+        let mut auto_rec =
+            app::widget_from_id::<button::Button>("recorder_visual_auto_rec").unwrap();
+        assert!(!recorder::state().auto_rec);
+        auto_rec.set_value(true);
+        auto_rec.do_callback();
+        apply_command(recv_control_command(&receiver));
+        assert!(recorder::state().auto_rec);
+        assert_eq!(
+            fluid_setup::visual_button_value("recorder_visual_auto_rec"),
+            Some(true)
+        );
+        assert!(current_snapshot().auto_rec);
+        assert!(!recorder::state().auto_input);
+        assert!(!recorder::state().all_input);
+
+        auto_rec.set_value(false);
+        auto_rec.do_callback();
+        apply_command(recv_control_command(&receiver));
+        assert!(!recorder::state().auto_rec);
+        assert!(!current_snapshot().auto_rec);
+    });
+}
+
+#[test]
 fn input_leds_follow_armed_auto_and_all_input_matrix() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
@@ -2265,6 +2301,117 @@ fn playback_refresh_leaves_pending_events_undispatched() {
 }
 
 #[test]
+fn playback_is_active_requires_running_backend_and_non_stopped_transport() {
+    on_gui_thread(|| {
+        *playback_sessions() = None;
+        assert!(!playback_is_active());
+
+        let renderer = install_input_test_playback(false, false);
+        assert!(playback_is_active());
+
+        stop_input_test_playback(&renderer);
+        assert!(!playback_is_active());
+        let _ = playback_stop();
+    });
+}
+
+#[test]
+fn playback_idle_refresh_runs_only_on_active_to_idle_transition() {
+    on_gui_thread(|| {
+        fluid_setup::reset_visual_cache();
+        let _app = app::App::default();
+        let _window = build_window(&gui_test_catalog());
+        *playback_sessions() = None;
+        PLAYBACK_TIMER_WAS_ACTIVE.store(false, Ordering::SeqCst);
+
+        set_output("status_message", "first sentinel");
+        sync_playback_position();
+        assert_ne!(current_snapshot().status_message, "first sentinel");
+
+        PLAYBACK_TIMER_WAS_ACTIVE.store(true, Ordering::SeqCst);
+        sync_playback_position();
+        assert_eq!(current_snapshot().status_message, "first sentinel");
+
+        set_output("status_message", "second sentinel");
+        sync_playback_position();
+        assert_eq!(current_snapshot().status_message, "first sentinel");
+    });
+}
+
+#[test]
+fn armed_track_rec_led_blinks_during_idle_timer_ticks() {
+    on_gui_thread(|| {
+        fluid_setup::reset_visual_cache();
+        let _app = app::App::default();
+        let _window = build_window(&gui_test_catalog());
+        *playback_sessions() = None;
+        PLAYBACK_TIMER_WAS_ACTIVE.store(false, Ordering::SeqCst);
+        recorder::set_song("One", 48_000, 96_000, 1, 1, false);
+        apply_command(Command::Recorder(RecorderCommand::Arm(1, true)));
+
+        fluid_setup::set_recorder_blink_counter_for_test(0);
+        sync_playback_position();
+        assert!(!fluid_setup::led_visible("recorder_visual_recled_01"));
+
+        fluid_setup::set_recorder_blink_counter_for_test(8);
+        sync_playback_position();
+        assert!(fluid_setup::led_visible("recorder_visual_recled_01"));
+    });
+}
+
+#[test]
+fn lcd_timed_message_restores_during_idle_timer_ticks() {
+    on_gui_thread(|| {
+        fluid_setup::reset_visual_cache();
+        let _app = app::App::default();
+        let _window = build_window(&gui_test_catalog());
+        *playback_sessions() = None;
+        PLAYBACK_TIMER_WAS_ACTIVE.store(false, Ordering::SeqCst);
+        apply_command(Command::SelectTab(Tab::Recorder));
+        recorder::set_song("Timing", 48_000, 96_000, 1, 16, false);
+        let song_info = recorder_lcd_text();
+        fluid_setup::lcd_show_peak_mode(PeakMode::Momentary);
+        let message = recorder_lcd_text();
+        assert_ne!(message, song_info);
+
+        for _ in 0..29 {
+            sync_playback_position();
+        }
+        assert_eq!(recorder_lcd_text(), message);
+        sync_playback_position();
+        assert_eq!(recorder_lcd_text(), song_info);
+    });
+}
+
+#[test]
+fn idle_timer_decays_momentary_peak_holds() {
+    on_gui_thread(|| {
+        fluid_setup::reset_visual_cache();
+        let _app = app::App::default();
+        let _window = build_window(&gui_test_catalog());
+        *playback_sessions() = None;
+        PLAYBACK_TIMER_WAS_ACTIVE.store(false, Ordering::SeqCst);
+        apply_command(Command::Recorder(RecorderCommand::PeakMode));
+
+        let mut peaks = vec![0.0; MAX_TRACKS];
+        peaks[0] = 1.0;
+        fluid_setup::sync_recorder_meters(&peaks);
+        fluid_setup::sync_recorder_meters(&[]);
+        let led = || {
+            app::widget_from_id::<frame::Frame>("recorder_visual_meter_01_led10")
+                .unwrap()
+                .visible()
+        };
+        assert!(led());
+
+        for _ in 0..40 {
+            sync_playback_position();
+        }
+        assert!(!led());
+    });
+}
+
+#[test]
 fn recorder_solo_mute_buttons_toggle_and_sync_mixer() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
@@ -2713,6 +2860,7 @@ fn recorder_mode_buttons_use_uppercase_labels() {
         assert_eq!(layout.button_peakclear.label(), "PEAK\nCLEAR");
         assert_eq!(layout.button_autoinput.label(), "AUTO\nINPUT");
         assert_eq!(layout.button_allinput.label(), "ALL\nINPUT");
+        assert_eq!(layout.button_autorec.label(), "AUTO\nREC");
     });
 }
 

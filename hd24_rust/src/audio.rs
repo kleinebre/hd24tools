@@ -9,7 +9,8 @@ use crate::fst::{
 };
 use crate::mixer::MixerState;
 use crate::pcm::{
-    PcmError, convert_be_to_be, convert_be_to_le, decode_be_sample, encode_be_sample, sample_bytes,
+    PcmError, convert_be_to_be_into, convert_be_to_le_into, decode_be_sample, encode_be_sample,
+    sample_bytes,
 };
 use crate::progress::{TransferController, TransferProgress};
 use crate::sector::{SECTOR_SIZE, SectorSource};
@@ -198,6 +199,36 @@ pub struct SongAudio {
     block_bytes: usize,
     wamples_per_block: u32,
     logical_samples_per_block: u32,
+}
+
+/// Reusable storage for one raw audio block while extracting several tracks.
+pub struct AudioBlockCache {
+    index: Option<u32>,
+    data: Vec<u8>,
+}
+
+impl AudioBlockCache {
+    pub fn new(audio: &SongAudio) -> Self {
+        Self {
+            index: None,
+            data: vec![0u8; audio.block_bytes],
+        }
+    }
+
+    fn ensure(
+        &mut self,
+        audio: &SongAudio,
+        source: &mut impl SectorSource,
+        index: u32,
+    ) -> Result<(), AudioError> {
+        if self.index == Some(index) {
+            return Ok(());
+        }
+        self.index = None;
+        audio.read_block_into(source, index, &mut self.data)?;
+        self.index = Some(index);
+        Ok(())
+    }
 }
 
 impl SongAudio {
@@ -469,28 +500,16 @@ impl SongAudio {
         block_index: u32,
         track: u32,
     ) -> Result<Vec<u8>, AudioError> {
-        self.check_track(track)?;
-        let block = self.read_block(source, block_index)?;
-        let track_bytes = self.block_bytes / self.logical_channels as usize;
-        let track_offset = track as usize * track_bytes;
-        if self.chanmult == 1 {
-            return Ok(block[track_offset..track_offset + track_bytes].to_vec());
-        }
-
-        let half = track_bytes / 2;
-        let samples = half / self.bytes_per_sample;
-        let mut output = vec![0u8; track_bytes];
-        for sample in 0..samples {
-            let even_source = track_offset + sample * self.bytes_per_sample;
-            let even_target = sample * 2 * self.bytes_per_sample;
-            output[even_target..even_target + self.bytes_per_sample]
-                .copy_from_slice(&block[even_source..even_source + self.bytes_per_sample]);
-
-            let odd_source = even_source + half;
-            let odd_target = even_target + self.bytes_per_sample;
-            output[odd_target..odd_target + self.bytes_per_sample]
-                .copy_from_slice(&block[odd_source..odd_source + self.bytes_per_sample]);
-        }
+        let mut cache = AudioBlockCache::new(self);
+        cache.ensure(self, source, block_index)?;
+        let mut output = Vec::with_capacity(self.block_bytes / self.logical_channels as usize);
+        self.copy_track_wamples_from_block(
+            &cache.data,
+            track,
+            0,
+            self.wamples_per_block,
+            &mut output,
+        )?;
         Ok(output)
     }
 
@@ -501,6 +520,21 @@ impl SongAudio {
         start_wample: u32,
         count: u32,
     ) -> Result<Vec<u8>, AudioError> {
+        let mut cache = AudioBlockCache::new(self);
+        let mut output = Vec::new();
+        self.read_track_wamples_into(source, track, start_wample, count, &mut cache, &mut output)?;
+        Ok(output)
+    }
+
+    pub fn read_track_wamples_into(
+        &self,
+        source: &mut impl SectorSource,
+        track: u32,
+        start_wample: u32,
+        count: u32,
+        cache: &mut AudioBlockCache,
+        output: &mut Vec<u8>,
+    ) -> Result<(), AudioError> {
         self.check_track(track)?;
         if start_wample > self.song.wamples || count > self.song.wamples - start_wample {
             return Err(AudioError::RangeOutOfRange {
@@ -510,22 +544,84 @@ impl SongAudio {
             });
         }
 
-        let mut output =
-            Vec::with_capacity(count as usize * self.chanmult as usize * self.bytes_per_sample);
         let mut wample = start_wample;
         let mut remaining = count;
         while remaining > 0 {
             let block_index = wample / self.wamples_per_block;
             let within = wample % self.wamples_per_block;
             let take = remaining.min(self.wamples_per_block - within);
-            let block = self.read_track_block(source, block_index, track)?;
-            let start_byte = within as usize * self.chanmult as usize * self.bytes_per_sample;
-            let byte_count = take as usize * self.chanmult as usize * self.bytes_per_sample;
-            output.extend_from_slice(&block[start_byte..start_byte + byte_count]);
+            cache.ensure(self, source, block_index)?;
+            self.copy_track_wamples_from_block(&cache.data, track, within, take, output)?;
             wample += take;
             remaining -= take;
         }
-        Ok(output)
+        Ok(())
+    }
+
+    fn copy_track_wamples_from_block(
+        &self,
+        block: &[u8],
+        track: u32,
+        within: u32,
+        take: u32,
+        output: &mut Vec<u8>,
+    ) -> Result<(), AudioError> {
+        self.check_track(track)?;
+        let track_bytes = self.block_bytes / self.logical_channels as usize;
+        let track_offset = track as usize * track_bytes;
+        let start = within as usize * self.chanmult as usize * self.bytes_per_sample;
+        let byte_count = take as usize * self.chanmult as usize * self.bytes_per_sample;
+        if start
+            .checked_add(byte_count)
+            .is_none_or(|end| end > track_bytes)
+        {
+            return Err(AudioError::InvalidGeometry(
+                "sample range exceeds the track region",
+            ));
+        }
+        let region = block.get(track_offset..track_offset + track_bytes).ok_or(
+            AudioError::InvalidGeometry("audio block buffer is too small"),
+        )?;
+        output.resize(byte_count, 0);
+        if self.chanmult == 1 {
+            output.copy_from_slice(region.get(start..start + byte_count).ok_or(
+                AudioError::InvalidGeometry("audio block buffer is too small"),
+            )?);
+            return Ok(());
+        }
+
+        let half = track_bytes / 2;
+        for index in 0..take as usize {
+            let even_start = (within as usize + index) * self.bytes_per_sample;
+            let odd_start = half + even_start;
+            let target = index * 2 * self.bytes_per_sample;
+            let width = self.bytes_per_sample;
+            let even =
+                region
+                    .get(even_start..even_start + width)
+                    .ok_or(AudioError::InvalidGeometry(
+                        "audio block buffer is too small",
+                    ))?;
+            let odd =
+                region
+                    .get(odd_start..odd_start + width)
+                    .ok_or(AudioError::InvalidGeometry(
+                        "audio block buffer is too small",
+                    ))?;
+            output
+                .get_mut(target..target + width)
+                .ok_or(AudioError::InvalidGeometry(
+                    "sample range exceeds the track region",
+                ))?
+                .copy_from_slice(even);
+            output
+                .get_mut(target + width..target + 2 * width)
+                .ok_or(AudioError::InvalidGeometry(
+                    "sample range exceeds the track region",
+                ))?
+                .copy_from_slice(odd);
+        }
+        Ok(())
     }
 
     /// Write raw 24-bit sample values into one logical track.
@@ -736,6 +832,10 @@ impl SongAudio {
         let mut wav = AudioWriter::new(spec, writer)?;
         let mut mixer = mixer.clone();
         mixer.sample_rate = self.song.effective_sample_rate();
+        let mut cache = AudioBlockCache::new(self);
+        let mut track_chunks = vec![Vec::new(); self.logical_channels as usize];
+        let mut mixed = Vec::new();
+        let mut frame_samples = Vec::with_capacity(track_chunks.len());
         let mut done = 0;
         while done < count {
             monitor.check()?;
@@ -746,18 +846,19 @@ impl SongAudio {
                 .ok_or(AudioError::InvalidGeometry(
                     "mixdown sample count overflows",
                 ))?;
-            let mut track_chunks = Vec::with_capacity(self.logical_channels as usize);
-            for track in 0..self.logical_channels {
-                track_chunks.push(self.read_track_wamples(
+            mixed.resize(sample_count * 2, 0.0);
+            for (track, chunk) in track_chunks.iter_mut().enumerate() {
+                self.read_track_wamples_into(
                     source,
-                    track,
+                    track as u32,
                     start_wample + done,
                     take,
-                )?);
+                    &mut cache,
+                    chunk,
+                )?;
             }
-            let mut mixed = vec![0f32; sample_count * 2];
             for index in 0..sample_count {
-                let mut frame_samples = Vec::with_capacity(track_chunks.len());
+                frame_samples.clear();
                 for chunk in &track_chunks {
                     let offset = index * self.bytes_per_sample;
                     let bytes = chunk
@@ -791,12 +892,22 @@ impl SongAudio {
         output: &mut AudioWriter<W>,
         monitor: &mut TransferMonitor<'_>,
     ) -> Result<(), AudioError> {
+        let mut cache = AudioBlockCache::new(self);
+        let mut chunk = Vec::new();
+        let mut pcm = Vec::new();
         let mut done = 0;
         while done < range.count {
             monitor.check()?;
             let take = (range.count - done).min(self.wamples_per_block);
-            let chunk = self.read_track_wamples(source, track, range.start_wample + done, take)?;
-            let pcm = self.convert_chunk(&chunk, range.output_bits, container)?;
+            self.read_track_wamples_into(
+                source,
+                track,
+                range.start_wample + done,
+                take,
+                &mut cache,
+                &mut chunk,
+            )?;
+            self.convert_chunk_into(&chunk, range.output_bits, container, &mut pcm)?;
             output.write_pcm(&pcm)?;
             let bytes = u64::from(take)
                 .saturating_mul(u64::from(self.chanmult))
@@ -818,6 +929,10 @@ impl SongAudio {
     ) -> Result<(), AudioError> {
         let width = sample_bytes(range.output_bits)
             .ok_or(AudioError::UnsupportedBitDepth(range.output_bits as u8))?;
+        let mut cache = AudioBlockCache::new(self);
+        let mut chunk = Vec::new();
+        let mut pcm_tracks = vec![Vec::new(); tracks.len()];
+        let mut interleaved = Vec::new();
         let mut done = 0;
         while done < range.count {
             monitor.check()?;
@@ -828,20 +943,36 @@ impl SongAudio {
                 .ok_or(AudioError::InvalidGeometry(
                     "interleaved sample count overflows",
                 ))?;
-            let mut pcm_tracks = Vec::with_capacity(tracks.len());
-            for &track in tracks {
-                let chunk =
-                    self.read_track_wamples(source, track, range.start_wample + done, take)?;
-                pcm_tracks.push(self.convert_chunk(&chunk, range.output_bits, container)?);
+            for (index, &track) in tracks.iter().enumerate() {
+                self.read_track_wamples_into(
+                    source,
+                    track,
+                    range.start_wample + done,
+                    take,
+                    &mut cache,
+                    &mut chunk,
+                )?;
+                let pcm = &mut pcm_tracks[index];
+                self.convert_chunk_into(&chunk, range.output_bits, container, pcm)?;
             }
-            let mut interleaved = Vec::with_capacity(sample_count * tracks.len() * width);
+            let byte_count = sample_count
+                .checked_mul(tracks.len())
+                .and_then(|count| count.checked_mul(width))
+                .ok_or(AudioError::InvalidGeometry(
+                    "interleaved buffer size overflows",
+                ))?;
+            interleaved.resize(byte_count, 0);
             for sample in 0..sample_count {
                 let offset = sample * width;
-                for pcm in &pcm_tracks {
+                for (track, pcm) in pcm_tracks.iter().enumerate() {
                     let bytes = pcm
                         .get(offset..offset + width)
                         .ok_or(AudioError::InvalidGeometry("track chunk is truncated"))?;
-                    interleaved.extend_from_slice(bytes);
+                    let target = (sample * tracks.len() + track) * width;
+                    let slot = interleaved.get_mut(target..target + width).ok_or(
+                        AudioError::InvalidGeometry("interleaved buffer is truncated"),
+                    )?;
+                    slot.copy_from_slice(bytes);
                 }
             }
             output.write_pcm(&interleaved)?;
@@ -855,15 +986,26 @@ impl SongAudio {
         Ok(())
     }
 
-    fn convert_chunk(
+    fn convert_chunk_into(
         &self,
         chunk: &[u8],
         output_bits: u16,
         container: AudioContainer,
-    ) -> Result<Vec<u8>, AudioError> {
+        output: &mut Vec<u8>,
+    ) -> Result<(), AudioError> {
         match container {
-            AudioContainer::Wav => Ok(convert_be_to_le(chunk, self.bits_per_sample, output_bits)?),
-            AudioContainer::Aiff => Ok(convert_be_to_be(chunk, self.bits_per_sample, output_bits)?),
+            AudioContainer::Wav => Ok(convert_be_to_le_into(
+                chunk,
+                self.bits_per_sample,
+                output_bits,
+                output,
+            )?),
+            AudioContainer::Aiff => Ok(convert_be_to_be_into(
+                chunk,
+                self.bits_per_sample,
+                output_bits,
+                output,
+            )?),
         }
     }
 

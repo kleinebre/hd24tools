@@ -229,11 +229,20 @@ impl<W: Write + Seek> WavWriter<W> {
         if !frames.len().is_multiple_of(usize::from(self.channels)) {
             return Err(invalid_input("float frames are not frame aligned"));
         }
-        let mut bytes = Vec::with_capacity(frames.len() * 4);
-        for frame in frames {
-            bytes.extend_from_slice(&frame.to_le_bytes());
+        let byte_count = frames
+            .len()
+            .checked_mul(4)
+            .ok_or_else(|| invalid_input("float frame buffer is too large"))?;
+        let data_bytes = self.prepare_write(byte_count)?;
+        let mut scratch = [0u8; 4096];
+        for chunk in frames.chunks(scratch.len() / 4) {
+            for (target, value) in scratch.as_chunks_mut::<4>().0.iter_mut().zip(chunk) {
+                target.copy_from_slice(&value.to_le_bytes());
+            }
+            self.writer.write_all(&scratch[..chunk.len() * 4])?;
         }
-        self.write_bytes(&bytes)
+        self.data_bytes = data_bytes;
+        Ok(())
     }
 
     pub fn finish(mut self) -> io::Result<W> {
@@ -286,19 +295,24 @@ impl<W: Write + Seek> WavWriter<W> {
         if data.is_empty() {
             return Ok(());
         }
-        if !data.len().is_multiple_of(usize::from(self.block_align)) {
+        let data_bytes = self.prepare_write(data.len())?;
+        self.writer.write_all(data)?;
+        self.data_bytes = data_bytes;
+        Ok(())
+    }
+
+    fn prepare_write(&self, byte_count: usize) -> io::Result<u64> {
+        if !byte_count.is_multiple_of(usize::from(self.block_align)) {
             return Err(invalid_input("audio data is not frame aligned"));
         }
         let data_bytes = self
             .data_bytes
-            .checked_add(data.len() as u64)
+            .checked_add(byte_count as u64)
             .ok_or_else(|| invalid_input("WAV data size overflows"))?;
         if data_bytes > u64::from(u32::MAX) - 36 {
             return Err(invalid_input("WAV data exceeds the 4 GiB RIFF limit"));
         }
-        self.writer.write_all(data)?;
-        self.data_bytes = data_bytes;
-        Ok(())
+        Ok(data_bytes)
     }
 
     fn write_header(&mut self, data_bytes: u64) -> io::Result<()> {

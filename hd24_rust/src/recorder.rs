@@ -58,6 +58,8 @@ pub struct RecorderState {
     /// Wample just past the loop.
     pub loop_end: u32,
     pub auto_input: bool,
+    /// AUTO REC toggle state. Punch-in behaviour is not wired up yet.
+    pub auto_rec: bool,
     pub all_input: bool,
     /// Number of logical tracks in the selected song.
     pub logical_channels: usize,
@@ -79,6 +81,7 @@ impl RecorderState {
             loop_start: 0,
             loop_end: sample_rate,
             auto_input: false,
+            auto_rec: false,
             all_input: false,
             logical_channels: tracks,
             armed: vec![false; tracks],
@@ -222,6 +225,15 @@ impl RecorderState {
     pub fn toggle_auto_input(&mut self) -> bool {
         self.auto_input = !self.auto_input;
         self.auto_input
+    }
+
+    pub fn set_auto_rec(&mut self, enabled: bool) {
+        self.auto_rec = enabled;
+    }
+
+    pub fn toggle_auto_rec(&mut self) -> bool {
+        self.auto_rec = !self.auto_rec;
+        self.auto_rec
     }
 
     pub fn set_all_input(&mut self, enabled: bool) {

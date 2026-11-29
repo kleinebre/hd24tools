@@ -375,6 +375,14 @@ fn parses_recorder_commands() {
         Command::Recorder(RecorderCommand::AllInput(false))
     );
     assert_eq!(
+        parse_command("rec-auto-rec on").unwrap(),
+        Command::Recorder(RecorderCommand::AutoRec(true))
+    );
+    assert_eq!(
+        parse_command("rec-auto-rec off").unwrap(),
+        Command::Recorder(RecorderCommand::AutoRec(false))
+    );
+    assert_eq!(
         parse_command("rec-rew").unwrap(),
         Command::Recorder(RecorderCommand::Rewind)
     );
@@ -442,6 +450,8 @@ fn parses_recorder_commands() {
     assert!(parse_command("rec-jog 1 2").is_err());
     assert!(parse_command("rec-auto-input maybe").is_err());
     assert!(parse_command("rec-all-input maybe").is_err());
+    assert!(parse_command("rec-auto-rec maybe").is_err());
+    assert!(parse_command("rec-auto-rec 1 2").is_err());
     assert!(parse_command("rec-rew 1").is_err());
     assert!(parse_command("rec-ffwd 1").is_err());
     assert!(parse_command("rec-setloc maybe").is_err());
@@ -535,6 +545,7 @@ fn snapshot_renders_none_and_values() {
     assert!(text.contains("loop_enabled=false"));
     assert!(text.contains("set_locate=false"));
     assert!(text.contains("auto_input=false"));
+    assert!(text.contains("auto_rec=false"));
     assert!(text.contains("all_input=false"));
     assert!(text.contains("selected_channel=0"));
 

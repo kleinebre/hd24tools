@@ -148,13 +148,21 @@ mod jack {
             0
         }
 
-        fn render_jack(&mut self, request: &JackRenderRequest, outputs: &mut [Vec<f32>]) -> usize {
+        fn render_jack(
+            &mut self,
+            request: &JackRenderRequest,
+            outputs: &mut [&mut [f32]],
+        ) -> usize {
             let snapshot = RequestSnapshot {
                 frames: request.frames,
                 transport_frame: request.transport_frame,
                 playing: request.playing,
                 all_input: request.all_input,
-                inputs: request.inputs.to_vec(),
+                inputs: request
+                    .inputs
+                    .iter()
+                    .map(|buffer| buffer.to_vec())
+                    .collect(),
             };
             self.requests.lock().unwrap().push(snapshot);
             for (index, buffer) in outputs.iter_mut().enumerate() {

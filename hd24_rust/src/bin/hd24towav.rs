@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use hd24_rust::{
     DriveInfo, OpenMode, ProjectInfo, SongAudio, SongEntry, Superblock, WordSwapSource,
-    convert_be_to_le, open_sector_source,
+    convert_be_to_le_into, open_sector_source,
 };
 
 const USAGE: &str = "\
@@ -97,6 +97,7 @@ fn convert_raw(input: &Path, output: &Path, rate: u32, bits: u16) -> Result<u64,
 
     let mut buffer = vec![0u8; 3 * 4096];
     let mut pending = Vec::new();
+    let mut pcm = Vec::new();
     let mut frames = 0u64;
     loop {
         let read = reader
@@ -110,7 +111,7 @@ fn convert_raw(input: &Path, output: &Path, rate: u32, bits: u16) -> Result<u64,
         if complete == 0 {
             continue;
         }
-        let pcm = convert_be_to_le(&pending[..complete], 24, bits)
+        convert_be_to_le_into(&pending[..complete], 24, bits, &mut pcm)
             .map_err(|error| format!("Cannot convert {}: {error}", input.display()))?;
         wav.write_pcm(&pcm)
             .map_err(|error| format!("Cannot write {}: {error}", output.display()))?;

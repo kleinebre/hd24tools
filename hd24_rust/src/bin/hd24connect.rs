@@ -36,7 +36,7 @@ use std::env;
 use std::ffi::CStr;
 use std::path::{Path, PathBuf};
 use std::process::Command as ProcessCommand;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -106,6 +106,7 @@ const SPLIT_LABELS: [&str; 7] = [
 ];
 const USER_SPLIT_INDEX: i32 = 6;
 static PRINT_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+static PLAYBACK_TIMER_WAS_ACTIVE: AtomicBool = AtomicBool::new(false);
 const REPORT_BUG_TEXT: &str = "\
 No warranty of any kind is given on this program.\n\n\
 However, if you find any defects or faults in it, they\n\
@@ -464,6 +465,11 @@ fn playback_is_playing() -> bool {
     renderer.recorder().transport == TransportState::Playing
 }
 
+fn playback_is_active() -> bool {
+    playback_is_running()
+        && playback_renderer_state().is_some_and(|state| state.transport != TransportState::Stopped)
+}
+
 fn stop_renderer(session: &PlaybackSession) {
     let Ok(mut renderer) = renderer_lock(session) else {
         return;
@@ -678,6 +684,7 @@ fn renderer_state_from_ui(renderer: &PlaybackRenderer) -> hd24_rust::RecorderSta
     state.selected_track = ui.selected_track.min(state.armed.len().saturating_sub(1));
     state.transport = ui.transport;
     state.auto_input = ui.auto_input;
+    state.auto_rec = ui.auto_rec;
     state.all_input = ui.all_input;
     if state.loop_start >= state.loop_end {
         state.loop_enabled = false;
@@ -873,47 +880,49 @@ fn playback_channel_peaks() -> Vec<f32> {
 }
 
 fn sync_playback_position() {
-    if !playback_is_running() {
-        if playback_sessions().is_some() {
-            let _ = playback_stop();
+    let running = playback_is_running();
+    let active = playback_is_active();
+    let was_active = PLAYBACK_TIMER_WAS_ACTIVE.swap(active, Ordering::SeqCst);
+
+    if !active {
+        fluid_setup::tick_recorder_indicators();
+        let stale_session = playback_sessions().is_some() && !running;
+        if !was_active && !stale_session {
+            return;
         }
-        recorder::stop();
-        recorder::refresh();
-        fluid_setup::sync_recorder_meters(&[]);
-        fluid_setup::sync_copy_track_leds(&[]);
-        fluid_setup::sync_mixer_channel_meters(&[]);
-        fluid_setup::sync_mixer_master_meters([0.0, 0.0]);
-        update_snapshot();
+        idle_playback_cleanup();
         return;
     }
+
     let peaks = playback_meter_peaks();
     let master = playback_master_peaks();
     let channel_peaks = playback_channel_peaks();
     let Some(state) = playback_renderer_state() else {
-        recorder::refresh();
-        fluid_setup::sync_recorder_meters(&[]);
-        fluid_setup::sync_copy_track_leds(&[]);
-        fluid_setup::sync_mixer_channel_meters(&[]);
-        fluid_setup::sync_mixer_master_meters([0.0, 0.0]);
-        update_snapshot();
+        idle_playback_cleanup();
         return;
     };
-    let stopped = state.transport == TransportState::Stopped;
-    if stopped {
+    recorder::apply_state(state);
+    let mut display_channel_peaks = channel_peaks;
+    if display_channel_peaks.is_empty() && !peaks.is_empty() {
+        // Fallback for older renderer states: show input track peaks on mixer strips.
+        display_channel_peaks = peaks.to_vec();
+    }
+    fluid_setup::sync_recorder_meters(&peaks);
+    fluid_setup::sync_copy_track_leds(&peaks);
+    fluid_setup::sync_mixer_channel_meters(&display_channel_peaks);
+    fluid_setup::sync_mixer_master_meters(master);
+    update_snapshot();
+}
+
+fn idle_playback_cleanup() {
+    if playback_sessions().is_some() {
         let _ = playback_stop();
     }
-    recorder::apply_state(state);
-    let display_peaks: &[f32] = if stopped { &[] } else { &peaks };
-    let display_master = if stopped { [0.0, 0.0] } else { master };
-    let mut display_channel_peaks: Vec<f32> = if stopped { Vec::new() } else { channel_peaks };
-    if display_channel_peaks.is_empty() && !display_peaks.is_empty() {
-        // Fallback for older renderer states: show input track peaks on mixer strips.
-        display_channel_peaks = display_peaks.to_vec();
-    }
-    fluid_setup::sync_recorder_meters(display_peaks);
-    fluid_setup::sync_copy_track_leds(display_peaks);
-    fluid_setup::sync_mixer_channel_meters(&display_channel_peaks);
-    fluid_setup::sync_mixer_master_meters(display_master);
+    recorder::stop();
+    fluid_setup::sync_recorder_meters(&[]);
+    fluid_setup::sync_copy_track_leds(&[]);
+    fluid_setup::sync_mixer_channel_meters(&[]);
+    fluid_setup::sync_mixer_master_meters([0.0, 0.0]);
     update_snapshot();
 }
 
@@ -5040,6 +5049,7 @@ fn apply_recorder_command(command: RecorderCommand) {
         RecorderCommand::AutoInput(enabled) => {
             apply_input_monitoring(recorder::set_auto_input, enabled)
         }
+        RecorderCommand::AutoRec(enabled) => recorder::set_auto_rec(enabled),
         RecorderCommand::AllInput(enabled) => {
             apply_input_monitoring(recorder::set_all_input, enabled)
         }
@@ -5198,6 +5208,7 @@ fn snapshot_from_widgets() -> Snapshot {
         loop_enabled: recorder::loop_enabled(),
         set_locate: recorder::set_locate_mode_active(),
         auto_input: recorder::auto_input(),
+        auto_rec: recorder::auto_rec(),
         all_input: recorder::all_input(),
         peak_mode: recorder::peak_mode(),
         peak_track_mode: recorder::peak_track_mode(0),

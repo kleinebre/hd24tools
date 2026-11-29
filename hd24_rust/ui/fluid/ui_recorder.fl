@@ -1421,6 +1421,13 @@ INPUT}
         tooltip arm xywh {110 375 45 30} type Toggle color 8 selection_color 59 labelfont 1 labelsize 10 labelcolor 7
         
       }
+      Fl_Button button_autorec {
+        label {AUTO
+REC}
+        
+        tooltip arm xywh {200 375 45 30} type Toggle color 8 selection_color 59 labelfont 1 labelsize 10 labelcolor 7
+        
+      }
       Fl_Button button_allinput {
         label {ALL
 INPUT}

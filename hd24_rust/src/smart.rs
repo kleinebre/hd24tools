@@ -126,8 +126,14 @@ impl SmartSectorSource {
             .open(path)?;
 
         file.write_all(&header.serialize())?;
-        let zero_table = vec![0u8; allocation_sectors as usize * SECTOR_SIZE];
-        file.write_all(&zero_table)?;
+        let zero_bytes = allocation_sectors as usize * SECTOR_SIZE;
+        let zeros = vec![0u8; zero_bytes.min(64 * 1024)];
+        if !zeros.is_empty() {
+            for offset in (0..zero_bytes).step_by(zeros.len()) {
+                let length = (zero_bytes - offset).min(zeros.len());
+                file.write_all(&zeros[..length])?;
+            }
+        }
         file.flush()?;
 
         let mut source = Self {

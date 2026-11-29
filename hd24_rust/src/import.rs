@@ -384,6 +384,18 @@ pub fn import_wav_to_track_on_source_with_warnings<S: SectorSource>(
         return Err(ImportError::ReadOnly);
     }
     let input = read_pcm_input_file(&options.source)?;
+    import_pcm_input_on_source(source, options, input, warning)
+}
+
+fn import_pcm_input_on_source<S: SectorSource>(
+    source: &mut WordSwapSource<S>,
+    options: &ImportWavOptions,
+    input: PcmInput,
+    warning: Option<&dyn Fn(&ImportWarning) -> bool>,
+) -> Result<u32, ImportError> {
+    if !source.is_writable() {
+        return Err(ImportError::ReadOnly);
+    }
     let song = locate_song(source, options.project_index, options.song_index)?;
     let chanmult = validate_import(&song.song, &input, options)?;
     let mut warnings = Vec::new();
@@ -396,7 +408,7 @@ pub fn import_wav_to_track_on_source_with_warnings<S: SectorSource>(
         &song.song.name(),
         options.source_channel,
     )?;
-    let mono = mono_samples(&input, options.source_channel)?;
+    let mono = mono_samples(input, options.source_channel)?;
     let (samples, required) = pad_to_wamples(mono, chanmult)?;
     write_samples(source, options, &samples, required)
 }
@@ -507,18 +519,31 @@ pub fn stripe_smpte_track_on_source<S: SectorSource>(
             "song channel multiplier must be one or two",
         ));
     }
-    let count = u64::from(located.song.wamples) * u64::from(chanmult);
-    let count = usize::try_from(count)
-        .map_err(|_| ImportError::InvalidMetadata("SMPTE stripe length overflows"))?;
-    let generator = LtcGenerator::new(located.song.sample_rate, FrameRate::Fps30)
+    let mut generator = LtcGenerator::new(located.song.sample_rate, FrameRate::Fps30)
         .map_err(|_| ImportError::InvalidMetadata("song has an invalid sample rate"))?;
-    let samples: Vec<i32> = generator.take(count).collect();
     let audio = SongAudio::new(
         located.superblock,
         located.song.clone(),
         located.allocation.clone(),
     )?;
-    audio.write_track_wamples(source.inner_mut(), track, 0, &samples)?;
+    let mut samples = Vec::new();
+    let mut done = 0;
+    while done < located.song.wamples {
+        let take = (located.song.wamples - done).min(audio.wamples_per_block());
+        let sample_count = usize::try_from(take)
+            .ok()
+            .and_then(|value| value.checked_mul(chanmult as usize))
+            .ok_or(ImportError::InvalidMetadata(
+                "SMPTE stripe length overflows",
+            ))?;
+        samples.clear();
+        samples.extend(generator.by_ref().take(sample_count));
+        if samples.len() != sample_count {
+            return Err(ImportError::InvalidMetadata("SMPTE generator ended early"));
+        }
+        audio.write_track_wamples(source.inner_mut(), track, done, &samples)?;
+        done += take;
+    }
     Ok(())
 }
 
@@ -584,13 +609,19 @@ fn validate_import(
     Ok(chanmult)
 }
 
-fn mono_samples(input: &PcmInput, channel: Option<u16>) -> Result<Vec<i32>, ImportError> {
+fn mono_samples(input: PcmInput, channel: Option<u16>) -> Result<Vec<i32>, ImportError> {
     let channels = usize::from(input.channels);
     if let Some(channel) = channel {
-        return select_channel(input, channels, channel);
+        return select_channel(&input, channels, channel);
+    }
+    if channels == 0 {
+        return Err(ImportError::InvalidMetadata("input has no channels"));
     }
     if !input.samples.len().is_multiple_of(channels) {
         return Err(ImportError::InvalidMetadata("input frames are incomplete"));
+    }
+    if channels == 1 {
+        return Ok(input.samples);
     }
     Ok(input
         .samples

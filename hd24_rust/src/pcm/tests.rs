@@ -100,6 +100,36 @@ fn converts_between_big_endian_sample_widths() {
 }
 
 #[test]
+fn converts_into_a_reusable_output_buffer() {
+    let input = [0x12, 0x34, 0x56, 0xff, 0xff, 0xff];
+    let mut output = vec![0xaa; 16];
+    convert_be_to_le_into(&input, 24, 24, &mut output).unwrap();
+    assert_eq!(output, [0x56, 0x34, 0x12, 0xff, 0xff, 0xff]);
+    let capacity = output.capacity();
+
+    convert_be_to_be_into(&input, 24, 24, &mut output).unwrap();
+
+    assert_eq!(output, input);
+    assert_eq!(output.len(), input.len());
+    assert_eq!(output.capacity(), capacity);
+}
+
+#[test]
+fn conversion_into_rejects_bad_input_without_changing_output() {
+    let mut output = vec![0xaa; 6];
+    assert!(matches!(
+        convert_be_to_le_into(&[0, 0], 24, 24, &mut output),
+        Err(PcmError::NotSampleAligned { .. })
+    ));
+    assert_eq!(output, [0xaa; 6]);
+    assert!(matches!(
+        convert_be_to_le_into(&[0, 0, 0], 24, 8, &mut output),
+        Err(PcmError::UnsupportedBits(8))
+    ));
+    assert_eq!(output, [0xaa; 6]);
+}
+
+#[test]
 fn rejects_misaligned_and_unsupported_input() {
     assert!(matches!(
         convert_be_to_le(&[0, 0], 24, 24),

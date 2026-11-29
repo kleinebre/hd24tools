@@ -908,6 +908,10 @@ fn setup_recorder_layout(layout: &mut fluid_ui::RecorderLayout) {
             widget.value(),
         )));
     });
+    set_id(&mut layout.button_autorec, "recorder_visual_auto_rec");
+    layout.button_autorec.set_callback(|widget| {
+        send_command(Command::Recorder(RecorderCommand::AutoRec(widget.value())));
+    });
     set_id(&mut layout.button_allinput, "recorder_visual_all_input");
     layout.button_allinput.set_callback(|widget| {
         send_command(Command::Recorder(RecorderCommand::AllInput(widget.value())));
@@ -2067,6 +2071,21 @@ fn sync_transport_images(state: &hd24_rust::RecorderState) {
     set_visual_gif::<button::RepeatButton>("recorder_visual_ffwd", "button_ffwd.gif");
 }
 
+pub fn tick_recorder_indicators() {
+    lcd_tick();
+    if recorder::peak_hold_decay_pending() {
+        sync_recorder_meters(&[]);
+    }
+    let blink_counter = next_recorder_blink_counter();
+    let state = recorder::state();
+    for (index, armed) in state.armed.iter().enumerate() {
+        set_led_visible(
+            &format!("recorder_visual_recled_{:02}", index + 1),
+            *armed && blink_counter >= RECORDER_BLINK_ON,
+        );
+    }
+}
+
 pub fn sync_recorder() {
     lcd_tick();
     let state = recorder::state();
@@ -2097,6 +2116,7 @@ pub fn sync_recorder() {
         );
     }
     set_visual_button("recorder_visual_auto_input", state.auto_input);
+    set_visual_button("recorder_visual_auto_rec", state.auto_rec);
     set_visual_button("recorder_visual_all_input", state.all_input);
     set_visual_button("recorder_visual_loopmode", state.loop_enabled);
     set_state_gif::<button::Button>(

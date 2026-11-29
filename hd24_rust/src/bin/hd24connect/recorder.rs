@@ -548,6 +548,15 @@ pub fn auto_input() -> bool {
     recorder().auto_input
 }
 
+pub fn set_auto_rec(enabled: bool) {
+    recorder().set_auto_rec(enabled);
+    refresh();
+}
+
+pub fn auto_rec() -> bool {
+    recorder().auto_rec
+}
+
 pub fn set_all_input(enabled: bool) {
     recorder().set_all_input(enabled);
     refresh();
@@ -590,6 +599,13 @@ pub fn peak_track_mode(track: usize) -> PeakMode {
         .tracks
         .get(track)
         .map_or(PeakMode::default(), |value| value.mode)
+}
+
+pub fn peak_hold_decay_pending() -> bool {
+    peak_state()
+        .tracks
+        .iter()
+        .any(|track| track.level > 0 && track.mode != PeakMode::Continuous)
 }
 
 pub fn cycle_peak_mode() -> PeakMode {

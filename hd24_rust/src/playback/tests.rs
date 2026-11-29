@@ -725,7 +725,7 @@ mod jack_render {
         transport_frame: u32,
         playing: bool,
         all_input: bool,
-        inputs: &'a [Vec<f32>],
+        inputs: &'a [&'a [f32]],
     ) -> JackRenderRequest<'a> {
         JackRenderRequest {
             frames,
@@ -740,15 +740,29 @@ mod jack_render {
         vec![vec![0.0; frames]; JACK_OUTPUT_COUNT]
     }
 
+    fn input_views(buffers: &[Vec<f32>]) -> Vec<&[f32]> {
+        buffers.iter().map(Vec::as_slice).collect()
+    }
+
+    fn render(
+        renderer: &mut PlaybackRenderer,
+        request: &JackRenderRequest,
+        outputs: &mut [Vec<f32>],
+    ) -> usize {
+        let mut views: Vec<&mut [f32]> = outputs.iter_mut().map(Vec::as_mut_slice).collect();
+        renderer.render_jack(request, &mut views)
+    }
+
     #[test]
     fn renders_dry_tracks_and_master() {
         let sample = 4_194_304;
         let mut renderer = renderer(vec![sample], 1);
-        let inputs = vec![vec![0.25; 1]; JACK_TRACK_PORTS];
+        let input_data = vec![vec![0.25; 1]; JACK_TRACK_PORTS];
+        let inputs = input_views(&input_data);
         let mut rendered = outputs(1);
         let request = request(1, 0, true, false, &inputs);
 
-        let frames = renderer.render_jack(&request, &mut rendered);
+        let frames = render(&mut renderer, &request, &mut rendered);
 
         assert_eq!(frames, 1);
         assert!((rendered[0][0] - 0.5).abs() < 0.0001);
@@ -771,11 +785,12 @@ mod jack_render {
     #[test]
     fn monitors_inputs_when_all_input_is_enabled() {
         let mut renderer = renderer(vec![4_194_304], 1);
-        let inputs = vec![vec![0.25; 1]; JACK_TRACK_PORTS];
+        let input_data = vec![vec![0.25; 1]; JACK_TRACK_PORTS];
+        let inputs = input_views(&input_data);
         let mut rendered = outputs(1);
         let request = request(1, 0, true, true, &inputs);
 
-        renderer.render_jack(&request, &mut rendered);
+        render(&mut renderer, &request, &mut rendered);
 
         assert!((rendered[0][0] - 0.25).abs() < 0.0001);
         assert!((rendered[JACK_TRACK_PORTS][0] - 0.125).abs() < 0.0001);
@@ -785,11 +800,12 @@ mod jack_render {
     #[test]
     fn renders_silence_when_transport_is_stopped() {
         let mut renderer = renderer(vec![4_194_304], 1);
-        let inputs = vec![vec![0.25; 2]; JACK_TRACK_PORTS];
+        let input_data = vec![vec![0.25; 2]; JACK_TRACK_PORTS];
+        let inputs = input_views(&input_data);
         let mut rendered = outputs(2);
         let request = request(2, 0, false, false, &inputs);
 
-        let frames = renderer.render_jack(&request, &mut rendered);
+        let frames = render(&mut renderer, &request, &mut rendered);
 
         assert_eq!(frames, 0);
         assert!(
@@ -805,11 +821,12 @@ mod jack_render {
     fn follows_jack_transport_position() {
         let samples = vec![4_194_304; 4];
         let mut renderer = renderer(samples, 1);
-        let inputs = vec![vec![0.0; 1]; JACK_TRACK_PORTS];
+        let input_data = vec![vec![0.0; 1]; JACK_TRACK_PORTS];
+        let inputs = input_views(&input_data);
         let mut rendered = outputs(1);
         let request = request(1, 2, true, false, &inputs);
 
-        renderer.render_jack(&request, &mut rendered);
+        render(&mut renderer, &request, &mut rendered);
 
         assert_eq!(renderer.recorder().position_wample, 3);
         assert!((rendered[0][0] - 0.5).abs() < 0.0001);
@@ -818,11 +835,12 @@ mod jack_render {
     #[test]
     fn idle_renderer_outputs_silence() {
         let mut renderer = PlaybackRenderer::idle();
-        let inputs = vec![vec![0.0; 4]; JACK_TRACK_PORTS];
+        let input_data = vec![vec![0.0; 4]; JACK_TRACK_PORTS];
+        let inputs = input_views(&input_data);
         let mut rendered = vec![vec![1.0; 4]; JACK_OUTPUT_COUNT];
         let request = request(4, 0, true, false, &inputs);
 
-        let frames = renderer.render_jack(&request, &mut rendered);
+        let frames = render(&mut renderer, &request, &mut rendered);
 
         assert_eq!(frames, 4);
         assert!(
