@@ -119,6 +119,11 @@ Canonical names follow `<format>_<bits>_<channels>`: `wav_16_mono`,
 | `rec-arm-range <start> <end> <bool>` | Arm or clear the inclusive one-based track range. |
 | `rec-jog <delta>` | Seek by `300 * delta` wamples; negative values move left. |
 | `rec-auto-input <bool>` | Enable automatic input monitoring while playing. |
+| `rec-auto-rec <bool>` | Set the AUTO REC toggle (state only today; realtime punch behavior is planned). |
+| `rec-record <bool>` | Planned: set the REC button state; the recorder interprets punch semantics. |
+| `rec-rehearse <bool>` | Planned: enable rehearsal monitoring without writing audio. |
+| `rec-punch <bool>` | Planned: enable the punch gate used with Auto Rec. |
+| `rec-route <l-odd-r-even\|r-odd-l-even>` | Planned: choose stereo input routing. |
 | `rec-all-input <bool>` | Enable input monitoring on every track. |
 | `rec-peakmode` | Cycle peak hold: `no-hold`, `momentary`, `continuous`. |
 | `rec-peakclear` | Clear held peaks. Preserves the C++ mode-counter quirk. |
@@ -156,6 +161,7 @@ position_wample=65024
 loop_enabled=false
 set_locate=false
 auto_input=false
+auto_rec=false
 all_input=false
 peak_mode=no-hold
 peak_track_mode=no-hold
@@ -210,9 +216,10 @@ Commands update the shared state and then refresh the generated widgets:
   writes the current playhead into the selected song's locate point when SET LOC
   is active, then clears the mode. Without SET LOC it seeks to the stored point.
   The generated SET LOC, loop, punch and rewind/fast-forward buttons use the
-  same commands. The REHEARSE and REC button callbacks are intentionally inert,
-  matching the current C++ handlers until realtime recording is ported. The REC
-  toggle still changes only its own value and artwork, and sync preserves it.
+  same commands. The REHEARSE and REC button callbacks are intentionally inert
+  today. The planned realtime recording design wires both through the shared
+  command enum so GUI clicks and socket commands take the same path; the REC
+  toggle currently changes only its own value and artwork, and sync preserves it.
 - `rec-arm`, `rec-arm-toggle`, `rec-arm-all` and `rec-arm-range` update arm
   buttons and record LEDs; arming does not change the REC button, matching C++. Only the
   logical tracks in the selected song can be armed. The arm dot arms all logical
@@ -240,7 +247,10 @@ Commands update the shared state and then refresh the generated widgets:
   show input unless `rec-auto-input` is active during playback; unarmed tracks
   show input only when `rec-auto-input` is off. Both flags are copied to the live
   renderer on playback start and on every change, so they stay set during
-  playback and `rec-all-input` drives JACK all-input monitoring.
+   playback and `rec-all-input` drives JACK all-input monitoring.
+- `rec-auto-rec` only changes the on/off button state and the `auto_rec`
+   snapshot value today. The planned realtime recording design adds punch gating,
+   manual REC punch in/out, rehearsal and stereo routing.
 - `rec-peakmode` applies the mode to all tracks and briefly replaces the LCD
   song info with the C++ "No", "Momentary" or "Continuous" peak-hold message;
   the song info returns after 30 recorder polls. Held peaks light only the top
@@ -266,3 +276,24 @@ Commands update the shared state and then refresh the generated widgets:
 
 This mirrors the C++ behavior without requiring a direct widget callback from
 the socket thread.
+
+## Planned realtime recording API (design only)
+
+The following commands are part of the `features/realtime_recording.md` design;
+they are not implemented yet.
+
+- `rec-record <on|off>` sets the REC button state in the model. The recorder, not
+  the socket layer, interprets the state as record-ready, punch in or punch out.
+  GUI clicks must enqueue the same command.
+- `rec-auto-rec <on|off>` enables automatic punch between the stored Punch In and
+  Punch Out locate points. Manual/rehearse punches may update those points; auto
+  punches leave them unchanged.
+- `rec-rehearse <on|off>` enables monitor-only punch behavior without writing
+  audio.
+- `rec-punch <on|off>` enables the punch gate used with Auto Rec.
+- `rec-route <l-odd-r-even|r-odd-l-even>` selects which input feeds odd and even
+  physical tracks.
+- Planned snapshot fields: `record`, `record_ready`, `recording`, `rehearse`,
+  `punch`, `punch_in`, `punch_out`, `routing`, and the armed-track list.
+- Track-slip edits are rejected while a take is active. REC events carry an exact
+  buffer-relative sample offset, and STOP is the admin commit barrier.
