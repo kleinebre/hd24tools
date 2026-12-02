@@ -40,10 +40,6 @@ SMPTEgenerator::SMPTEgenerator(__uint32 p_samplerate)
 
 SMPTEgenerator::~SMPTEgenerator()
 {
-	if (this==NULL)
-	{
-		return;
-	}
 	if (smpteword==NULL)
 	{
 		return;
@@ -74,7 +70,7 @@ void SMPTEgenerator::setframerate(__uint32 p_framerate)
 void SMPTEgenerator::fillword(int hour,int minute,int second,int frame)
 {
 #if (SMPTE_DEBUG==1)
-	cout << "fill word for " 
+	cout << "fill word for "
 	<< hour << ":" << minute << ":" << second <<"."<<frame << endl;
 #endif
 	int frameunits=(frame%10);
@@ -119,7 +115,7 @@ void SMPTEgenerator::fillword(int hour,int minute,int second,int frame)
 	this->smpteword[26]=((secondstens>>2)&1);
 	this->smpteword[27]=0; // is biphasemark, filled in later
 			       // but reset here to prevent its influence
-			       
+
 //	this->smpteword[28]=0;
 //	this->smpteword[29]=0;
 //	this->smpteword[30]=0;
@@ -165,7 +161,7 @@ void SMPTEgenerator::fillword(int hour,int minute,int second,int frame)
 	this->smpteword[27] = (parity & 1);
 #if (SMPTE_DEBUG==1)
 	for (int i=0;i<80;i++)
-	{ 
+	{
 #if (SMPTE_DEBUG==1)
 		cout << this->smpteword[i];
 #endif
@@ -207,7 +203,7 @@ int SMPTEgenerator::getbit(__uint32 insamnum)
 	__uint32 subbit=(int)(sampleinframe-(bitinframe*this->samplesperbit));
 	__uint32 halfbit=(this->samplesperbit/2);
 	if ((bitinframe==0)&&(subbit==0))
-	{	
+	{
 		this->haveframe=0;
 	}
 	if (this->haveframe==0)
@@ -221,4 +217,3 @@ int SMPTEgenerator::getbit(__uint32 insamnum)
 	}
 	return this->modulate(smpteword[bitinframe],bitinframe,1);
 }
-

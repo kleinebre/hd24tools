@@ -21,7 +21,7 @@ cout << "endswith("<<str<<","<<end<<")"<<endl;
 	size_t str_len = strlen(str);
 	size_t end_len = strlen(end);
 	if (str_len<end_len) return false;
-	
+
 	const char *str_end = str + str_len - end_len;
 	return strcmp(str_end, end) == 0;
 }
@@ -34,19 +34,19 @@ cout << "hd24devicenamegenerator::hd24filecount("<<dirname<<")"<< endl;
 	DIR* Dir;
 	struct dirent *DirEntry;
 	Dir = opendir(dirname);
-	
+
 	int foundcount=0;
 	do
 	{
 		DirEntry=readdir(Dir);
 		if (!DirEntry) break;
 		if ( hd24utils::isdir(DirEntry->d_name)) continue;
-	
+
 		if (!(  endswith(DirEntry->d_name,".h24")
 		      ||endswith(DirEntry->d_name,".H24"))) continue;
-			 
+
 		foundcount++;
-		
+
 		if (filelist==NULL)
 		{
 			filelist=new vector<string>();
@@ -54,11 +54,11 @@ cout << "hd24devicenamegenerator::hd24filecount("<<dirname<<")"<< endl;
 		string* fname=new string(dirname);
 		*fname+=DirEntry->d_name;
 		filelist->push_back(*fname);
-#if (DEVGENDEBUG==1)		
+#if (DEVGENDEBUG==1)
 		cout <<"Found a File : " << *fname << endl;
-#endif		
+#endif
 		delete fname;
-		
+
 		// validity of file image will be extablished by hd24fs device scan
 	} while(1);
         closedir(Dir);
@@ -93,7 +93,7 @@ hd24devicenamegenerator::~hd24devicenamegenerator()
 		memutils::myfree("~hd24devnamgen-imagespath",imagespath);
 		imagespath=NULL;
 	}
-	
+
 	clearfilelist();
 }
 hd24devicenamegenerator::hd24devicenamegenerator()
@@ -106,7 +106,7 @@ const char* hd24devicenamegenerator::imagedir()
 #if (DEVGENDEBUG==1)
 cout << "hd24devicenamegenerator::imagedir()"<<endl;
 #endif
-	return imagespath;	
+	return imagespath;
 }
 
 const char* hd24devicenamegenerator::imagedir(const char* newdir)
@@ -123,10 +123,10 @@ else
 	cout << "hd24devicenamegenerator::imagedir("<<newdir<<")"<< endl;
 #endif
 }
-	
+
 	filecount=0;
 	clearfilelist();
-	
+
 	if (imagespath!=NULL)
 	{
 		memutils::myfree("free old imagespath",imagespath);
@@ -135,26 +135,27 @@ else
 
 	if (newdir!=NULL)
 	{
-		imagespath=(char*)memutils::mymalloc("devnamgen::imagespath",strlen(newdir)+1,1);
+		int l = strlen(newdir)+1;
+		imagespath=(char*)memutils::mymalloc("devnamgen::imagespath",l,1);
 		if (imagespath!=NULL)
 		{
-			strncpy(imagespath,newdir,strlen(newdir)+1);		
+			strncpy(imagespath,newdir,l);
 		}
-#if (DEVGENDEBUG==1)		
+#if (DEVGENDEBUG==1)
 		cout << "new images path is " ;
 #endif
 		if (imagespath==NULL)
 		{
-#if (DEVGENDEBUG==1)		
+#if (DEVGENDEBUG==1)
 			cout << "NULL" << endl;
-#endif		
+#endif
 		} else {
-#if (DEVGENDEBUG==1)		
+#if (DEVGENDEBUG==1)
 			cout << imagespath << endl;
-#endif		
-		}		
+#endif
+		}
 	}
-	
+
 	return (const char*)imagespath;
 }
 
@@ -200,7 +201,7 @@ cout << "hd24devicenamegenerator::getnumberofnames()"<< endl;
 #endif
 	__uint32 filecount=this->getnumberoffiles();
 	__uint32 devcount=this->getnumberofsysdevs();
-#if (DEVGENDEBUG==1)	
+#if (DEVGENDEBUG==1)
 	cout << "return: filecount="<<filecount<<", devcount="<<devcount<<endl;
 #endif
 	return filecount+devcount;
@@ -238,22 +239,22 @@ cout << "hd24devicenamegenerator::getdevicename("<<devicenumber<<")"<< endl;
 	devicenumber = (devicenumber%26);
 	devgroup -= devicenumber;
 	devgroup /= 26;
-	
-	switch (devgroup) 
+
+	switch (devgroup)
 	{
-		case 0: 
-			devname = new string("/dev/hd"); 
+		case 0:
+			devname = new string("/dev/hd");
 			break;
-		case 1: 
-			devname = new string("/dev/sd"); 
+		case 1:
+			devname = new string("/dev/sd");
 			break;
-		default: 
+		default:
 			return new string("");
 	}
-	
+
 	char devletter = (char) ('a' + devicenumber);
 	*devname += devletter;
-	
+
 	return devname;
 }
 #endif
@@ -264,7 +265,7 @@ string* hd24devicenamegenerator::getdevicename(__uint32 devicenumber)
 {
 #if (DEVGENDEBUG==1)
 cout << "hd24devicenamegenerator::getdevicename("<<devicenumber<<")"<< endl;
-#endif	
+#endif
 	if (devicenumber>=this->getnumberofsysdevs())
 	{
 		return new string(getfilename(devicenumber-this->getnumberofsysdevs()));
@@ -283,12 +284,12 @@ string* hd24devicenamegenerator::getdevicename(__uint32 devicenumber)
 {
 #if (DEVGENDEBUG==1)
 cout << "hd24devicenamegenerator::getdevicename("<<devicenumber<<")"<< endl;
-#endif	
+#endif
 	if (devicenumber>=this->getnumberofsysdevs())
 	{
 		return new string(getfilename(devicenumber-this->getnumberofsysdevs()));
 	}
-	
+
 	string* devname = new string("/dev/disk");
 	string* devnum = Convert::int2str(devicenumber);
 	*devname += *devnum;
@@ -306,4 +307,3 @@ const char* hd24devicenamegenerator::DEVICEPREFIX="/dev/";
 #ifdef WINDOWS
 const char* hd24devicenamegenerator::DEVICEPREFIX="//./PHYSICALDRIVE";
 #endif
-
