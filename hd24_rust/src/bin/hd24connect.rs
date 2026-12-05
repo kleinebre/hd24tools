@@ -35,12 +35,10 @@ use hd24_rust::{
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::env;
-use std::ffi::CStr;
 use std::path::{Path, PathBuf};
 use std::process::Command as ProcessCommand;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 const USAGE: &str = "\
 Usage: hd24connect [--dev=<path> | <path>] [--force] [--header=<path>]
@@ -3781,35 +3779,19 @@ fn catalog_print_document(catalog_text: &str, timestamp: &str) -> String {
 }
 
 fn catalog_timestamp() -> String {
-    let seconds = unsafe { libc::time(std::ptr::null_mut()) };
-    if seconds < 0 {
-        return String::new();
-    }
-    format_catalog_time(seconds)
+    format_catalog_time(jiff::Timestamp::now().as_second())
 }
 
-fn format_catalog_time(seconds: libc::time_t) -> String {
-    let mut broken_down = unsafe { std::mem::zeroed::<libc::tm>() };
-    let result = unsafe { libc::localtime_r(&seconds, &mut broken_down) };
-    if result.is_null() {
+fn format_catalog_time(seconds: i64) -> String {
+    format_catalog_time_in(seconds, jiff::tz::TimeZone::system())
+}
+
+fn format_catalog_time_in(seconds: i64, tz: jiff::tz::TimeZone) -> String {
+    let Ok(timestamp) = jiff::Timestamp::from_second(seconds) else {
         return String::new();
-    }
-    let mut buffer = [0 as libc::c_char; 80];
-    let format = b"%a %Y-%m-%d %H:%M:%S %Z\0";
-    let length = unsafe {
-        libc::strftime(
-            buffer.as_mut_ptr(),
-            buffer.len(),
-            format.as_ptr().cast(),
-            &broken_down,
-        )
     };
-    if length == 0 {
-        return String::new();
-    }
-    unsafe { CStr::from_ptr(buffer.as_ptr()) }
-        .to_string_lossy()
-        .into_owned()
+    let zoned = timestamp.to_zoned(tz);
+    zoned.strftime("%a %Y-%m-%d %H:%M:%S %Z").to_string()
 }
 
 fn print_document(document: &str) -> Result<String, String> {
@@ -3821,9 +3803,7 @@ fn print_program() -> &'static str {
 }
 
 fn print_document_path() -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_nanos());
+    let nanos = jiff::Timestamp::now().as_nanosecond();
     let sequence = PRINT_SEQUENCE.fetch_add(1, Ordering::Relaxed);
     env::temp_dir().join(format!(
         "_hd24cat-{}-{nanos}-{sequence}.txt",
@@ -4307,9 +4287,7 @@ fn recover_orphans() {
 }
 
 fn temporary_header_path() -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_nanos() as u64);
+    let nanos = jiff::Timestamp::now().as_nanosecond();
     std::env::temp_dir().join(format!(
         "hd24connect_livefix_{}_{}.h24",
         std::process::id(),

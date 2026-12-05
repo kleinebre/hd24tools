@@ -5131,27 +5131,10 @@ fn catalog_print_document_matches_cpp_layout() {
     );
 }
 
-#[cfg(unix)]
-unsafe extern "C" {
-    fn tzset();
-}
-
-#[cfg(unix)]
 #[test]
-fn catalog_timestamp_matches_cpp_format() {
-    let old_timezone = std::env::var_os("TZ");
-    unsafe {
-        std::env::set_var("TZ", "UTC");
-        tzset();
-    }
-    let formatted = format_catalog_time(1_700_000_000);
-    match old_timezone {
-        Some(value) => unsafe { std::env::set_var("TZ", value) },
-        None => unsafe { std::env::remove_var("TZ") },
-    }
-    unsafe {
-        tzset();
-    }
+fn catalog_timestamp_formats_utc_with_jiff() {
+    let tz = jiff::tz::TimeZone::get("UTC").unwrap();
+    let formatted = format_catalog_time_in(1_700_000_000, tz);
     assert_eq!(formatted, "Tue 2023-11-14 22:13:20 UTC");
 }
 

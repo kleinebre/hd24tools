@@ -10,7 +10,6 @@ use std::fmt;
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
 use crate::audio::{AudioError, AudioRange, SongAudio, TransferMonitor};
 use crate::audio_writer::AudioContainer;
@@ -996,32 +995,15 @@ fn extension(format: CopyFormat) -> &'static str {
 }
 
 fn default_timestamp() -> String {
-    let seconds = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map(|duration| duration.as_secs())
-        .unwrap_or(0);
-    format_timestamp(seconds)
+    format_timestamp(jiff::Timestamp::now().as_second().max(0) as u64)
 }
 
 pub fn format_timestamp(seconds: u64) -> String {
     let seconds = i64::try_from(seconds).unwrap_or(i64::MAX);
-    let days = seconds.div_euclid(86_400);
-    let within_day = seconds.rem_euclid(86_400);
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let day_of_era = z - era * 146_097;
-    let year_of_era =
-        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let year = year_of_era + era * 400;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month_prime = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * month_prime + 2) / 5 + 1;
-    let month = month_prime + if month_prime < 10 { 3 } else { -9 };
-    let year = year + i64::from(month <= 2);
-    let hours = within_day / 3_600;
-    let minutes = within_day % 3_600 / 60;
-    let seconds = within_day % 60;
-    format!("{year:04}-{month:02}-{day:02}_{hours:02}:{minutes:02}:{seconds:02}")
+    let Ok(timestamp) = jiff::Timestamp::from_second(seconds) else {
+        return String::new();
+    };
+    timestamp.strftime("%Y-%m-%d_%H:%M:%S").to_string()
 }
 
 #[cfg(test)]

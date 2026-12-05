@@ -10,6 +10,7 @@ gui = ["dep:fltk"]
 
 [dependencies]
 fltk = { version = "1.5.23", features = ["fltk-bundled"], optional = true }
+jiff = "0.2"
 libc = "0.2.191"
 
 [build-dependencies]
