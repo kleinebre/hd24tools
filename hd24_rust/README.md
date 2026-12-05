@@ -417,7 +417,9 @@ locate points and backup metadata after draining queued audio, then reports the
 committed wamples and cluster count. `state` also reports `drive_bytes_per_second`,
 `capture_bytes_per_second` and `drive_speed_ok`; REC is refused with
 `drive too slow for capture rate` when the mount probe measured insufficient
-throughput.
+throughput. The mount probe runs a bounded sustained-write test with periodic
+cache flushes, reports the slowest short-window slice rather than a cache-absorbed
+burst, and requires 25% headroom over the capture rate.
 `state` returns `key=value` lines for the selected tab, its visibility, the
 selected project/song, per-track signed sample offsets, recorder transport/position/loop and recording state, mixer
 selection/bypass/master state, the active audio backend and running flag, the
