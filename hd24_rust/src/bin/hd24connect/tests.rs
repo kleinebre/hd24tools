@@ -2698,6 +2698,43 @@ fn socket_commands_update_button_layouts_like_cpp() {
 }
 
 #[test]
+fn rehearse_button_is_active_and_follows_its_toggle_like_auto_loop() {
+    on_gui_thread(|| {
+        fluid_setup::reset_visual_cache();
+        let _app = app::App::default();
+        let _window = build_window(&gui_test_catalog());
+        apply_command(Command::SelectSong(1));
+
+        let rehearse = app::widget_from_id::<button::Button>("recorder_visual_rehearse")
+            .unwrap_or_else(|| panic!("no rehearse button"));
+        assert!(rehearse.active(), "rehearse button is deactivated");
+
+        apply_command(parse_command("rec-rehearse off").unwrap());
+        assert_state_gif("recorder_visual_rehearse", "button_lrc.gif");
+
+        apply_command(parse_command("rec-rehearse on").unwrap());
+        assert_eq!(
+            fluid_setup::visual_gif("recorder_visual_rehearse").as_deref(),
+            Some("button_lrc_dn.gif")
+        );
+        assert_eq!(
+            fluid_setup::visual_button_value("recorder_visual_rehearse"),
+            Some(true)
+        );
+
+        apply_command(parse_command("rec-rehearse off").unwrap());
+        assert_eq!(
+            fluid_setup::visual_gif("recorder_visual_rehearse").as_deref(),
+            Some("button_lrc.gif")
+        );
+        assert_eq!(
+            fluid_setup::visual_button_value("recorder_visual_rehearse"),
+            Some(false)
+        );
+    });
+}
+
+#[test]
 fn control_api_selects_project_song_and_reports_state() {
     on_gui_thread(|| {
         let _app = app::App::default();

@@ -2193,6 +2193,12 @@ pub fn sync_recorder() {
     set_visual_button("recorder_visual_auto_input", state.auto_input);
     set_visual_button("recorder_visual_auto_rec", state.auto_rec);
     set_visual_button("recorder_visual_rehearse", state.rehearsal);
+    set_state_gif::<button::Button>(
+        "recorder_visual_rehearse",
+        state.rehearsal,
+        "button_lrc.gif",
+        "button_lrc_dn.gif",
+    );
     set_visual_button("recorder_visual_all_input", state.all_input);
     if let Some(mut choice) = app::widget_from_id::<menu::Choice>("recorder_stereo_input_mapping") {
         let index = state.input_routing.ui_index();
