@@ -1474,6 +1474,47 @@ fn capture_only_writes_inside_the_punch_window() {
 }
 
 #[test]
+fn rehearsal_punch_records_but_does_not_write_audio() {
+    let (mut renderer, sink) = capture_renderer(2, 8, |recorder| {
+        armed_for_capture(recorder);
+        recorder.set_rehearsal(true);
+    });
+
+    assert!(renderer.recorder().recording);
+    render_capture(&mut renderer, 4, 0.25, 0.25);
+
+    assert!(renderer.recorder().recording);
+    assert!(sink.writes().is_empty());
+}
+
+#[test]
+fn rehearsal_auto_rec_tracks_punch_window_without_writing_audio() {
+    let (mut renderer, sink) = capture_renderer(2, 8, |recorder| {
+        recorder.set_writable(true);
+        recorder.set_input_available(true);
+        recorder.set_drive_bytes_per_second(required_capture_bytes_per_second(96_000, 24));
+        recorder.set_arm(0, true).unwrap();
+        recorder.set_punch_in(2);
+        recorder.set_punch_out(5);
+        recorder.set_auto_rec(true);
+        recorder.set_rehearsal(true);
+        recorder.set_record(true).unwrap();
+        recorder.play();
+    });
+
+    render_capture(&mut renderer, 1, 0.25, 0.25);
+    assert!(!renderer.recorder().recording);
+
+    render_capture(&mut renderer, 1, 0.25, 0.25);
+    assert!(renderer.recorder().recording);
+
+    render_capture(&mut renderer, 3, 0.25, 0.25);
+    assert!(!renderer.recorder().recording);
+
+    assert!(sink.writes().is_empty());
+}
+
+#[test]
 fn full_capture_block_flushes_at_boundary_and_partial_block_flushes_at_stop() {
     let (mut renderer, sink) = capture_renderer(2, CAPTURE_BLOCK_WAMPLES as u32 + 4, |recorder| {
         armed_for_capture(recorder);

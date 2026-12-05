@@ -172,10 +172,13 @@ Single-click-safe: no simultaneous PLAY+RECORD chord required.
 
 - `REHEARSE` uses the same punch timing/monitor switching as Auto Punch, but does
   **not** write audio.
+- `REC` is not blocked by Rehearse: Record Ready, manual/auto punch in and out,
+  and punch-point updates all work normally. The only difference is that captured
+  audio is discarded instead of being written to the drive.
 - With AUTO INPUT, armed tracks switch from disk to input at punch-in and back at
   punch-out; ALL INPUT keeps every track on input throughout.
-- Fluid UI already contains `button_rehearse`/`rehearseled`; wire them to recorder
-  state and monitor logic.
+- `button_rehearse`/`rehearseled` are wired to recorder state and monitor logic;
+  the button toggles with the same lit artwork as AUTO LOOP.
 
 ### 7. UI controls needed
 
@@ -183,7 +186,7 @@ Single-click-safe: no simultaneous PLAY+RECORD chord required.
 |---------|------------|------------------|
 | `REC` | `button_rec` exists, no command | Record Ready while stopped; light/dim per manual punch while playing |
 | `AUTO REC` | `autorecled` exists, no button | Toggle Auto Record mode |
-| `REHEARSE` | `button_rehearse` exists, deactivated | Toggle rehearse mode |
+| `REHEARSE` | `button_rehearse` wired, toggles like AUTO LOOP | Toggle rehearse mode |
 | `PUNCH IN/OUT` | buttons exist | Seek in normal mode; set locate point in SET LOC mode |
 | Track slip controls | buttons/selector exist | Disabled while a take is active |
 | Routing dropdown | `stereoinmap` wired | Five stereo input presets, default `L->Odd, R->Even` |

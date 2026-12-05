@@ -121,7 +121,7 @@ Canonical names follow `<format>_<bits>_<channels>`: `wav_16_mono`,
 | `rec-auto-input <bool>` | Enable automatic input monitoring while playing. |
 | `rec-auto-rec <bool>` | Set the AUTO REC toggle for automatic punch between Punch In and Punch Out. |
 | `rec-record <bool>` | Set the REC button state; the recorder interprets Record Ready and punch semantics. |
-| `rec-rehearse <bool>` | Enable rehearsal monitoring without writing audio. |
+| `rec-rehearse <bool>` | Run punches without writing audio; REC and punch semantics still apply. |
 | `rec-punch <bool>` | Enable the punch gate used with Auto Rec. |
 | `rec-route <l-odd-r-even\|r-odd-l-even\|mix-to-mono\|left-only\|right-only>` | Choose stereo input routing. |
 | `rec-all-input <bool>` | Enable input monitoring on every track. |

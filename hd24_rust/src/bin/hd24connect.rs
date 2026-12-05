@@ -836,13 +836,8 @@ fn punch_transitions(
         started: preserve_playback
             && !renderer_state.record_ready
             && ui.record_ready
-            && !ui.auto_rec
-            && !ui.rehearsal,
-        stopped: preserve_playback
-            && renderer_state.recording
-            && !ui.recording
-            && !ui.auto_rec
-            && !ui.rehearsal,
+            && !ui.auto_rec,
+        stopped: preserve_playback && renderer_state.recording && !ui.recording && !ui.auto_rec,
     }
 }
 

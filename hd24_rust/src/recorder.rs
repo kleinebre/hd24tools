@@ -199,7 +199,7 @@ impl RecorderState {
     /// Start playback.
     pub fn play(&mut self) {
         self.transport = TransportState::Playing;
-        if self.record_ready && !self.auto_rec && !self.rehearsal {
+        if self.record_ready && !self.auto_rec {
             self.punch_in_wample = self.position_wample;
             self.recording = self.can_capture();
             return;
@@ -487,9 +487,6 @@ impl RecorderState {
             self.cancel_record();
             return Ok(());
         }
-        if self.rehearsal {
-            return Ok(());
-        }
         if let Some(error) = self.record_unavailable_error() {
             return Err(error);
         }
@@ -530,6 +527,8 @@ impl RecorderState {
         true
     }
 
+    /// Enable rehearsal: recording and punch semantics run normally, but the
+    /// playback renderer discards captured audio instead of writing it.
     pub fn set_rehearsal(&mut self, enabled: bool) {
         self.rehearsal = enabled;
     }
@@ -642,10 +641,6 @@ impl RecorderState {
             return;
         }
         if !self.can_capture() {
-            self.recording = false;
-            return;
-        }
-        if self.rehearsal {
             self.recording = false;
             return;
         }

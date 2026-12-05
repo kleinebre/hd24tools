@@ -925,7 +925,10 @@ impl PlaybackRenderer {
         meter_input: bool,
     ) {
         let monitor_gain = self.capture_gain(position);
-        let write = if self.recorder.recording && self.capture_error.is_none() {
+        let write = if self.recorder.recording
+            && !self.recorder.rehearsal
+            && self.capture_error.is_none()
+        {
             self.capture_write_position(position)
                 .map(|write_position| (write_position, self.capture_gain(write_position)))
         } else {

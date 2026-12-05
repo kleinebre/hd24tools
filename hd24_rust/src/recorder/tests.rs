@@ -588,6 +588,71 @@ fn rehearsal_switches_monitoring_without_writing() {
 }
 
 #[test]
+fn rehearsal_does_not_block_record_ready() {
+    let mut recorder = recording_state();
+    recorder.set_rehearsal(true);
+
+    recorder.set_record(true).unwrap();
+
+    assert!(recorder.record_ready);
+    assert_eq!(recorder.transport, TransportState::Stopped);
+    assert!(!recorder.recording);
+}
+
+#[test]
+fn rehearsal_manual_punch_sets_recording_and_punch_points() {
+    let mut recorder = recording_state();
+    recorder.set_rehearsal(true);
+    recorder.play();
+    recorder.seek(100);
+
+    recorder.set_record(true).unwrap();
+    assert!(recorder.recording);
+    assert_eq!(recorder.punch_in_wample, 100);
+
+    recorder.advance(50);
+    recorder.set_record(false).unwrap();
+
+    assert!(!recorder.recording);
+    assert_eq!(recorder.transport, TransportState::Playing);
+    assert_eq!(recorder.punch_out_wample, 150);
+}
+
+#[test]
+fn rehearsal_record_ready_then_play_starts_recording() {
+    let mut recorder = recording_state();
+    recorder.set_rehearsal(true);
+    recorder.set_record(true).unwrap();
+
+    recorder.play();
+
+    assert_eq!(recorder.transport, TransportState::Playing);
+    assert!(recorder.recording);
+    assert_eq!(recorder.punch_in_wample, 0);
+}
+
+#[test]
+fn rehearsal_auto_rec_tracks_punch_window_with_recording_state() {
+    let mut recorder = recording_state();
+    recorder.set_punch_in(100);
+    recorder.set_punch_out(200);
+    recorder.set_auto_rec(true);
+    recorder.set_rehearsal(true);
+    recorder.set_record(true).unwrap();
+    recorder.seek(90);
+    recorder.play();
+
+    recorder.advance(5);
+    assert!(!recorder.recording);
+
+    recorder.advance(10);
+    assert!(recorder.recording);
+
+    recorder.advance(100);
+    assert!(!recorder.recording);
+}
+
+#[test]
 fn auto_input_monitors_input_during_active_punch() {
     let mut recorder = recording_state();
     recorder.set_punch_in(100);

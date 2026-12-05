@@ -6770,6 +6770,62 @@ fn manual_punch_stages_locate_edits_for_stop_commit() {
 }
 
 #[test]
+fn rehearsal_punch_stages_locate_edits_for_stop_commit() {
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        let renderer = install_input_test_playback(false, false);
+        let sink = AppLocateEditSink::default();
+        {
+            let mut renderer = renderer.lock().unwrap();
+            renderer.set_capture_sink(Box::new(sink.clone()));
+            let mut state = renderer.recorder();
+            state.position_wample = 1_234;
+            state.record_ready = false;
+            state.recording = false;
+            state.auto_rec = false;
+            state.rehearsal = true;
+            renderer.set_recorder_state(state);
+        }
+        let mut ui = recorder::state();
+        ui.record_ready = true;
+        ui.recording = false;
+        ui.auto_rec = false;
+        ui.rehearsal = true;
+        recorder::apply_state(ui);
+
+        playback_sync_recorder();
+
+        assert_eq!(
+            sink.edits.lock().unwrap().as_slice(),
+            &[(LOCATE_PUNCH_IN, 1_234)]
+        );
+
+        {
+            let mut renderer = renderer.lock().unwrap();
+            let mut state = renderer.recorder();
+            state.position_wample = 2_345;
+            state.record_ready = true;
+            state.recording = true;
+            renderer.set_recorder_state(state);
+        }
+        let mut ui = recorder::state();
+        ui.record_ready = false;
+        ui.recording = false;
+        recorder::apply_state(ui);
+
+        playback_sync_recorder();
+
+        assert_eq!(
+            sink.edits.lock().unwrap().as_slice(),
+            &[(LOCATE_PUNCH_IN, 1_234), (LOCATE_PUNCH_OUT, 2_345)]
+        );
+        recorder::stop();
+        let _ = playback_stop();
+        stop_input_test_playback(&renderer);
+    });
+}
+
+#[test]
 fn rec_button_during_playback_keeps_transport_running() {
     // Regression: clicking Record during playback used to stop the transport as
     // soon as the first capture flush crossed into a non-zero audio block.
