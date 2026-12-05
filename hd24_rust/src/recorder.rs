@@ -25,6 +25,51 @@ pub enum InputRoutingPreset {
     #[default]
     LeftOddRightEven,
     RightOddLeftEven,
+    MixToMono,
+    LeftOnly,
+    RightOnly,
+}
+
+impl InputRoutingPreset {
+    pub const ALL: [Self; 5] = [
+        Self::LeftOddRightEven,
+        Self::RightOddLeftEven,
+        Self::MixToMono,
+        Self::LeftOnly,
+        Self::RightOnly,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::LeftOddRightEven => "l-odd-r-even",
+            Self::RightOddLeftEven => "r-odd-l-even",
+            Self::MixToMono => "mix-to-mono",
+            Self::LeftOnly => "left-only",
+            Self::RightOnly => "right-only",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|preset| preset.as_str() == value)
+    }
+
+    pub fn ui_index(self) -> i32 {
+        match self {
+            Self::LeftOddRightEven => 0,
+            Self::RightOddLeftEven => 1,
+            Self::MixToMono => 2,
+            Self::LeftOnly => 3,
+            Self::RightOnly => 4,
+        }
+    }
+
+    pub fn from_ui_index(index: i32) -> Option<Self> {
+        usize::try_from(index)
+            .ok()
+            .and_then(|index| Self::ALL.get(index).copied())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +77,7 @@ pub enum TrackInputSource {
     None,
     StereoLeft,
     StereoRight,
+    StereoMix,
     JackPort(usize),
 }
 
@@ -266,6 +312,39 @@ impl RecorderState {
         self.refresh_capture();
     }
 
+    /// Re-apply the operator's persistent settings after song metadata was
+    /// reloaded.
+    ///
+    /// Song length, sample rate, punch points and write-protection are kept
+    /// from the freshly loaded metadata; the playhead, arm flags, input
+    /// mapping, loop and capture toggles are restored from `previous` so that
+    /// stopping does not silently reset the Recorder tab.
+    pub fn restore_user_state(&mut self, previous: &Self) {
+        self.position_wample = previous.position_wample.min(self.song_wamples);
+        self.input_routing = previous.input_routing;
+        self.auto_input = previous.auto_input;
+        self.auto_rec = previous.auto_rec;
+        self.all_input = previous.all_input;
+        self.rehearsal = previous.rehearsal;
+        self.punch_enabled = previous.punch_enabled;
+        let arm_count = self.armed.len().max(previous.armed.len());
+        self.armed.clone_from(&previous.armed);
+        self.armed.resize(arm_count, false);
+        self.logical_channels = previous.logical_channels.min(self.armed.len());
+        self.selected_track = previous
+            .selected_track
+            .min(self.logical_channels.saturating_sub(1));
+        let input_count = self.track_inputs.len().max(previous.track_inputs.len());
+        self.track_inputs.clone_from(&previous.track_inputs);
+        self.track_inputs.resize(input_count, None);
+        self.loop_enabled = previous.loop_enabled;
+        self.loop_start = previous.loop_start.min(self.song_wamples);
+        self.loop_end = previous.loop_end.min(self.song_wamples);
+        if self.loop_start >= self.loop_end {
+            self.loop_enabled = false;
+        }
+    }
+
     /// Set one track's record-arm flag.
     pub fn set_arm(&mut self, track: usize, armed: bool) -> Result<(), RecorderError> {
         if track >= self.logical_channels {
@@ -485,6 +564,9 @@ impl RecorderState {
             (InputRoutingPreset::LeftOddRightEven, false) => TrackInputSource::StereoRight,
             (InputRoutingPreset::RightOddLeftEven, true) => TrackInputSource::StereoRight,
             (InputRoutingPreset::RightOddLeftEven, false) => TrackInputSource::StereoLeft,
+            (InputRoutingPreset::MixToMono, _) => TrackInputSource::StereoMix,
+            (InputRoutingPreset::LeftOnly, _) => TrackInputSource::StereoLeft,
+            (InputRoutingPreset::RightOnly, _) => TrackInputSource::StereoRight,
         }
     }
 

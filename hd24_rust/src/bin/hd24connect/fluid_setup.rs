@@ -1,8 +1,9 @@
 use super::control::PeakMode;
 use super::*;
-use hd24_rust::MIXER_CHANNELS;
+use hd24_rust::{InputRoutingPreset, MIXER_CHANNELS};
 use std::collections::HashMap;
 use std::os::unix::fs::FileTypeExt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -918,6 +919,14 @@ fn setup_recorder_layout(layout: &mut fluid_ui::RecorderLayout) {
     layout.button_allinput.set_callback(|widget| {
         send_command(Command::Recorder(RecorderCommand::AllInput(widget.value())));
     });
+    set_id(&mut layout.stereoinmap, "recorder_stereo_input_mapping");
+    layout.stereoinmap.activate();
+    layout.stereoinmap.set_callback(|choice| {
+        let Some(routing) = InputRoutingPreset::from_ui_index(choice.value()) else {
+            return;
+        };
+        send_command(Command::Recorder(RecorderCommand::Route(routing)));
+    });
     set_id(&mut layout.button_peakmode, "recorder_button_peakmode");
     layout
         .button_peakmode
@@ -1315,6 +1324,61 @@ pub fn lcd_show_peak_mode(mode: PeakMode) {
     }
 }
 
+pub fn lcd_show_drive_too_slow() {
+    lcd_show_timed(" HD Is Too Slow                 ");
+}
+
+pub(crate) const LCD_PROGRESS_CELLS: usize = 10;
+
+static MOUNT_PROGRESS_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+fn lcd_line16(text: &str) -> [u8; 16] {
+    let mut line = [b' '; 16];
+    for (destination, source) in line.iter_mut().zip(text.bytes()) {
+        *destination = source;
+    }
+    line
+}
+
+pub(crate) fn lcd_progress_gif(pixels: u8) -> String {
+    if pixels == 0 {
+        "HD24_matrix_32.gif".to_owned()
+    } else {
+        format!("HD24_matrix_progress_{}.gif", pixels.min(5))
+    }
+}
+
+pub(crate) fn lcd_progress_bar(percent: u8) -> ([u8; LCD_PROGRESS_CELLS], String) {
+    let percent = percent.min(100);
+    let mut cells = [0u8; LCD_PROGRESS_CELLS];
+    for (index, cell) in cells.iter_mut().enumerate() {
+        let start = i16::try_from(index).unwrap_or(0) * 10;
+        let remaining = (i16::from(percent) - start).clamp(0, 10);
+        *cell = u8::try_from(remaining / 2).unwrap_or(5);
+    }
+    let text = format!("({percent}%)");
+    (cells, format!("{text:>6}"))
+}
+
+pub fn lcd_show_mount_progress(label: &str, percent: u8) {
+    MOUNT_PROGRESS_ACTIVE.store(true, Ordering::Relaxed);
+    let (cells, text) = lcd_progress_bar(percent);
+    lcd_write_raw(1, &lcd_line16(label), false);
+    for (column, pixels) in cells.iter().copied().enumerate() {
+        let id = format!("recorder_visual_lcd_l2c{column:x}");
+        set_visual_gif::<frame::Frame>(&id, &lcd_progress_gif(pixels));
+    }
+    for (offset, code) in text.bytes().enumerate() {
+        let id = format!("recorder_visual_lcd_l2c{:x}", LCD_PROGRESS_CELLS + offset);
+        set_visual_gif::<frame::Frame>(&id, &lcd_gif_name(code));
+    }
+}
+
+pub fn lcd_restore_song_info() {
+    MOUNT_PROGRESS_ACTIVE.store(false, Ordering::Relaxed);
+    lcd_write_song_info();
+}
+
 fn recorder_tab_active() -> bool {
     app::widget_from_id::<group::Tabs>("main_tabs")
         .and_then(|tabs| tabs.value())
@@ -1322,6 +1386,9 @@ fn recorder_tab_active() -> bool {
 }
 
 fn lcd_tick() {
+    if MOUNT_PROGRESS_ACTIVE.load(Ordering::Relaxed) {
+        return;
+    }
     if !recorder_tab_active() {
         return;
     }
@@ -1339,6 +1406,9 @@ fn lcd_tick() {
 }
 
 fn sync_recorder_lcd() {
+    if MOUNT_PROGRESS_ACTIVE.load(Ordering::Relaxed) {
+        return;
+    }
     let timecode = recorder::timecode();
     let digits: Vec<char> = timecode.chars().filter(char::is_ascii_digit).collect();
     for (id, digit) in [
@@ -2124,6 +2194,12 @@ pub fn sync_recorder() {
     set_visual_button("recorder_visual_auto_rec", state.auto_rec);
     set_visual_button("recorder_visual_rehearse", state.rehearsal);
     set_visual_button("recorder_visual_all_input", state.all_input);
+    if let Some(mut choice) = app::widget_from_id::<menu::Choice>("recorder_stereo_input_mapping") {
+        let index = state.input_routing.ui_index();
+        if choice.value() != index {
+            choice.set_value(index);
+        }
+    }
     set_visual_button("recorder_visual_loopmode", state.loop_enabled);
     set_state_gif::<button::Button>(
         "recorder_visual_loopmode",
@@ -2651,7 +2727,7 @@ pub(crate) fn set_drive_safety(write_enabled: bool) {
         .filter(|catalog| !catalog.path.as_os_str().is_empty())
         .map(|catalog| catalog.path);
     if let Some(path) = reopen {
-        let _ = reload_catalog(&path);
+        let _ = reload_catalog_and_probe(&path);
     }
 }
 

@@ -119,9 +119,9 @@ or clears the inclusive range from the last clicked arm button to the held track
 and the later release sends no second command. Arming is inferred when the held
 track is unarmed and clearing when it is armed; the last range endpoints use the
 non-pressed `button_small_range.gif` highlight, and buttons return to the up
-state. Arming does not change the REC button, matching C++; the REC button is an
-inert local toggle whose value and artwork are preserved across syncs, and only
-the per-track record LEDs follow arm state. The jog wheel seeks 300 wamples per
+state. Arming does not change the REC button, matching C++; the REC button is a
+single-click Record Ready/manual punch control whose artwork remains a local
+toggle, and only the per-track record LEDs follow arm state. The jog wheel seeks 300 wamples per
 pixel of horizontal drag, clamped to the song bounds. The **AUTO IN** and
 **ALL IN** buttons independently drive the C++ input-monitoring matrix and
 per-track input LEDs. Both flags are carried into the live playback renderer when
@@ -343,7 +343,13 @@ Play. If JACK cannot be activated with `auto` selection, Stop leaves no JACK
 session and the next Play uses PortAudio instead. Stopping the JACK server
 while playing invalidates the client through the JACK shutdown callback; the
 process callback stops rendering and the next UI tick drops the session and
-returns the recorder to Stopped. JACK and PortAudio are loaded at runtime with
+returns the recorder to Stopped. Play rechecks both availability and the requested
+backend before reusing a session, so a stale JACK session is replaced by PortAudio
+in `auto` mode and ignored when PortAudio or null was requested explicitly.
+With armed tracks, or with ALL INPUT enabled, recorder meters follow live input
+while stopped; the audio backend stays active for monitoring, outputs stay silent,
+and playback does not advance.
+JACK and PortAudio are loaded at runtime with
 `dlopen` on Unix and `LoadLibraryA` on Windows, so no link-time audio-library
 dependency is required.
 Playback reads song audio through the same
@@ -366,8 +372,16 @@ playhead, clamped to the selected song and valid audio allocation. Recorder VU
 meters now follow playback peaks with C++ single-LED peak hold. The 24 Copy to PC
 track-number boxes use the C++ `trackled` peak colours: green above 0.01, yellow
 above 0.7, red above 0.9 and light grey otherwise; they clear when playback
-stops. EQ, recording and other audio-allocating writes are not ported yet; Mixer
-settings do not yet affect exported audio.
+stops. EQ and other audio-allocating writes are not ported yet; Mixer settings
+do not yet affect exported audio. Realtime recording captures JACK inputs or the
+default PortAudio stereo input, applies punch gating, routing and backend
+round-trip latency compensation, writes raw PCM samples into the selected song's
+HD24 audio blocks without metadata word swapping, and holds metadata writes behind
+the stop commit barrier. Manual and rehearsal
+punches stage Locate 21/22 updates at the punch edges; auto punches leave the
+stored punch points unchanged. A normal read/write mount runs a bounded write
+probe in the scratch undo area; recording is refused if the drive cannot sustain
+the current capture rate.
 
 For automated UI tests and external control, start a Unix control socket:
 
@@ -380,7 +394,7 @@ printf 'tab project/song\nstate\n' | nc -U /tmp/hd24connect.sock
 The complete command list, aliases, argument forms and state fields are in
 [`socket_api.md`](socket_api.md). It covers tab/project/song selection, drive
 image and header operations, Copy to PC settings, the scripted Copy to HD24 API,
-Recorder playback/loop/arm/peak controls, track-slip controls, SET
+Recorder playback/loop/arm/peak/recording/punch/routing controls, track-slip controls, SET
 LOC/locate-point controls and Mixer controls. Loading a song restores its stored loop-start and loop-end points; when
 looping is on, playback wraps from loop end back to loop start rather than locate
 0. `rec-leds <on|off>` forces every recorder LED on or off for visual
@@ -393,10 +407,19 @@ stored point when SET LOC is off. `track-slip <track> <samples>` writes a signed
 sample offset to one logical track of the selected song, clamped to the ADATFS
 +/-170 ms range; high sample rates update both physical slots of the track pair.
 During playback the offset is applied immediately and the metadata write waits
-until the transport stops. The REHEARSE and REC buttons have no effect for
-now, matching the inert C++ implementations until realtime recording is ported.
+until the transport stops. Track-slip edits are rejected while a take is active.
+Loading a song restores its stored punch-in/punch-out points and refreshes write
+protection. The REC button arms Record Ready while stopped and punches in/out
+while playing; REHEARSE auditions the punch window without writing audio.
+A capture write error stops the take and reports `Recording write error: ...` in
+the status message. STOP commits song length, allocation, drive usage, staged punch
+locate points and backup metadata after draining queued audio, then reports the
+committed wamples and cluster count. `state` also reports `drive_bytes_per_second`,
+`capture_bytes_per_second` and `drive_speed_ok`; REC is refused with
+`drive too slow for capture rate` when the mount probe measured insufficient
+throughput.
 `state` returns `key=value` lines for the selected tab, its visibility, the
-selected project/song, per-track signed sample offsets, recorder transport/position/loop state, mixer
+selected project/song, per-track signed sample offsets, recorder transport/position/loop and recording state, mixer
 selection/bypass/master state, the active audio backend and running flag, the
 current status message, scripted transfer settings, transfer running/percent/
 cancelled flags and the available project/song counts. Commands are applied on the FLTK
@@ -639,11 +662,13 @@ Relevant modules:
 - `audio_writer`: format-agnostic PCM container writer shared by WAV and AIFF.
 - `audio`: song audio geometry, allocation traversal, high-rate deinterlace,
   track export and interleaved multi-channel range writing.
-- `audio_backend`: backend-neutral output API, PortAudio default-device stereo
-  output, Linux JACK 24-track/monitor/stereo-master output and a null backend
-  for tests.
-- `playback`: realtime song renderer that decodes track wamples and feeds the
-  live Mixer state into stereo output.
+- `audio_backend`: backend-neutral duplex API, PortAudio default-device stereo
+  input/output, Linux JACK 24-track/monitor/stereo-master output with stereo
+  capture ports and a null backend for tests.
+- `playback`: realtime song renderer that decodes track wamples, captures routed
+  input and feeds the live Mixer state into stereo output.
+- `recording`: capture sink that batches routed samples into HD24 audio blocks
+  and drains them before the stop commit barrier.
 - `transfer`: export planner, filename tokens, format/grouping options and split
   accounting for Copy to PC.
 - `progress`: shared transfer progress values and an atomic cancellation

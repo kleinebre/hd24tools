@@ -15,6 +15,12 @@
 - The library and control socket support song lengthening with cluster
   allocation and optional silence; C++ exposes this through the Recovery menu
   set-length dialog, not a Project/Song button.
+- Per-track signed track-slip offsets are stored in song metadata, edited from
+  the Project/Song tab or control socket, and applied during live playback. The
+  track-slip dropdown is a deliberate Rust-only UI extension below **Go**;
+  write-protect and recovery messages are shifted down to make room. The row also
+  has `-`, Reset and `+` buttons for quarter-millisecond steps with fifth-second
+  hold repeat.
 - Header-file save/load and power-failure recovery are available from the GUI
   and control socket; the drive itself is never modified by recovery. Recovery >
   Load header file overlays the header on the selected drive/image, and invalid
@@ -37,7 +43,8 @@
   falls back to PortAudio; Stop rechecks availability like C++. Both backends
   drive full Mixer fader/pan/mute/solo/bypass DSP. VU meters follow playback peaks with C++
   no-hold/momentary/continuous peak
-  modes and peak clear; recording, EQ DSP and mixer DSP in exported audio are
+  modes and peak clear; mixer control changes preserve live peaks so the meters do
+  not blink; recording, EQ DSP and mixer DSP in exported audio are
   still pending.
 - The Recorder 7-segment timecode follows the playhead, while the character LCD
   keeps showing the song length; peak mode temporarily replaces it and restores
@@ -51,6 +58,13 @@
   multi-channel exports, reel offsets, C++-style timestamps and split accounting.
 - Phase-1 PC-to-HD24 import foundations are implemented in the library: PCM WAV
   mono/mixdown/channel import with length growth and read-modify-write safety.
+- PC-to-HD24 input now reads WAV and AIFF/AIFC by container content, with PCM,
+  IEEE-float, 16/24/32-bit and big/little-endian conversion to signed 24-bit.
+  Source-rate and non-24-bit differences now produce OK/Cancel warnings that
+  explain the cause and outcome instead of failing the transfer; no resampling
+  is performed. Multi-channel sources used for mono import also warn. The
+  Copy-to-HD24 tab prompts interactively, while scripted `transfer-run`
+  auto-accepts warnings and appends `warnings: N` to the status line.
 - Library track actions now include whole-track erase and wample-range silence.
 - Scripted batch transfer is implemented: control-socket `transfer-*` commands set
   drive/project/song details, load a track list and create a sparse smart image
@@ -680,10 +694,11 @@
 - Each mixer track has, top to bottom, the select radio button, pan dial, solo,
   mute and track number, then the fader, with a VU meter beside the fader.
 - The C++ equalizer knobs use `WidgetPDial.fl` (generated `WidgetPDial.cxx`), an
-  external custom `Fl_Dial`; Rust keeps FLUID's dial geometry and derives the
-  vertical-drag scale from the generated CXX source, with Push anchoring the drag
-  so the initial click does not move the dial. The custom handler must run before
-  FLTK's built-in dial handler, which otherwise changes the value on Push.
+  external custom `Fl_Dial`; Rust keeps FLUID's dial geometry and ported the C++
+  gradient/needle draw, plus the vertical-drag scale from the generated CXX
+  source, with Push anchoring the drag so the initial click does not move the
+  dial. The custom handler must run before FLTK's built-in dial handler, which
+  otherwise changes the value on Push.
 - The manual screenshots are the authoritative expected layout. Their 615x558
   size includes 5px left/right frame, 23px titlebar and 5px bottom frame; crop
   to (5,23,605,530) for the FLTK client area. Inside that client, the menu bar
@@ -1033,6 +1048,74 @@
 - Added root `.gitignore` entries for Rust build/test outputs, generated firmware
   analysis, and local recovery artifacts; tracked fixtures remain tracked.
 
+## Track slip and arm-state fix (this session)
+
+- Added `TRACK_SLIP_LIMIT_MS`, `track_slip_rate`, `track_slip_limit`,
+  `physical_track_slot` and `SongEntry::track_slip` in `src/fst/song_entry.rs`.
+- Added `set_song_track_slip` with read/write gating, write-protect checks,
+  one-based track validation, signed clamping and paired high-rate slot writes.
+- `SongCatalog` now carries one signed slip per logical track and exposes the
+  effective sample rate; GUI dropdown labels show milliseconds and samples.
+- Added a FLUID-generated modal track-slip dialog accepting signed samples or
+  milliseconds; OK writes the canonical sample offset and refreshes the catalog.
+- Added `track-slip <track> <samples>` to the control socket and `track_slips`
+  to `state`; documented both in `hd24_rust/socket_api.md`.
+- `SongWampleSource::read_sample()` shifts the song cursor by each track's slip,
+  so playback reads earlier/later samples and returns silence past either end.
+- Added sine-wave phase tests, mutation/metadata tests, socket tests and GUI
+  integration tests for dropdown labels, dialog controls and socket writes.
+- Fixed recorder arm buttons being reset by the playback timer sync; arming
+  commands now synchronize from the recorder state rather than stale renderer UI.
+- Fixed a playback cache-thrash regression when a slipped track crossed an audio
+  block boundary: `SongWampleSource::read_sample()` now anchors the block ring to
+  the song cursor before reading the shifted block, so both directions of slip
+  reuse the cached neighbour blocks instead of rereading sectors every frame.
+- Fixed track-slip edits stopping playback or resetting the song cursor. Edits now
+  apply to the running renderer immediately; while the transport is playing, the
+  song metadata write is queued and flushed on Stop via `flush_pending_track_slips`.
+  Snapshot `track_slips` and dropdown labels show pending values immediately.
+- Added `PlaybackRenderer::set_track_slip` and `WampleSource::set_track_slip` so a
+  live edit updates `SongEntry::track_slips` without reopening or stopping audio.
+- Aligned the track-slip row with the 5-pixel gap between Song name and Number of
+  tracks; the Edit button stays level with the dropdown.
+- Added `-`, Reset and `+` buttons beside the track-slip dropdown. `-`/`+` step by
+  the effective sample rate / 4000 samples, clamp to the ADATFS +/-170 ms range and
+  repeat every fifth second while held; Reset sets the selected track to zero.
+- Added a TODO to ignore track-slip edits while recording is active once recording
+  is supported; recording is not currently implemented.
+- Verified track-slip spacing, live playback/cursor preservation, deferred writes,
+  live renderer slip changes, and step/clamp/hold/reset GUI behavior with focused
+  tests.
+- Temporary release benchmarks (removed) measured 192000 frames of 24-track render
+  at 425 ms with EQ and 412 ms without, about 10% of one core; the remaining
+  PortAudio CPU pegging is more likely in the UI timer/snapshot path or driver.
+- Verified with `cargo fmt --all`, `./tools/test.sh`, `cargo build`, `make check`,
+  `git diff --check`, and a production `unwrap`/`expect` scan with zero hits. The
+  final full suite passed with 194 hd24connect tests plus all library and binary
+  test groups green.
+- Backups before these changes:
+  `backup/hd24_rust_20261128_165939.tgz`,
+  `backup/hd24_rust_20261128_185207_before_slip_cache_fix.tgz`,
+  `backup/hd24_rust_20261128_190542_before_live_slip_edit.tgz`, and
+  `backup/hd24_rust_20261128_191819_before_slip_step_buttons.tgz`.
+
+## Input-monitoring playback sync (this session)
+
+- Fixed **ALL IN** and **AUTO IN** reverting during playback: the 30 ms timer
+  copies renderer state back to the recorder UI, but input-flag commands did not
+  copy UI state into the renderer. The flags now travel both ways, including when
+  playback starts, so button values, input LEDs and the socket snapshot stay set.
+- `PlaybackRenderer` now implements `AudioSource::all_input()` from its recorder
+  state, so the JACK callback actually monitors input buffers when **ALL IN** is
+  on instead of always reading the trait default.
+- Added GUI tests that click/drive both flags while a playback session is running
+  and check state, widget value, snapshot and renderer state after a timer sync,
+  plus a JACK unit test for the `all_input()` report.
+- Verified with `cargo fmt --check`, `make check` and the full single-threaded
+  `./tools/test.sh` suite (618 tests) with no failures.
+- Backup before this change:
+  `hd24_rust/backup/src_cargo_20261128_222045_before_input_toggle_stick.tgz`.
+
 ## Safety / backup
 
 - Latest workspace-level source backup is:
@@ -1062,10 +1145,15 @@
 
 ## Next immediate steps
 
-1. Extend `copy-format` so scripts can select stereo/multi/AIFF variants.
-2. Add realtime recording and EQ DSP, then connect Mixer state to exported
-   mixdowns and replace placeholder meters with real peak/RMS values.
-3. Keep refining estimated progress for unusual export formats.
+1. Add realtime recording and EQ DSP, then connect Mixer state to exported
+   mixdowns and replace placeholder meters with real peak/RMS values. When
+   recording exists, apply the TODO in `set_track_slip` so track-slip settings are
+   ignored while the record button is active.
+2. Keep refining estimated progress for unusual export formats.
+3. Profile the 30 ms `sync_playback_position`/`update_snapshot` path and the
+   PortAudio callback if release CPU remains pegged; the render loop itself is
+   about 10% of one core.
+4. Add a waveform-based visual track-slip editor as described in `IDEAS.md`.
 
 ## Relevant files
 
@@ -1105,6 +1193,9 @@
 - `hd24_rust/src/bin/hd24connect/control/tests.rs`
 - `hd24_rust/src/bin/hd24connect/fluid_setup.rs`
 - `hd24_rust/src/bin/hd24connect/fluid_ui.rs`
+- `hd24_rust/src/bin/hd24connect/track_slip_edit.rs`
+- `hd24_rust/src/bin/hd24connect/track_slip_edit/tests.rs`
+- `hd24_rust/ui/fluid/dialog_trackslip.fl`
 - `hd24_rust/src/bin/hd24connect/mixer.rs`
 - `hd24_rust/src/bin/hd24connect/new_song.rs`
 - `hd24_rust/src/bin/hd24connect/recorder.rs`

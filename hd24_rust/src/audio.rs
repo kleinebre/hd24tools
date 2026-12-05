@@ -201,6 +201,14 @@ pub struct SongAudio {
     logical_samples_per_block: u32,
 }
 
+/// Wamples to write into one logical track inside a single audio block.
+#[derive(Debug, Clone, Copy)]
+pub struct TrackWampleWrite<'a> {
+    pub track: u32,
+    pub start_wample: u32,
+    pub samples: &'a [i32],
+}
+
 /// Reusable storage for one raw audio block while extracting several tracks.
 pub struct AudioBlockCache {
     index: Option<u32>,
@@ -691,6 +699,60 @@ impl SongAudio {
             source.write_sectors(sector, &block)?;
             done += take;
         }
+        Ok(())
+    }
+
+    pub fn write_block_wamples(
+        &self,
+        source: &mut impl SectorSource,
+        block_index: u32,
+        writes: &[TrackWampleWrite<'_>],
+    ) -> Result<(), AudioError> {
+        if writes.is_empty() {
+            return Ok(());
+        }
+        let mut block = self.read_block(source, block_index)?;
+        let chanmult = self.chanmult as usize;
+        for write in writes {
+            self.check_track(write.track)?;
+            if !write.samples.len().is_multiple_of(chanmult) {
+                return Err(AudioError::InvalidGeometry(
+                    "sample count is not wample aligned",
+                ));
+            }
+            let count = u32::try_from(write.samples.len() / chanmult)
+                .map_err(|_| AudioError::InvalidGeometry("sample count overflows"))?;
+            if count == 0 {
+                continue;
+            }
+            let end_wample = write
+                .start_wample
+                .checked_add(count)
+                .ok_or(AudioError::InvalidGeometry("sample count overflows"))?;
+            if write.start_wample > self.song.wamples || end_wample > self.song.wamples {
+                return Err(AudioError::RangeOutOfRange {
+                    start: write.start_wample,
+                    count,
+                    total: self.song.wamples,
+                });
+            }
+            let within_block = write.start_wample % self.wamples_per_block;
+            if count > self.wamples_per_block - within_block {
+                return Err(AudioError::InvalidGeometry(
+                    "track wamples cross an audio block",
+                ));
+            }
+            self.write_samples_to_block(&mut block, write.track, within_block, write.samples)?;
+        }
+        let sector =
+            *self
+                .block_sectors
+                .get(block_index as usize)
+                .ok_or(AudioError::IncompleteSong {
+                    required: self.required_blocks,
+                    available: self.available_blocks(),
+                })?;
+        source.write_sectors(sector, &block)?;
         Ok(())
     }
 

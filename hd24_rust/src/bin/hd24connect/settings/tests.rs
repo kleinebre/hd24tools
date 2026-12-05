@@ -59,3 +59,14 @@ fn drive_write_enabled_round_trips_through_preferences() {
     write_drive_write_enabled(&mut prefs, false);
     assert!(!read_drive_write_enabled(&mut prefs));
 }
+
+#[test]
+fn directory_preferences_round_trip_and_ignore_missing_dirs() {
+    let mut prefs = test_preferences("dir_round_trip");
+    let dir = std::env::temp_dir();
+    let missing = dir.join("hd24connect_missing_dir_for_test");
+    write_dir(&mut prefs, "open_image", &dir);
+    assert_eq!(read_dir(&mut prefs, "open_image"), Some(dir.clone()));
+    write_dir(&mut prefs, "open_image", &missing);
+    assert_eq!(read_dir(&mut prefs, "open_image"), None);
+}

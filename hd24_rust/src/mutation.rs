@@ -85,6 +85,10 @@ impl<S: SectorSource> SectorSource for DirtySectorSource<S> {
         }
         Ok(written)
     }
+
+    fn sync(&mut self) -> Result<(), SectorError> {
+        self.inner.sync()
+    }
 }
 
 fn mutate_with_commit<T>(

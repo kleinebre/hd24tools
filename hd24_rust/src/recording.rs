@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
 
-use crate::audio::{AudioError, SongAudio};
+use crate::audio::{AudioError, SongAudio, TrackWampleWrite};
 use crate::error::SectorError;
 use crate::fst::LOCATE_POINT_COUNT;
 use crate::playback::{CAPTURE_BLOCK_WAMPLES, CaptureSink};
@@ -177,62 +177,85 @@ impl<S: SectorSource> SongCaptureSink<S> {
         if self.pending.is_empty() {
             return;
         }
-        let mut by_track: BTreeMap<usize, Vec<(u32, i32)>> = BTreeMap::new();
-        for ((wample, track), sample) in &self.pending {
-            by_track.entry(*track).or_default().push((*wample, *sample));
+        let wamples_per_block = self.audio.wamples_per_block();
+        if wamples_per_block == 0 {
+            self.last_error
+                .get_or_insert_with(|| "audio wamples per block is zero".to_owned());
+            return;
         }
         let Ok(chanmult) = usize::try_from(self.audio.chanmult()) else {
             self.last_error
                 .get_or_insert_with(|| "channel multiplier overflows usize".to_owned());
             return;
         };
-        let mut failed = Vec::new();
-        for (track, mut writes) in by_track {
-            writes.sort_by_key(|(wample, _)| *wample);
-            let failed_writes = self.flush_track(track, chanmult, &writes);
-            failed.extend(
-                failed_writes
-                    .into_iter()
-                    .map(|(wample, sample)| ((wample, track), sample)),
-            );
+        let mut by_block: BTreeMap<u32, BTreeMap<usize, Vec<(u32, i32)>>> = BTreeMap::new();
+        for ((wample, track), sample) in &self.pending {
+            let block_index = wample / wamples_per_block;
+            by_block
+                .entry(block_index)
+                .or_default()
+                .entry(*track)
+                .or_default()
+                .push((*wample, *sample));
         }
+
+        let mut failed = Vec::new();
+        for (block_index, tracks) in by_block {
+            let mut block_original = Vec::new();
+            let mut prepared: Vec<(u32, u32, Vec<i32>)> = Vec::new();
+            let mut block_invalid = false;
+            for (track, mut writes) in tracks {
+                writes.sort_by_key(|(wample, _)| *wample);
+                for &(wample, sample) in &writes {
+                    block_original.push(((wample, track), sample));
+                }
+                let Ok(track_u32) = u32::try_from(track) else {
+                    self.last_error
+                        .get_or_insert_with(|| format!("track index {track} overflows u32"));
+                    block_invalid = true;
+                    continue;
+                };
+                let mut index = 0;
+                while index < writes.len() {
+                    let start_wample = writes[index].0;
+                    let mut end = index + 1;
+                    while end < writes.len() && writes[end].0 == writes[end - 1].0 + 1 {
+                        end += 1;
+                    }
+                    let chunk = &writes[index..end];
+                    prepared.push((
+                        track_u32,
+                        start_wample,
+                        Self::expand_samples(chunk, chanmult),
+                    ));
+                    index = end;
+                }
+            }
+            if block_invalid || prepared.is_empty() {
+                failed.extend(block_original);
+                continue;
+            }
+            let write_refs: Vec<TrackWampleWrite<'_>> = prepared
+                .iter()
+                .map(|(track, start_wample, samples)| TrackWampleWrite {
+                    track: *track,
+                    start_wample: *start_wample,
+                    samples,
+                })
+                .collect();
+            if let Err(error) =
+                self.audio
+                    .write_block_wamples(&mut self.source, block_index, &write_refs)
+            {
+                self.last_error.get_or_insert_with(|| error.to_string());
+                failed.extend(block_original);
+            }
+        }
+
         self.pending.clear();
         for (key, sample) in failed {
             self.pending.insert(key, sample);
         }
-    }
-
-    fn flush_track(
-        &mut self,
-        track: usize,
-        chanmult: usize,
-        writes: &[(u32, i32)],
-    ) -> Vec<(u32, i32)> {
-        let Ok(track_u32) = u32::try_from(track) else {
-            self.last_error
-                .get_or_insert_with(|| format!("track index {track} overflows u32"));
-            return writes.to_vec();
-        };
-        let mut failed = Vec::new();
-        let mut index = 0;
-        while index < writes.len() {
-            let start_wample = writes[index].0;
-            let mut end = index + 1;
-            while end < writes.len() && writes[end].0 == writes[end - 1].0 + 1 {
-                end += 1;
-            }
-            let chunk = &writes[index..end];
-            let samples = Self::expand_samples(chunk, chanmult);
-            if let Err(error) =
-                self.audio
-                    .write_track_wamples(&mut self.source, track_u32, start_wample, &samples)
-            {
-                self.last_error.get_or_insert_with(|| error.to_string());
-                failed.extend_from_slice(chunk);
-            }
-            index = end;
-        }
-        failed
     }
 
     fn expand_samples(writes: &[(u32, i32)], chanmult: usize) -> Vec<i32> {
@@ -344,7 +367,7 @@ impl RecordingCapture {
     }
 
     pub fn has_writes(&self) -> bool {
-        self.session.recorded_wamples > 0
+        self.session.recorded_wamples > 0 || !self.session.locate_edits.is_empty()
     }
 
     pub fn commit(

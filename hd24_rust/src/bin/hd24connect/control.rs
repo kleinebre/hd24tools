@@ -407,15 +407,9 @@ pub fn parse_command(line: &str) -> Result<Command, String> {
             .map(|enabled| Command::Recorder(RecorderCommand::Rehearse(enabled))),
         "rec-punch" => parse_bool(argument, "rec-punch")
             .map(|enabled| Command::Recorder(RecorderCommand::Punch(enabled))),
-        "rec-route" => match argument {
-            "l-odd-r-even" => Ok(Command::Recorder(RecorderCommand::Route(
-                InputRoutingPreset::LeftOddRightEven,
-            ))),
-            "r-odd-l-even" => Ok(Command::Recorder(RecorderCommand::Route(
-                InputRoutingPreset::RightOddLeftEven,
-            ))),
-            _ => Err(format!("invalid routing preset: {argument}")),
-        },
+        "rec-route" => InputRoutingPreset::parse(argument)
+            .map(|preset| Command::Recorder(RecorderCommand::Route(preset)))
+            .ok_or_else(|| format!("invalid routing preset: {argument}")),
         "rec-peakmode" => match argument.is_empty() {
             true => Ok(Command::Recorder(RecorderCommand::PeakMode)),
             false => Err(format!("invalid rec-peakmode arguments: {argument}")),

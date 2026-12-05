@@ -7,6 +7,7 @@
 pub mod aiff;
 pub mod audio;
 pub mod audio_backend;
+pub mod audio_frame_ring;
 pub mod audio_writer;
 pub mod catalog;
 pub mod devices;
@@ -25,6 +26,8 @@ pub mod pcm_input;
 pub mod playback;
 pub mod progress;
 pub mod raw;
+pub mod realtime;
+pub mod realtime_ring;
 pub mod recorder;
 pub mod recording;
 pub mod sector;
@@ -54,13 +57,16 @@ pub fn normalize_directory_path(value: &str) -> String {
 }
 
 pub use aiff::{AIFF_HEADER_BYTES, AiffError, AiffWriter, read_pcm_aiff, read_pcm_aiff_file};
-pub use audio::{AudioBlockCache, AudioError, AudioRange, SongAudio, WavRange};
+pub use audio::{AudioBlockCache, AudioError, AudioRange, SongAudio, TrackWampleWrite, WavRange};
 pub use audio_backend::{
     AudioBackend, AudioBackendError, AudioSource, NullAudioBackend, PortAudioBackend,
 };
 #[cfg(jack)]
 pub use audio_backend::{
     JACK_MASTER_PORTS, JACK_OUTPUT_COUNT, JACK_TRACK_PORTS, JackBackend, JackRenderRequest,
+};
+pub use audio_frame_ring::{
+    AudioFrameConsumer, AudioFrameProducer, AudioFrameRing, AudioFrameRingStats,
 };
 pub use audio_writer::{AudioContainer, AudioSpec, AudioWriter};
 pub use catalog::{
@@ -97,8 +103,10 @@ pub use mixer::{
     gain_to_fader,
 };
 pub use mount_speed::{
-    MountSpeedResult, SPEED_TEST_WINDOW, measure_catalog_write_speed, measure_mount_write_speed,
-    required_capture_bytes_per_second, undo_area_range,
+    MountSpeedResult, SPEED_TEST_HEADROOM_DENOMINATOR, SPEED_TEST_HEADROOM_NUMERATOR,
+    SPEED_TEST_WINDOW, SpeedProbeOptions, apply_speed_headroom, measure_catalog_write_speed,
+    measure_catalog_write_speed_detailed, measure_catalog_write_speed_with_progress,
+    measure_mount_write_speed, required_capture_bytes_per_second, undo_area_range,
 };
 pub use mutation::{
     RecordingCommitResult, RecordingTarget, allocation_runs_for_clusters, commit_recording,
@@ -124,6 +132,8 @@ pub use playback::{
 };
 pub use progress::{TransferController, TransferProgress};
 pub use raw::RawSectorSource;
+pub use realtime::{CaptureWriter, PlaybackPrefetcher, RingCaptureSink};
+pub use realtime_ring::{FrameRing, FrameRingConsumer, FrameRingProducer, FrameRingStats};
 pub use recorder::{
     InputRoutingPreset, RecorderError, RecorderState, TrackInputSource, TransportState,
 };

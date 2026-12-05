@@ -103,6 +103,27 @@ fn song_capture_sink_writes_pending_samples_on_flush() {
 }
 
 #[test]
+fn song_capture_sink_writes_past_first_audio_block() {
+    let audio = SongAudio::new(
+        superblock(3),
+        song(2, 48_000, 24, 512),
+        allocation(&[(1, 2)]),
+    )
+    .unwrap();
+    let wamples_per_block = audio.wamples_per_block();
+    assert_eq!(wamples_per_block, 256);
+    let mut sink = SongCaptureSink::new(audio, MemorySource::with_sectors(8));
+
+    sink.write(wamples_per_block + 1, 0, -4_000_000);
+    sink.flush();
+
+    assert_eq!(sink.take_error(), None);
+    let (_, mut source) = sink.into_parts();
+    let bytes = source.block_mut(4, 3);
+    assert_eq!(decode_be_sample(&bytes[3..6], 24), Some(-4_000_000));
+}
+
+#[test]
 fn song_capture_sink_duplicates_samples_for_high_rate_wamples() {
     let mut sink = SongCaptureSink::new(song_audio(4, 96_000, 8), MemorySource::with_sectors(5));
 

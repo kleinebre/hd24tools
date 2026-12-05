@@ -113,6 +113,11 @@ impl SectorSource for RawSectorSource {
         self.file.write_all(buffer)?;
         Ok(count as usize)
     }
+
+    fn sync(&mut self) -> Result<(), SectorError> {
+        self.file.sync_all()?;
+        Ok(())
+    }
 }
 
 /// Determine the number of whole sectors addressable through `file`.

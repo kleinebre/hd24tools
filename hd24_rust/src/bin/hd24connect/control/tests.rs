@@ -673,5 +673,8 @@ fn parses_realtime_recording_commands() {
     assert!(parse_command("rec-punch on").is_ok());
     assert!(parse_command("rec-route l-odd-r-even").is_ok());
     assert!(parse_command("rec-route r-odd-l-even").is_ok());
+    assert!(parse_command("rec-route mix-to-mono").is_ok());
+    assert!(parse_command("rec-route left-only").is_ok());
+    assert!(parse_command("rec-route right-only").is_ok());
     assert!(parse_command("rec-route sideways").is_err());
 }

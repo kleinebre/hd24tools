@@ -132,6 +132,7 @@ fn mount_speed_bytes() -> MutexGuard<'static, u64> {
 /// Store the measured mount write speed for subsequent song selections.
 pub fn set_mount_speed_bytes_per_second(bytes_per_second: u64) {
     *mount_speed_bytes() = bytes_per_second;
+    recorder().set_drive_bytes_per_second(bytes_per_second);
 }
 
 /// Return the measured mount write speed for the current drive.
@@ -243,6 +244,12 @@ pub fn locate_point(index: usize) -> Option<u32> {
 
 pub fn apply_state(state: RecorderState) {
     *recorder() = state;
+    refresh();
+}
+
+/// Re-apply the operator's persistent settings after song metadata was reloaded.
+pub fn restore_user_state(previous: &RecorderState) {
+    recorder().restore_user_state(previous);
     refresh();
 }
 
@@ -391,7 +398,6 @@ pub fn set_song_with_locate_points(
     state.set_logical_channels(tracks as usize);
     reset_arm_history();
     state.set_song_length(wamples);
-    state.seek(0);
     state.stop();
     state.auto_rec = false;
     state.all_input = false;
@@ -784,10 +790,14 @@ fn apply_loop_inputs() {
 
 fn preview_dialog() {
     let mut chooser = dialog::NativeFileChooser::new(dialog::NativeFileChooserType::BrowseDir);
+    if let Some(dir) = crate::settings::last_dir("preview_dir") {
+        let _ = chooser.set_directory(&dir);
+    }
     match chooser.try_show() {
         Ok(dialog::NativeFileChooserAction::Success) => {
             let directory = chooser.filename();
-            if !directory.as_os_str().is_empty() {
+            if !directory.as_os_str().is_empty() && directory.is_dir() {
+                crate::settings::remember_dir("preview_dir", &directory);
                 super::render_preview(Path::new(&directory));
             }
         }

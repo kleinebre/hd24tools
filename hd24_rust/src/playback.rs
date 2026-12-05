@@ -64,6 +64,19 @@ pub trait WampleSource: Send {
         decode_be_sample(&bytes, bits).ok_or(PlaybackError::InvalidWample)
     }
 
+    fn read_frame_f32(
+        &mut self,
+        wample: u32,
+        out: &mut [f32],
+        scale: f32,
+    ) -> Result<(), PlaybackError> {
+        for (track, sample_slot) in out.iter_mut().enumerate() {
+            let sample = self.read_sample(track, wample)?;
+            *sample_slot = sample as f32 / scale;
+        }
+        Ok(())
+    }
+
     fn set_track_slip(&mut self, _track: usize, _samples: i32) {}
 }
 
@@ -209,6 +222,10 @@ impl AudioBlockRing {
             }
         }
         None
+    }
+
+    fn block_data(&self) -> &[u8] {
+        &self.buffers[self.current].bytes
     }
 
     fn read_into_spare(
@@ -405,6 +422,45 @@ impl WampleSource for SongWampleSource {
         let sample = self.audio.block_track_sample(bytes, track_index, within)?;
         decode_be_sample(sample, self.bits()).ok_or(PlaybackError::InvalidWample)
     }
+
+    fn read_frame_f32(
+        &mut self,
+        wample: u32,
+        out: &mut [f32],
+        scale: f32,
+    ) -> Result<(), PlaybackError> {
+        if out.len() != self.tracks() {
+            return Err(PlaybackError::InvalidWample);
+        }
+        let has_slip = self.audio.song().track_slips.iter().any(|slip| *slip != 0);
+        if has_slip {
+            for (track, sample_slot) in out.iter_mut().enumerate() {
+                let sample = self.read_sample(track, wample)?;
+                *sample_slot = sample as f32 / scale;
+            }
+            return Ok(());
+        }
+        let (block_index, within) = self.block_position(wample)?;
+        if wample >= self.audio.song().wamples || block_index >= self.audio.required_blocks() {
+            out.fill(0.0);
+            return Ok(());
+        }
+        self.blocks
+            .ensure_current(&self.audio, self.fst.inner_mut(), block_index)?;
+        let block = self.blocks.block_data();
+        let bits = self.bits();
+        for (track, sample_slot) in out.iter_mut().enumerate() {
+            let track_index =
+                u32::try_from(track).map_err(|_| PlaybackError::InvalidTrack(track))?;
+            let bytes = self
+                .audio
+                .block_track_sample(block, track_index, within)
+                .map_err(|_| PlaybackError::InvalidWample)?;
+            let sample = decode_be_sample(bytes, bits).ok_or(PlaybackError::InvalidWample)?;
+            *sample_slot = sample as f32 / scale;
+        }
+        Ok(())
+    }
 }
 
 struct SilentWampleSource;
@@ -440,15 +496,22 @@ pub struct PlaybackRenderer {
     recorder: RecorderState,
     mixer: MixerState,
     tracks: usize,
+    sample_rate: u32,
     sample_scale: f32,
     frame_samples: Vec<f32>,
     meter_peaks: Vec<f32>,
     master_peaks: [f32; 2],
     capture_sink: Option<Box<dyn CaptureSink>>,
+    capture_writer: Option<crate::realtime::CaptureWriter>,
+    playback_ring: Option<crate::audio_frame_ring::AudioFrameConsumer>,
+    playback_prefetcher: Option<crate::realtime::PlaybackPrefetcher>,
+    playback_generation: u64,
+    playback_error: Option<String>,
     capture_writes_since_flush: usize,
     capture_error: Option<String>,
     pending_record_event: Option<RecordEvent>,
     crossfade_table: Vec<f32>,
+    capture_latency_wamples: u32,
 }
 
 impl PlaybackRenderer {
@@ -463,24 +526,33 @@ impl PlaybackRenderer {
         capture_sink: Box<dyn CaptureSink>,
     ) -> Self {
         let tracks = source.tracks();
-        let sample_scale = 2f32.powi(i32::from(source.bits()) - 1);
+        let bits = source.bits();
+        let sample_rate = source.sample_rate();
+        let sample_scale = 2f32.powi(i32::from(bits) - 1);
         let frame_samples = vec![0.0; tracks];
         let meter_peaks = vec![0.0; tracks];
-        let crossfade_table = crossfade_gain_table(CrossfadeCurve::Linear, source.sample_rate());
+        let crossfade_table = crossfade_gain_table(CrossfadeCurve::Linear, sample_rate);
         Self {
             source,
             recorder,
             mixer,
             tracks,
+            sample_rate,
             sample_scale,
             frame_samples,
             meter_peaks,
             master_peaks: [0.0, 0.0],
             capture_sink: Some(capture_sink),
+            capture_writer: None,
+            playback_ring: None,
+            playback_prefetcher: None,
+            playback_generation: 0,
+            playback_error: None,
             capture_writes_since_flush: 0,
             capture_error: None,
             pending_record_event: None,
             crossfade_table,
+            capture_latency_wamples: 0,
         }
     }
 
@@ -506,8 +578,50 @@ impl PlaybackRenderer {
         )
     }
 
+    pub fn enable_playback_prefetch(&mut self, capacity_frames: usize) {
+        self.playback_ring = None;
+        self.playback_prefetcher = None;
+        self.playback_error = None;
+        self.playback_generation = self.playback_generation.wrapping_add(1);
+        let Some(ring) =
+            crate::audio_frame_ring::AudioFrameRing::try_new(capacity_frames.max(2), self.tracks)
+        else {
+            return;
+        };
+        let (producer, consumer) = ring.split();
+        let source = std::mem::replace(&mut self.source, Box::new(SilentWampleSource));
+        let start = self.recorder.position_wample;
+        let prefetcher = crate::realtime::PlaybackPrefetcher::spawn(
+            source,
+            producer,
+            start,
+            self.playback_generation,
+        );
+        self.playback_ring = Some(consumer);
+        self.playback_prefetcher = Some(prefetcher);
+    }
+
+    pub fn playback_underruns(&self) -> u64 {
+        self.playback_ring
+            .as_ref()
+            .map(|r| r.stats().underruns)
+            .unwrap_or(0)
+    }
+
+    pub fn take_playback_error(&mut self) -> Option<String> {
+        self.playback_error.take().or_else(|| {
+            self.playback_prefetcher
+                .as_ref()
+                .and_then(|p| p.take_error())
+        })
+    }
+
+    pub fn playback_error(&self) -> Option<&str> {
+        self.playback_error.as_deref()
+    }
+
     pub fn output_rate(&self) -> u32 {
-        self.source.sample_rate()
+        self.sample_rate
     }
 
     pub fn recorder(&self) -> RecorderState {
@@ -515,7 +629,7 @@ impl PlaybackRenderer {
     }
 
     pub fn track_count(&self) -> usize {
-        self.source.tracks()
+        self.tracks
     }
 
     pub fn set_track_slip(&mut self, track: usize, samples: i32) {
@@ -539,8 +653,31 @@ impl PlaybackRenderer {
     }
 
     pub fn set_capture_sink(&mut self, sink: Box<dyn CaptureSink>) {
+        self.drain_capture();
+        self.capture_writer = None;
         self.capture_sink = Some(sink);
         self.capture_writes_since_flush = 0;
+    }
+
+    pub fn set_capture_sink_with_writer(
+        &mut self,
+        sink: Box<dyn CaptureSink>,
+        writer: crate::realtime::CaptureWriter,
+    ) {
+        self.drain_capture();
+        self.capture_sink = Some(sink);
+        self.capture_writer = Some(writer);
+        self.capture_writes_since_flush = 0;
+    }
+
+    /// Round-trip latency, in wamples, between the transport playhead and the
+    /// input samples delivered by the audio backend.
+    pub fn set_capture_latency_wamples(&mut self, wamples: u32) {
+        self.capture_latency_wamples = wamples;
+    }
+
+    pub fn capture_latency_wamples(&self) -> u32 {
+        self.capture_latency_wamples
     }
 
     pub fn stage_locate_edit(&mut self, index: usize, wamples: u32) {
@@ -553,7 +690,22 @@ impl PlaybackRenderer {
         if let Some(error) = self.capture_error.take() {
             return Some(error);
         }
+        if let Some(writer) = &self.capture_writer
+            && let Some(error) = writer.take_error()
+        {
+            return Some(error);
+        }
         self.capture_sink.as_mut()?.take_error()
+    }
+
+    pub fn stop_capture_writer(&mut self) {
+        if let Some(mut writer) = self.capture_writer.take() {
+            let _ = writer.flush_and_wait();
+            let _ = writer.stop();
+            if let Some(error) = writer.take_error() {
+                self.capture_error.get_or_insert(error);
+            }
+        }
     }
 
     pub fn queue_record_event(&mut self, event: RecordEvent) {
@@ -579,6 +731,54 @@ impl PlaybackRenderer {
     }
 
     #[cfg(jack)]
+    fn jack_input_value(&self, request: &JackRenderRequest, track: usize, frame: usize) -> f32 {
+        if request.all_input {
+            return request
+                .inputs
+                .get(track)
+                .and_then(|buffer| buffer.get(frame))
+                .copied()
+                .unwrap_or(0.0);
+        }
+        match self.recorder.input_source_for_track(track) {
+            crate::recorder::TrackInputSource::StereoLeft => request
+                .inputs
+                .first()
+                .and_then(|buffer| buffer.get(frame))
+                .copied()
+                .unwrap_or(0.0),
+            crate::recorder::TrackInputSource::StereoRight => request
+                .inputs
+                .get(1)
+                .and_then(|buffer| buffer.get(frame))
+                .copied()
+                .unwrap_or(0.0),
+            crate::recorder::TrackInputSource::StereoMix => {
+                let left = request
+                    .inputs
+                    .first()
+                    .and_then(|buffer| buffer.get(frame))
+                    .copied()
+                    .unwrap_or(0.0);
+                let right = request
+                    .inputs
+                    .get(1)
+                    .and_then(|buffer| buffer.get(frame))
+                    .copied()
+                    .unwrap_or(0.0);
+                (left + right) * 0.5
+            }
+            crate::recorder::TrackInputSource::JackPort(index) => request
+                .inputs
+                .get(index)
+                .and_then(|buffer| buffer.get(frame))
+                .copied()
+                .unwrap_or(0.0),
+            crate::recorder::TrackInputSource::None => 0.0,
+        }
+    }
+
+    #[cfg(jack)]
     fn monitor_jack_input_peaks(&mut self, request: &JackRenderRequest, frames: usize) {
         self.meter_peaks.fill(0.0);
         self.master_peaks = [0.0, 0.0];
@@ -586,21 +786,9 @@ impl PlaybackRenderer {
             if !self.recorder.is_track_monitoring_input(track) {
                 continue;
             }
-            let buffer = if request.all_input {
-                request.inputs.get(track)
-            } else {
-                match self.recorder.input_source_for_track(track) {
-                    crate::recorder::TrackInputSource::StereoLeft => request.inputs.first(),
-                    crate::recorder::TrackInputSource::StereoRight => request.inputs.get(1),
-                    crate::recorder::TrackInputSource::JackPort(index) => request.inputs.get(index),
-                    crate::recorder::TrackInputSource::None => None,
-                }
-            };
-            let Some(buffer) = buffer else {
-                continue;
-            };
-            for value in buffer.iter().take(frames) {
-                accumulate_peak(&mut self.meter_peaks, track, *value);
+            for frame in 0..frames {
+                let value = self.jack_input_value(request, track, frame);
+                accumulate_peak(&mut self.meter_peaks, track, value);
             }
         }
     }
@@ -617,11 +805,22 @@ impl PlaybackRenderer {
         let take_ended = self.recorder.recording
             && !state.recording
             && state.transport != crate::recorder::TransportState::Playing;
+        let seeked = state.position_wample != self.recorder.position_wample
+            || state.transport != self.recorder.transport;
         self.recorder = state;
+        if seeked {
+            self.playback_generation = self.playback_generation.wrapping_add(1);
+            if let Some(ring) = &mut self.playback_ring {
+                ring.clear();
+            }
+            if let Some(prefetcher) = &self.playback_prefetcher {
+                prefetcher.seek(self.recorder.position_wample, self.playback_generation);
+            }
+        }
         if take_ended {
             self.flush_capture();
         }
-        if self.capture_error.is_some() {
+        if self.capture_error.is_some() || self.playback_error.is_some() {
             self.recorder.stop();
         }
     }
@@ -636,6 +835,7 @@ impl PlaybackRenderer {
         let rendered = self.render_capture_frames(
             frames,
             input,
+            true,
             |_, _| {},
             |frame, _, left, right| {
                 output[frame * 2] = left;
@@ -652,6 +852,7 @@ impl PlaybackRenderer {
         &mut self,
         frames: usize,
         input: &CaptureFrames,
+        meter_input: bool,
         mut override_samples: G,
         mut emit: F,
     ) -> usize
@@ -674,9 +875,14 @@ impl PlaybackRenderer {
                 break;
             }
             if !self.read_frame(position) {
-                break;
+                if self.playback_error.is_some() {
+                    self.recorder.stop();
+                    break;
+                }
+                self.frame_samples.fill(0.0);
             }
-            self.apply_capture_input(position, rendered, input);
+            self.meter_disk_samples(true);
+            self.apply_capture_input(position, rendered, input, meter_input);
             override_samples(rendered, &mut self.frame_samples);
             let (left, right) = self.mixer.mix_frame(&self.frame_samples);
             emit(rendered, &self.frame_samples, left, right);
@@ -711,23 +917,43 @@ impl PlaybackRenderer {
         self.pending_record_event = None;
     }
 
-    fn apply_capture_input(&mut self, position: u32, frame: usize, input: &CaptureFrames) {
-        let gain = self.capture_gain(position);
+    fn apply_capture_input(
+        &mut self,
+        position: u32,
+        frame: usize,
+        input: &CaptureFrames,
+        meter_input: bool,
+    ) {
+        let monitor_gain = self.capture_gain(position);
+        let write = if self.recorder.recording && self.capture_error.is_none() {
+            self.capture_write_position(position)
+                .map(|write_position| (write_position, self.capture_gain(write_position)))
+        } else {
+            None
+        };
         for track in 0..self.tracks {
             if !self.recorder.is_track_monitoring_input(track) {
                 continue;
             }
             let value = self.input_value(track, frame, input);
-            self.frame_samples[track] = value * gain;
-            accumulate_peak(&mut self.meter_peaks, track, value);
-            if self.recorder.recording && self.capture_error.is_none() {
-                let sample = input_sample_to_i24(InputSample::F32(value * gain));
-                if let Some(sink) = &mut self.capture_sink {
-                    sink.write(position, track, sample);
-                }
-                self.capture_writes_since_flush += 1;
+            self.frame_samples[track] = value * monitor_gain;
+            if meter_input {
+                accumulate_peak(&mut self.meter_peaks, track, value);
             }
+            let Some((write_position, capture_gain)) = write else {
+                continue;
+            };
+            let sample = input_sample_to_i24(InputSample::F32(value * capture_gain));
+            if let Some(sink) = &mut self.capture_sink {
+                sink.write(write_position, track, sample);
+            }
+            self.capture_writes_since_flush += 1;
         }
+    }
+
+    fn capture_write_position(&self, position: u32) -> Option<u32> {
+        let write_position = position.checked_sub(self.capture_latency_wamples)?;
+        (write_position >= self.recorder.punch_in_wample).then_some(write_position)
     }
 
     fn capture_gain(&self, position: u32) -> f32 {
@@ -752,6 +978,11 @@ impl PlaybackRenderer {
         let buffer = match self.recorder.input_source_for_track(track) {
             crate::recorder::TrackInputSource::StereoLeft => &input.left,
             crate::recorder::TrackInputSource::StereoRight => &input.right,
+            crate::recorder::TrackInputSource::StereoMix => {
+                let left = input.left.get(frame).copied().unwrap_or(0.0);
+                let right = input.right.get(frame).copied().unwrap_or(0.0);
+                return (left + right) * 0.5;
+            }
             crate::recorder::TrackInputSource::JackPort(0) => &input.left,
             crate::recorder::TrackInputSource::JackPort(1) => &input.right,
             _ => return 0.0,
@@ -765,7 +996,12 @@ impl PlaybackRenderer {
 
     fn flush_capture_inner(&mut self, force: bool) -> bool {
         if !force && self.capture_writes_since_flush == 0 && self.capture_error.is_none() {
-            return false;
+            if let Some(writer) = &self.capture_writer
+                && let Some(error) = writer.take_error()
+            {
+                self.capture_error.get_or_insert(error);
+            }
+            return self.capture_error.is_some();
         }
         if let Some(sink) = &mut self.capture_sink {
             sink.flush();
@@ -773,12 +1009,30 @@ impl PlaybackRenderer {
                 self.capture_error.get_or_insert(error);
             }
         }
+        if force {
+            if let Some(writer) = &self.capture_writer {
+                let _ = writer.flush_and_wait();
+                if let Some(error) = writer.take_error() {
+                    self.capture_error.get_or_insert(error);
+                }
+            }
+        } else if let Some(writer) = &self.capture_writer
+            && let Some(error) = writer.take_error()
+        {
+            self.capture_error.get_or_insert(error);
+        }
         self.capture_writes_since_flush = 0;
         self.capture_error.is_some()
     }
 
     pub fn drain_capture(&mut self) {
         let _ = self.flush_capture_inner(true);
+        if let Some(writer) = &self.capture_writer {
+            let _ = writer.flush_and_wait();
+            if let Some(error) = writer.take_error() {
+                self.capture_error.get_or_insert(error);
+            }
+        }
     }
 
     pub fn set_mixer(&mut self, mixer: MixerState) {
@@ -800,20 +1054,74 @@ impl PlaybackRenderer {
     }
 
     fn read_frame(&mut self, position: u32) -> bool {
+        if self.playback_ring.is_some() {
+            return self.read_frame_from_ring(position);
+        }
         self.frame_samples.clear();
         for track in 0..self.tracks {
             let Ok(sample) = self.source.read_sample(track, position) else {
                 return false;
             };
             let value = sample as f32 / self.sample_scale;
-            accumulate_peak(&mut self.meter_peaks, track, value);
             self.frame_samples.push(value);
         }
         self.frame_samples.len() == self.tracks
     }
+
+    fn read_frame_from_ring(&mut self, position: u32) -> bool {
+        let Some(ring) = &mut self.playback_ring else {
+            return false;
+        };
+        let mut wample = 0u32;
+        let mut generation = 0u64;
+        for _ in 0..32 {
+            if !ring.try_pop_frame(&mut wample, &mut generation, &mut self.frame_samples) {
+                if let Some(prefetcher) = &self.playback_prefetcher
+                    && let Some(err) = prefetcher.take_error()
+                {
+                    self.playback_error.get_or_insert(err);
+                    return false;
+                }
+                self.playback_error = Some("HD_IS_TOO_SLOW".to_owned());
+                return false;
+            }
+            if generation != self.playback_generation {
+                continue;
+            }
+            if wample == position {
+                return true;
+            }
+            if wample < position {
+                continue;
+            }
+            if let Some(prefetcher) = &self.playback_prefetcher {
+                prefetcher.seek(position, self.playback_generation);
+            }
+            return false;
+        }
+        if let Some(prefetcher) = &self.playback_prefetcher
+            && let Some(err) = prefetcher.take_error()
+        {
+            self.playback_error.get_or_insert(err);
+        }
+        false
+    }
+
+    fn meter_disk_samples(&mut self, skip_monitored: bool) {
+        for (track, value) in self.frame_samples.iter().enumerate() {
+            if skip_monitored && self.recorder.is_track_monitoring_input(track) {
+                continue;
+            }
+            accumulate_peak(&mut self.meter_peaks, track, *value);
+        }
+    }
 }
 
 impl AudioSource for PlaybackRenderer {
+    fn set_capture_latency_wamples(&mut self, wamples: u32) {
+        self.capture_latency_wamples = wamples;
+    }
+
     #[cfg(jack)]
     fn all_input(&self) -> bool {
         self.recorder.all_input
@@ -856,8 +1164,13 @@ impl AudioSource for PlaybackRenderer {
             }
 
             if !self.read_frame(position) {
-                break;
+                if self.playback_error.is_some() {
+                    self.recorder.stop();
+                    break;
+                }
+                self.frame_samples.fill(0.0);
             }
+            self.meter_disk_samples(false);
             let (left, right) = self.mixer.mix_frame(&self.frame_samples);
             output[rendered * 2] = left;
             output[rendered * 2 + 1] = right;
@@ -898,6 +1211,7 @@ impl AudioSource for PlaybackRenderer {
         let rendered = self.render_capture_frames(
             frames,
             &capture,
+            !request.all_input,
             |frame, samples| {
                 if request.all_input {
                     for (index, sample) in samples.iter_mut().enumerate() {
@@ -920,6 +1234,7 @@ impl AudioSource for PlaybackRenderer {
             },
         );
         if request.all_input {
+            self.meter_peaks.fill(0.0);
             for (index, buffer) in request.inputs.iter().take(JACK_TRACK_PORTS).enumerate() {
                 for value in buffer.iter().take(rendered) {
                     accumulate_peak(&mut self.meter_peaks, index, *value);

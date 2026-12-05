@@ -359,6 +359,80 @@ fn stop_finalizes_take_and_clears_record_ready() {
 }
 
 #[test]
+fn restore_user_state_keeps_fresh_metadata_and_operator_settings() {
+    let mut previous = RecorderState::new(4, 48_000);
+    previous.set_song_length(48_000);
+    previous.set_arm(0, true).unwrap();
+    previous.set_arm(2, true).unwrap();
+    previous
+        .set_track_input(1, TrackInputSource::JackPort(5))
+        .unwrap();
+    previous.set_routing(InputRoutingPreset::LeftOnly);
+    previous.set_auto_input(true);
+    previous.set_all_input(true);
+    previous.set_auto_rec(true);
+    previous.set_rehearsal(true);
+    previous.set_punch_enabled(true);
+    previous.set_loop(100, 400, true).unwrap();
+    previous.seek(6_000);
+
+    let mut fresh = RecorderState::new(4, 96_000);
+    fresh.set_punch_in(1_000);
+    assert!(fresh.set_punch_out(2_000));
+    fresh.set_writable(true);
+
+    fresh.restore_user_state(&previous);
+
+    assert_eq!(fresh.position_wample, 6_000);
+    assert_eq!(fresh.song_wamples, 96_000);
+    assert_eq!(fresh.sample_rate, 96_000);
+    assert_eq!(fresh.punch_in_wample, 1_000);
+    assert_eq!(fresh.punch_out_wample, 2_000);
+    assert!(fresh.writable);
+    assert_eq!(fresh.input_routing, InputRoutingPreset::LeftOnly);
+    assert_eq!(
+        fresh.input_source_for_track(1),
+        TrackInputSource::JackPort(5)
+    );
+    assert!(fresh.auto_input);
+    assert!(fresh.all_input);
+    assert!(fresh.auto_rec);
+    assert!(fresh.rehearsal);
+    assert!(fresh.punch_enabled);
+    assert!(fresh.loop_enabled);
+    assert_eq!(fresh.loop_start, 100);
+    assert_eq!(fresh.loop_end, 400);
+    assert!(fresh.armed[0]);
+    assert!(!fresh.armed[1]);
+    assert!(fresh.armed[2]);
+}
+
+#[test]
+fn restore_user_state_clamps_position_and_loop_to_new_song_length() {
+    let mut previous = RecorderState::new(2, 48_000);
+    previous.set_song_length(100_000);
+    previous.seek(90_000);
+    previous.set_loop(40_000, 90_000, true).unwrap();
+
+    let mut fresh = RecorderState::new(2, 48_000);
+    fresh.set_song_length(50_000);
+    fresh.restore_user_state(&previous);
+
+    assert_eq!(fresh.position_wample, 50_000);
+    assert_eq!(fresh.loop_start, 40_000);
+    assert_eq!(fresh.loop_end, 50_000);
+
+    let mut shorter = RecorderState::new(2, 48_000);
+    shorter.set_song_length(20_000);
+    shorter.restore_user_state(&previous);
+
+    assert_eq!(shorter.position_wample, 20_000);
+    assert_eq!(shorter.loop_start, 20_000);
+    assert_eq!(shorter.loop_end, 20_000);
+    assert!(!shorter.loop_enabled);
+}
+
+#[test]
 fn auto_rec_captures_only_inside_the_punch_window() {
     let mut recorder = recording_state();
     recorder.set_punch_in(100);
@@ -564,6 +638,51 @@ fn routing_presets_map_stereo_sides_to_odd_and_even_tracks() {
         recorder.input_source_for_track(1),
         TrackInputSource::StereoLeft
     );
+}
+
+#[test]
+fn mono_and_single_channel_routing_presets_feed_every_track() {
+    let mut recorder = recording_state();
+
+    recorder.set_routing(InputRoutingPreset::MixToMono);
+    for track in 0..4 {
+        assert_eq!(
+            recorder.input_source_for_track(track),
+            TrackInputSource::StereoMix
+        );
+    }
+
+    recorder.set_routing(InputRoutingPreset::LeftOnly);
+    for track in 0..4 {
+        assert_eq!(
+            recorder.input_source_for_track(track),
+            TrackInputSource::StereoLeft
+        );
+    }
+
+    recorder.set_routing(InputRoutingPreset::RightOnly);
+    for track in 0..4 {
+        assert_eq!(
+            recorder.input_source_for_track(track),
+            TrackInputSource::StereoRight
+        );
+    }
+}
+
+#[test]
+fn routing_preset_tokens_and_ui_indices_round_trip() {
+    for (index, preset) in InputRoutingPreset::ALL.iter().enumerate() {
+        assert_eq!(preset.ui_index(), index as i32);
+        assert_eq!(
+            InputRoutingPreset::from_ui_index(index as i32),
+            Some(*preset)
+        );
+        assert_eq!(InputRoutingPreset::parse(preset.as_str()), Some(*preset));
+    }
+
+    assert_eq!(InputRoutingPreset::from_ui_index(-1), None);
+    assert_eq!(InputRoutingPreset::from_ui_index(5), None);
+    assert_eq!(InputRoutingPreset::parse("sideways"), None);
 }
 
 #[test]

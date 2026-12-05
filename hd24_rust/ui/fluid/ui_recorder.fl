@@ -1437,26 +1437,26 @@ INPUT}
       }
       Fl_Choice stereoinmap {
         label {Stereo input mapping} open
-        xywh {463 390 140 20} down_box BORDER_BOX labelsize 12 align 5 textsize 12 deactivate
+        xywh {463 390 140 20} down_box BORDER_BOX labelsize 12 align 5 textsize 12
       } {
         MenuItem {} {
-          label Normal
+          label {L->Odd, R->Even}
           xywh {5 5 36 21} labelsize 12
         }
         MenuItem {} {
-          label {Swap Left and Right}
+          label {L->Even, R->Odd}
           xywh {15 15 36 21} labelsize 12
         }
         MenuItem {} {
-          label {Mix to mono}
+          label {Average of L+R->All}
           xywh {15 15 36 21} labelsize 12
         }
         MenuItem {} {
-          label {Use Left only}
+          label {L->All}
           xywh {25 25 36 21} labelsize 12
         }
         MenuItem {} {
-          label {Use Right only}
+          label {R->All}
           xywh {35 35 36 21} labelsize 12
         }
       }

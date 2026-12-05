@@ -8,11 +8,16 @@ use std::io::Cursor;
 struct CountingSource {
     inner: MemorySource,
     reads: usize,
+    writes: usize,
 }
 
 impl CountingSource {
     fn new(inner: MemorySource) -> Self {
-        Self { inner, reads: 0 }
+        Self {
+            inner,
+            reads: 0,
+            writes: 0,
+        }
     }
 }
 
@@ -35,6 +40,7 @@ impl SectorSource for CountingSource {
     }
 
     fn write_sectors(&mut self, start: u64, buffer: &[u8]) -> Result<usize, SectorError> {
+        self.writes += 1;
         self.inner.write_sectors(start, buffer)
     }
 }
@@ -657,4 +663,103 @@ fn rejects_invalid_silence_ranges() {
             total: 3
         })
     ));
+}
+
+#[test]
+fn write_block_wamples_combines_track_writes_into_one_block_write() {
+    let audio =
+        SongAudio::new(superblock(3), song(2, 48_000, 24, 8), allocation(&[(1, 1)])).unwrap();
+    let mut source = CountingSource::new(MemorySource::with_sectors(5));
+    let first = [1_000_000, 2_000_000];
+    let second = [-1_000_000];
+    let writes = [
+        TrackWampleWrite {
+            track: 0,
+            start_wample: 1,
+            samples: &first,
+        },
+        TrackWampleWrite {
+            track: 1,
+            start_wample: 0,
+            samples: &second,
+        },
+    ];
+
+    audio.write_block_wamples(&mut source, 0, &writes).unwrap();
+
+    assert_eq!(source.reads, 1);
+    assert_eq!(source.writes, 1);
+    let bytes = source.inner.block_mut(1, 3);
+    assert_eq!(decode_be_sample(&bytes[3..6], 24), Some(1_000_000));
+    assert_eq!(decode_be_sample(&bytes[6..9], 24), Some(2_000_000));
+    assert_eq!(decode_be_sample(&bytes[768..771], 24), Some(-1_000_000));
+}
+
+#[test]
+fn write_block_wamples_applies_channel_multiplier() {
+    let audio =
+        SongAudio::new(superblock(3), song(4, 96_000, 24, 8), allocation(&[(1, 1)])).unwrap();
+    let mut source = CountingSource::new(MemorySource::with_sectors(5));
+    let samples = [1_234_567, 1_234_567, -2_345_678, -2_345_678];
+    let writes = [TrackWampleWrite {
+        track: 0,
+        start_wample: 0,
+        samples: &samples,
+    }];
+
+    audio.write_block_wamples(&mut source, 0, &writes).unwrap();
+
+    let bytes = source.inner.block_mut(1, 3);
+    assert_eq!(decode_be_sample(&bytes[0..3], 24), Some(1_234_567));
+    assert_eq!(decode_be_sample(&bytes[3..6], 24), Some(-2_345_678));
+    assert_eq!(decode_be_sample(&bytes[384..387], 24), Some(1_234_567));
+    assert_eq!(decode_be_sample(&bytes[387..390], 24), Some(-2_345_678));
+}
+
+#[test]
+fn write_block_wamples_rejects_ranges_crossing_a_block() {
+    let audio = SongAudio::new(
+        superblock(3),
+        song(2, 48_000, 24, 300),
+        allocation(&[(1, 1)]),
+    )
+    .unwrap();
+    let mut source = MemorySource::with_sectors(5);
+    let samples = [1, 2];
+    let start_wample = audio.wamples_per_block() - 1;
+    let writes = [TrackWampleWrite {
+        track: 0,
+        start_wample,
+        samples: &samples,
+    }];
+
+    let err = audio
+        .write_block_wamples(&mut source, 0, &writes)
+        .unwrap_err();
+    assert!(matches!(err, AudioError::InvalidGeometry(_)), "{err:?}");
+}
+
+#[test]
+fn write_block_wamples_writes_at_absolute_wample_inside_nonzero_block() {
+    let audio = SongAudio::new(
+        superblock(3),
+        song(2, 48_000, 24, 512),
+        allocation(&[(1, 2)]),
+    )
+    .unwrap();
+    let wamples_per_block = audio.wamples_per_block();
+    assert_eq!(wamples_per_block, 256);
+    let mut source = MemorySource::with_sectors(8);
+    let samples = [-4_000_000];
+    let writes = [TrackWampleWrite {
+        track: 0,
+        start_wample: wamples_per_block + 1,
+        samples: &samples,
+    }];
+
+    audio.write_block_wamples(&mut source, 1, &writes).unwrap();
+
+    let bytes = source.block_mut(4, 3);
+    assert_eq!(decode_be_sample(&bytes[3..6], 24), Some(-4_000_000));
+    assert_eq!(decode_be_sample(&bytes[0..3], 24), Some(0));
 }

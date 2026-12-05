@@ -64,4 +64,8 @@ impl<S: SectorSource> SectorSource for WordSwapSource<S> {
         swap_words_in_place(&mut swapped);
         self.inner.write_sectors(start, &swapped)
     }
+
+    fn sync(&mut self) -> Result<(), SectorError> {
+        self.inner.sync()
+    }
 }

@@ -213,6 +213,43 @@ fn read_choice_setting(prefs: &mut Preferences, entry: &str, default: u8, max: u
     parse_choice_setting(&prefs.get_str(entry).unwrap_or_default(), default, max)
 }
 
+pub fn last_dir(key: &str) -> Option<PathBuf> {
+    let mut prefs = preferences(root(), VENDOR, APPLICATION)?;
+    read_dir(&mut prefs, key)
+}
+
+pub fn remember_dir(key: &str, path: &Path) {
+    let Some(mut prefs) = preferences(root(), VENDOR, APPLICATION) else {
+        return;
+    };
+    write_dir(&mut prefs, key, path);
+}
+
+pub fn remember_path_dir(key: &str, path: &Path) {
+    let Some(dir) = path.parent() else {
+        return;
+    };
+    remember_dir(key, dir);
+}
+
+pub(crate) fn read_dir(prefs: &mut Preferences, key: &str) -> Option<PathBuf> {
+    let entry = dir_entry(key);
+    if !prefs.entry_exists(&entry) {
+        return None;
+    }
+    let value = prefs.get_str(&entry).ok()?;
+    let path = PathBuf::from(value);
+    path.is_dir().then_some(path)
+}
+
+pub(crate) fn write_dir(prefs: &mut Preferences, key: &str, path: &Path) {
+    let _ = prefs.set_str(&dir_entry(key), &path.to_string_lossy());
+}
+
+fn dir_entry(key: &str) -> String {
+    format!("last_dir_{key}")
+}
+
 #[cfg(test)]
 #[path = "settings/tests.rs"]
 mod tests;

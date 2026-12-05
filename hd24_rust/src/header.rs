@@ -97,6 +97,11 @@ impl SectorSource for HeaderSectorSource {
         }
         Err(SectorError::ReadOnly)
     }
+
+    fn sync(&mut self) -> Result<(), SectorError> {
+        self.header.sync()?;
+        self.data.sync()
+    }
 }
 
 /// Save the leading metadata sectors of a drive or image to a header file.

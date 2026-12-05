@@ -166,6 +166,10 @@ pub trait AudioSource: Send {
         self.render(frames, output)
     }
 
+    /// Report the round-trip backend latency, in frames, so capture can be
+    /// written back to the timecode that was actually played.
+    fn set_capture_latency_wamples(&mut self, _wamples: u32) {}
+
     /// Report whether all-input monitoring is active.
     #[cfg(jack)]
     fn all_input(&self) -> bool {
@@ -307,6 +311,26 @@ type StreamCallback = unsafe extern "C" fn(
     *mut c_void,
 ) -> c_int;
 
+#[repr(C)]
+struct PaStreamInfo {
+    struct_version: c_int,
+    input_latency: f64,
+    output_latency: f64,
+    sample_rate: f64,
+}
+
+fn latency_wamples(input_latency: f64, output_latency: f64, rate: f64) -> u32 {
+    if !input_latency.is_finite() || !output_latency.is_finite() || !rate.is_finite() || rate <= 0.0
+    {
+        return 0;
+    }
+    let frames = ((input_latency.max(0.0) + output_latency.max(0.0)) * rate).round();
+    if frames <= 0.0 {
+        return 0;
+    }
+    frames.min(f64::from(u32::MAX)) as u32
+}
+
 #[derive(Clone, Copy)]
 struct PortAudioApi {
     initialize: unsafe extern "C" fn() -> c_int,
@@ -324,6 +348,7 @@ struct PortAudioApi {
     start_stream: unsafe extern "C" fn(*mut c_void) -> c_int,
     stop_stream: unsafe extern "C" fn(*mut c_void) -> c_int,
     close_stream: unsafe extern "C" fn(*mut c_void) -> c_int,
+    get_stream_info: unsafe extern "C" fn(*mut c_void) -> *const PaStreamInfo,
     error_text: unsafe extern "C" fn(c_int) -> *const c_char,
 }
 
@@ -386,6 +411,7 @@ impl PortAudioBackend {
             start_stream: unsafe { symbol(handle, "Pa_StartStream")? },
             stop_stream: unsafe { symbol(handle, "Pa_StopStream")? },
             close_stream: unsafe { symbol(handle, "Pa_CloseStream")? },
+            get_stream_info: unsafe { symbol(handle, "Pa_GetStreamInfo")? },
             error_text: unsafe { symbol(handle, "Pa_GetErrorText")? },
         })
     }
@@ -438,6 +464,34 @@ impl PortAudioBackend {
                     user_data.cast::<Arc<Mutex<dyn AudioSource>>>(),
                 ))
             };
+        }
+    }
+
+    fn apply_stream_latency(&self, fallback_rate: u32) {
+        let Some(stream) = self.stream else {
+            return;
+        };
+        let Ok(api) = self.api() else {
+            return;
+        };
+        let info = unsafe { (api.get_stream_info)(stream) };
+        if info.is_null() {
+            return;
+        }
+        let info = unsafe { &*info };
+        let _ = info.struct_version;
+        let rate = if info.sample_rate > 0.0 {
+            info.sample_rate
+        } else {
+            f64::from(fallback_rate)
+        };
+        let wamples = latency_wamples(info.input_latency, info.output_latency, rate);
+        let Some(user_data) = self.user_data else {
+            return;
+        };
+        let source = unsafe { &*user_data.cast::<Arc<Mutex<dyn AudioSource>>>() };
+        if let Ok(mut source) = source.lock() {
+            source.set_capture_latency_wamples(wamples);
         }
     }
 
@@ -560,6 +614,7 @@ impl AudioBackend for PortAudioBackend {
         }
         self.running = true;
         self.sample_rate = Some(sample_rate);
+        self.apply_stream_latency(sample_rate);
         Ok(())
     }
 
@@ -597,6 +652,18 @@ type JackProcessCallback = unsafe extern "C" fn(u32, *mut c_void) -> c_int;
 
 #[cfg(jack)]
 const JACK_NO_START_SERVER: i32 = 1;
+#[cfg(jack)]
+const JACK_CAPTURE_LATENCY: c_int = 0;
+#[cfg(jack)]
+const JACK_PLAYBACK_LATENCY: c_int = 1;
+
+#[cfg(jack)]
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct JackLatencyRange {
+    min: u32,
+    max: u32,
+}
 
 #[cfg(jack)]
 type JackClientOpen = unsafe extern "C" fn(*const c_char, i32, *mut i32) -> JackClient;
@@ -621,6 +688,7 @@ struct JackApi {
         c_ulong,
     ) -> JackPort,
     port_get_buffer: unsafe extern "C" fn(JackPort, u32) -> *mut c_void,
+    port_latency_range: Option<unsafe extern "C" fn(JackPort, c_int, *mut JackLatencyRange)>,
     activate: unsafe extern "C" fn(JackClient) -> c_int,
     deactivate: unsafe extern "C" fn(JackClient) -> c_int,
     transport_query: unsafe extern "C" fn(JackClient, *mut c_void) -> c_int,
@@ -719,6 +787,7 @@ impl JackBackend {
             sample_rate: unsafe { symbol(handle, "jack_get_sample_rate")? },
             port_register: unsafe { symbol(handle, "jack_port_register")? },
             port_get_buffer: unsafe { symbol(handle, "jack_port_get_buffer")? },
+            port_latency_range: unsafe { symbol(handle, "jack_port_get_latency_range") }.ok(),
             activate: unsafe { symbol(handle, "jack_activate")? },
             deactivate: unsafe { symbol(handle, "jack_deactivate")? },
             transport_query: unsafe { symbol(handle, "jack_transport_query")? },
@@ -944,14 +1013,36 @@ impl JackBackend {
             all_input,
             inputs: &inputs,
         };
+        let latency = jack_latency_wamples(user.api, &user.inputs, &user.outputs);
         match user.source.try_lock() {
             Ok(mut source) => {
+                source.set_capture_latency_wamples(latency);
                 source.render_jack(&request, &mut outputs);
             }
             Err(_) => silence_buffers(&mut outputs),
         }
         0
     }
+}
+
+#[cfg(jack)]
+fn jack_latency_wamples(api: JackApi, inputs: &[JackPort], outputs: &[JackPort]) -> u32 {
+    let Some(query) = api.port_latency_range else {
+        return 0;
+    };
+    let mut input_latency = 0u32;
+    for &port in inputs {
+        let mut range = JackLatencyRange::default();
+        unsafe { query(port, JACK_CAPTURE_LATENCY, &mut range) };
+        input_latency = input_latency.max(range.max);
+    }
+    let mut output_latency = 0u32;
+    for &port in outputs {
+        let mut range = JackLatencyRange::default();
+        unsafe { query(port, JACK_PLAYBACK_LATENCY, &mut range) };
+        output_latency = output_latency.max(range.max);
+    }
+    input_latency.saturating_add(output_latency)
 }
 
 #[cfg(jack)]

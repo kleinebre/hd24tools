@@ -345,6 +345,11 @@ impl SectorSource for SmartSectorSource {
         }
         Ok(count as usize)
     }
+
+    fn sync(&mut self) -> Result<(), SectorError> {
+        self.file.sync_all()?;
+        Ok(())
+    }
 }
 
 fn read_u32(buffer: &[u8], offset: usize) -> u32 {

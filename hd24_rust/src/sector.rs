@@ -30,6 +30,15 @@ pub trait SectorSource: Send {
     /// Returns the number of sectors written.
     fn write_sectors(&mut self, start: u64, buffer: &[u8]) -> Result<usize, SectorError>;
 
+    /// Flush pending writes to the underlying medium.
+    ///
+    /// Implementations backed by an operating-system cache should force the
+    /// data out so callers can measure real media throughput. Sources without
+    /// a cache may leave the default no-op.
+    fn sync(&mut self) -> Result<(), SectorError> {
+        Ok(())
+    }
+
     /// Read a single sector into `sector`.
     fn read_sector(
         &mut self,
@@ -64,6 +73,10 @@ impl<T: SectorSource + ?Sized> SectorSource for Box<T> {
 
     fn write_sectors(&mut self, start: u64, buffer: &[u8]) -> Result<usize, SectorError> {
         self.as_mut().write_sectors(start, buffer)
+    }
+
+    fn sync(&mut self) -> Result<(), SectorError> {
+        self.as_mut().sync()
     }
 }
 

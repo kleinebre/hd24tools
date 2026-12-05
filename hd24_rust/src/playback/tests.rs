@@ -515,6 +515,34 @@ fn tracks_peak_levels_for_vu_meters() {
 }
 
 #[test]
+fn playing_meter_uses_input_only_for_monitored_track() {
+    let mut renderer = renderer(vec![4_194_304, 4_194_304], 2);
+    let mut state = renderer.recorder();
+    state.set_arm(0, true).unwrap();
+    renderer.set_recorder_state(state);
+
+    render_capture(&mut renderer, 1, 0.1, 0.2);
+
+    let peaks = renderer.meter_peaks();
+    assert!((peaks[0] - 0.1).abs() < 0.0001);
+    assert!((peaks[1] - 0.5).abs() < 0.0001);
+}
+
+#[test]
+fn all_input_during_playback_meters_input_only() {
+    let mut renderer = renderer(vec![4_194_304, 4_194_304], 2);
+    let mut state = renderer.recorder();
+    state.set_all_input(true);
+    renderer.set_recorder_state(state);
+
+    render_capture(&mut renderer, 1, 0.1, 0.2);
+
+    let peaks = renderer.meter_peaks();
+    assert!((peaks[0] - 0.1).abs() < 0.0001);
+    assert!((peaks[1] - 0.2).abs() < 0.0001);
+}
+
+#[test]
 fn clears_meter_peaks_when_stopped() {
     let mut renderer = renderer(vec![8_388_608], 1);
     let mut output = vec![0.0; 4];
@@ -864,6 +892,7 @@ mod jack_render {
         assert!((rendered[0][0] - 0.25).abs() < 0.0001);
         assert!((rendered[JACK_TRACK_PORTS][0] - 0.125).abs() < 0.0001);
         assert!((rendered[JACK_TRACK_PORTS + 1][0] - 0.125).abs() < 0.0001);
+        assert!((renderer.meter_peaks()[0] - 0.25).abs() < 0.0001);
     }
 
     #[test]
@@ -1162,6 +1191,84 @@ fn capture_routes_left_to_odd_and_right_to_even_for_armed_tracks() {
 }
 
 #[test]
+fn capture_mix_to_mono_averages_both_sides_for_every_armed_track() {
+    let (mut renderer, sink) = capture_renderer(4, 8, |recorder| {
+        armed_for_capture(recorder);
+        recorder.set_routing(InputRoutingPreset::MixToMono);
+    });
+
+    render_capture(&mut renderer, 1, 0.25, 0.5);
+
+    assert_eq!(
+        sink.writes(),
+        vec![
+            CapturedWample {
+                wample: 0,
+                track: 0,
+                sample: 3_145_728,
+            },
+            CapturedWample {
+                wample: 0,
+                track: 1,
+                sample: 3_145_728,
+            },
+        ]
+    );
+}
+
+#[test]
+fn capture_left_only_feeds_every_armed_track() {
+    let (mut renderer, sink) = capture_renderer(4, 8, |recorder| {
+        armed_for_capture(recorder);
+        recorder.set_routing(InputRoutingPreset::LeftOnly);
+    });
+
+    render_capture(&mut renderer, 1, 0.25, -0.5);
+
+    assert_eq!(
+        sink.writes(),
+        vec![
+            CapturedWample {
+                wample: 0,
+                track: 0,
+                sample: 2_097_152,
+            },
+            CapturedWample {
+                wample: 0,
+                track: 1,
+                sample: 2_097_152,
+            },
+        ]
+    );
+}
+
+#[test]
+fn capture_right_only_feeds_every_armed_track() {
+    let (mut renderer, sink) = capture_renderer(4, 8, |recorder| {
+        armed_for_capture(recorder);
+        recorder.set_routing(InputRoutingPreset::RightOnly);
+    });
+
+    render_capture(&mut renderer, 1, 0.25, -0.5);
+
+    assert_eq!(
+        sink.writes(),
+        vec![
+            CapturedWample {
+                wample: 0,
+                track: 0,
+                sample: -4_194_304,
+            },
+            CapturedWample {
+                wample: 0,
+                track: 1,
+                sample: -4_194_304,
+            },
+        ]
+    );
+}
+
+#[test]
 fn set_capture_sink_replaces_the_default_sink() {
     let (mut renderer, initial_sink) = capture_renderer(2, 4, armed_for_capture);
     let replacement_sink = RecordingSink::default();
@@ -1423,6 +1530,176 @@ fn mid_buffer_record_event_starts_capture_at_its_sample_offset() {
             .collect::<Vec<_>>(),
         vec![2, 3]
     );
+}
+
+#[test]
+fn recorded_input_lands_at_the_playhead_timecode() {
+    let start = 1_000u32;
+    let first = 64usize;
+    let second = 32usize;
+    let total = first + second;
+    let (mut renderer, sink) = capture_renderer(2, start + total as u32 + 8, |recorder| {
+        armed_for_capture(recorder);
+        recorder.seek(start);
+    });
+
+    let left: Vec<f32> = (0..total)
+        .map(|frame| (frame as f32 + 1.0) / 128.0)
+        .collect();
+    let right = vec![0.0; total];
+    let mut output = vec![0.0; first * 2];
+    renderer.render_capture(
+        first,
+        &mut output,
+        &CaptureFrames::stereo(left[..first].to_vec(), right[..first].to_vec()),
+    );
+    let mut output = vec![0.0; second * 2];
+    renderer.render_capture(
+        second,
+        &mut output,
+        &CaptureFrames::stereo(left[first..].to_vec(), right[first..].to_vec()),
+    );
+
+    let track0: Vec<CapturedWample> = sink
+        .writes()
+        .into_iter()
+        .filter(|write| write.track == 0)
+        .collect();
+    let landed: Vec<u32> = track0.iter().map(|write| write.wample).collect();
+    let expected: Vec<u32> = (0..total).map(|frame| start + frame as u32).collect();
+    assert_eq!(
+        landed, expected,
+        "track 0 input landed at {landed:?}; expected {expected:?}"
+    );
+    for (frame, write) in track0.iter().enumerate() {
+        assert_eq!(
+            write.sample,
+            input_sample_to_i24(InputSample::F32(left[frame])),
+            "sample value changed at frame {frame}"
+        );
+    }
+}
+
+#[test]
+fn capture_latency_writes_late_input_back_to_its_timecode() {
+    let start = 500u32;
+    let latency = 37u32;
+    let frames = latency as usize + 16;
+    let (mut renderer, sink) = capture_renderer(2, start + frames as u32 + 8, |recorder| {
+        recorder.set_writable(true);
+        recorder.set_input_available(true);
+        recorder.set_drive_bytes_per_second(required_capture_bytes_per_second(96_000, 24));
+        recorder.set_arm(0, true).unwrap();
+        recorder.play();
+        recorder.seek(start);
+        recorder.set_record(true).unwrap();
+    });
+    renderer.set_capture_latency_wamples(latency);
+    assert_eq!(renderer.capture_latency_wamples(), latency);
+
+    let left: Vec<f32> = (0..frames)
+        .map(|frame| (frame as f32 + 1.0) / 128.0)
+        .collect();
+    let mut output = vec![0.0; frames * 2];
+    renderer.render_capture(
+        frames,
+        &mut output,
+        &CaptureFrames::stereo(left.clone(), vec![0.0; frames]),
+    );
+
+    let track0: Vec<CapturedWample> = sink
+        .writes()
+        .into_iter()
+        .filter(|write| write.track == 0)
+        .collect();
+    let landed: Vec<u32> = track0.iter().map(|write| write.wample).collect();
+    let expected: Vec<u32> = (latency as usize..frames)
+        .map(|frame| start + (frame - latency as usize) as u32)
+        .collect();
+    assert_eq!(
+        landed, expected,
+        "compensated input landed at {landed:?}; expected {expected:?}"
+    );
+    for (index, write) in track0.iter().enumerate() {
+        let frame = index + latency as usize;
+        assert_eq!(
+            write.sample,
+            input_sample_to_i24(InputSample::F32(left[frame])),
+            "sample value changed at frame {frame}"
+        );
+    }
+}
+
+#[test]
+fn capture_latency_does_not_write_before_the_punch_in() {
+    let start = 100u32;
+    let latency = 37u32;
+    let frames = latency as usize + 4;
+    let (mut renderer, sink) = capture_renderer(2, start + frames as u32 + 8, |recorder| {
+        recorder.set_writable(true);
+        recorder.set_input_available(true);
+        recorder.set_drive_bytes_per_second(required_capture_bytes_per_second(96_000, 24));
+        recorder.set_arm(0, true).unwrap();
+        recorder.play();
+        recorder.seek(start);
+        recorder.set_record(true).unwrap();
+    });
+    renderer.set_capture_latency_wamples(latency);
+
+    let mut output = vec![0.0; frames * 2];
+    renderer.render_capture(
+        frames,
+        &mut output,
+        &CaptureFrames::stereo(vec![0.5; frames], vec![0.0; frames]),
+    );
+
+    let landed: Vec<u32> = sink
+        .writes()
+        .into_iter()
+        .filter(|write| write.track == 0)
+        .map(|write| write.wample)
+        .collect();
+    assert_eq!(landed, vec![start, start + 1, start + 2, start + 3]);
+}
+
+#[test]
+fn capture_latency_keeps_the_punch_crossfade_at_the_stored_address() {
+    let start = 2_000u32;
+    let latency = 100u32;
+    let frames = 2_200usize;
+    let (mut renderer, sink) = capture_renderer(2, start + frames as u32 + 100, |recorder| {
+        recorder.set_writable(true);
+        recorder.set_input_available(true);
+        recorder.set_drive_bytes_per_second(required_capture_bytes_per_second(96_000, 24));
+        recorder.set_arm(0, true).unwrap();
+        recorder.set_punch_in(start);
+        recorder.set_punch_out(start + frames as u32 + 100);
+        recorder.set_auto_rec(true);
+        recorder.set_record(true).unwrap();
+        recorder.play();
+        recorder.seek(start);
+    });
+    renderer.set_capture_latency_wamples(latency);
+
+    let mut output = vec![0.0; frames * 2];
+    renderer.render_capture(
+        frames,
+        &mut output,
+        &CaptureFrames::stereo(vec![0.5; frames], vec![0.0; frames]),
+    );
+
+    let writes: Vec<CapturedWample> = sink
+        .writes()
+        .into_iter()
+        .filter(|write| write.track == 0)
+        .collect();
+    assert_eq!(writes.first().map(|write| write.wample), Some(start));
+    assert!(writes[0].sample.abs() < 1_000, "fade did not start at zero");
+    let faded_in = writes
+        .iter()
+        .find(|write| write.wample == start + 959)
+        .expect("write at the end of the crossfade");
+    assert_eq!(faded_in.sample, 4_194_304);
 }
 
 #[test]

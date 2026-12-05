@@ -81,6 +81,21 @@ fn audio_source_render_with_input_defaults_to_render() {
 }
 
 #[test]
+fn portaudio_latency_wamples_use_the_round_trip_time() {
+    assert_eq!(latency_wamples(0.010, 0.010, 48_000.0), 960);
+    assert_eq!(latency_wamples(0.0, 0.0, 48_000.0), 0);
+    assert_eq!(latency_wamples(-1.0, 0.005, 44_100.0), 221);
+}
+
+#[test]
+fn portaudio_latency_wamples_ignore_invalid_times() {
+    assert_eq!(latency_wamples(f64::NAN, 0.010, 48_000.0), 0);
+    assert_eq!(latency_wamples(0.010, f64::INFINITY, 48_000.0), 0);
+    assert_eq!(latency_wamples(0.010, 0.010, 0.0), 0);
+    assert_eq!(latency_wamples(0.010, 0.010, f64::NAN), 0);
+}
+
+#[test]
 fn portaudio_backend_has_a_stable_name() {
     let backend = PortAudioBackend::new();
 
@@ -196,11 +211,16 @@ mod jack {
 
     struct RecordingSource {
         requests: Arc<Mutex<Vec<RequestSnapshot>>>,
+        latencies: Arc<Mutex<Vec<u32>>>,
     }
 
     impl AudioSource for RecordingSource {
         fn all_input(&self) -> bool {
             true
+        }
+
+        fn set_capture_latency_wamples(&mut self, wamples: u32) {
+            self.latencies.lock().unwrap().push(wamples);
         }
 
         fn render(&mut self, _frames: usize, output: &mut [f32]) -> usize {
@@ -346,6 +366,23 @@ mod jack {
         buffer.map_or(ptr::null_mut(), |values| values.as_ptr() as *mut c_void)
     }
 
+    unsafe extern "C" fn port_latency_range(
+        _port: JackPort,
+        mode: c_int,
+        range: *mut JackLatencyRange,
+    ) {
+        if range.is_null() {
+            return;
+        }
+        let value = if mode == JACK_CAPTURE_LATENCY { 11 } else { 7 };
+        unsafe {
+            *range = JackLatencyRange {
+                min: value,
+                max: value,
+            }
+        };
+    }
+
     unsafe extern "C" fn activate(_client: JackClient) -> c_int {
         state().lock().unwrap().activated = true;
         0
@@ -393,6 +430,7 @@ mod jack {
             sample_rate,
             port_register,
             port_get_buffer,
+            port_latency_range: Some(port_latency_range),
             activate,
             deactivate,
             transport_query,
@@ -440,8 +478,10 @@ mod jack {
         let _guard = test_lock();
         reset_state();
         let requests = Arc::new(Mutex::new(Vec::new()));
+        let latencies = Arc::new(Mutex::new(Vec::new()));
         let source = Arc::new(Mutex::new(RecordingSource {
             requests: requests.clone(),
+            latencies: latencies.clone(),
         }));
         let mut backend = JackBackend::with_test_api(api());
         backend.start(48_000, source).unwrap();
@@ -451,6 +491,7 @@ mod jack {
         let callback_arg = guard.callback_arg as *mut c_void;
         drop(guard);
         assert_eq!(unsafe { callback(4, callback_arg) }, 0);
+        assert_eq!(*latencies.lock().unwrap(), vec![18]);
 
         let snapshots = requests.lock().unwrap();
         assert_eq!(snapshots.len(), 1);
@@ -550,6 +591,7 @@ mod jack {
         let requests = Arc::new(Mutex::new(Vec::new()));
         let source: Arc<Mutex<dyn AudioSource>> = Arc::new(Mutex::new(RecordingSource {
             requests: requests.clone(),
+            latencies: Arc::new(Mutex::new(Vec::new())),
         }));
         let mut backend = JackBackend::with_test_api(api());
         backend.start(48_000, source).unwrap();

@@ -123,7 +123,7 @@ Canonical names follow `<format>_<bits>_<channels>`: `wav_16_mono`,
 | `rec-record <bool>` | Set the REC button state; the recorder interprets Record Ready and punch semantics. |
 | `rec-rehearse <bool>` | Enable rehearsal monitoring without writing audio. |
 | `rec-punch <bool>` | Enable the punch gate used with Auto Rec. |
-| `rec-route <l-odd-r-even\|r-odd-l-even>` | Choose stereo input routing. |
+| `rec-route <l-odd-r-even\|r-odd-l-even\|mix-to-mono\|left-only\|right-only>` | Choose stereo input routing. |
 | `rec-all-input <bool>` | Enable input monitoring on every track. |
 | `rec-peakmode` | Cycle peak hold: `no-hold`, `momentary`, `continuous`. |
 | `rec-peakclear` | Clear held peaks. Preserves the C++ mode-counter quirk. |
@@ -216,10 +216,13 @@ Copy to PC/Copy to HD24 transfers;
 `transfer_cancelled` stays set until the next transfer or `transfer-clear`.
 `record_ready` and `recording` distinguish armed REC from an active take;
 `rehearse`, `punch_enabled`, `punch_in_wample` and `punch_out_wample` report the
-punch configuration. `input_routing` is `l-odd-r-even` or `r-odd-l-even`,
-`armed_tracks` is a comma-separated one-based list, `capture_rate` is the
+punch configuration. `input_routing` is `l-odd-r-even`, `r-odd-l-even`,
+`mix-to-mono`, `left-only` or `right-only`; `armed_tracks` is a comma-separated
+one-based list, `capture_rate` is the
 renderer's input rate and `rate_mismatch` reports a mismatch with the song rate.
-`drive_bytes_per_second` is the sustained throughput measured by the mount probe,
+`drive_bytes_per_second` is the conservative sustained throughput measured by the
+mount probe (the slowest short-window slice of a flush-forced write test, with
+25% headroom),
 `capture_bytes_per_second` is the rate required by the current song settings, and
 `drive_speed_ok` reports whether recording may use the mounted drive. REC and
 `rec-record on` are refused with `drive too slow for capture rate` while
@@ -317,8 +320,8 @@ The following commands are part of the `features/realtime_recording.md` design.
 - `rec-rehearse <on|off>` enables monitor-only punch behavior without writing
   audio.
 - `rec-punch <on|off>` enables the punch gate used with Auto Rec.
-- `rec-route <l-odd-r-even|r-odd-l-even>` selects which input feeds odd and even
-  physical tracks.
+- `rec-route <l-odd-r-even|r-odd-l-even|mix-to-mono|left-only|right-only>` selects
+  which stereo input feeds each armed physical track.
 - Snapshot fields: `record_ready`, `recording`, `rehearse`, `punch_enabled`,
   `punch_in_wample`, `punch_out_wample`, `input_routing`, `armed_tracks`,
   `capture_rate` and `rate_mismatch`.

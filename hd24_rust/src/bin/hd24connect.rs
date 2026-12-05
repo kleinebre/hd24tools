@@ -18,16 +18,17 @@ use hd24_rust::format::{FormatParams, create_smart_hd24_image, sectors_for_size}
 use hd24_rust::playback::PlaybackRenderer;
 use hd24_rust::recorder::TransportState;
 use hd24_rust::recording::{RecordingCapture, SharedRecordingSink};
+use hd24_rust::{CaptureWriter, FrameRing, RingCaptureSink};
 use hd24_rust::{
     CopyFormat, CopyOptions, DEFAULT_SPLIT_BYTES, ImportError, ImportListOptions, ImportWarning,
-    ImportWavOptions, InputRoutingPreset, LOCATE_LOOP_END, LOCATE_LOOP_START, LOCATE_POINT_COUNT,
-    LOCATE_PUNCH_IN, LOCATE_PUNCH_OUT, MAX_TRACKS, OpenMode, SPLIT_SIZES, TransferController,
-    TransferError, TransferProgress, copy_to_pc_with_progress as transfer_copy_to_pc,
-    create_project, create_song, delete_project, delete_song, erase_track, find_orphan_clusters,
-    format_image, import_track_list_with_progress_and_warnings, import_wav_to_track_with_warnings,
-    measure_catalog_write_speed, normalize_directory_path, plan_copy, read_track_list,
-    recover_orphan_clusters, recover_song_from_power_failure, save_drive_image, save_header_file,
-    set_last_project, set_last_song, set_project_name, set_song_length, set_song_locate_point,
+    ImportWavOptions, LOCATE_LOOP_END, LOCATE_LOOP_START, LOCATE_POINT_COUNT, LOCATE_PUNCH_IN,
+    LOCATE_PUNCH_OUT, MAX_TRACKS, OpenMode, SPLIT_SIZES, TransferController, TransferError,
+    TransferProgress, copy_to_pc_with_progress as transfer_copy_to_pc, create_project, create_song,
+    delete_project, delete_song, erase_track, find_orphan_clusters, format_image,
+    import_track_list_with_progress_and_warnings, import_wav_to_track_with_warnings,
+    normalize_directory_path, plan_copy, read_track_list, recover_orphan_clusters,
+    recover_song_from_power_failure, save_drive_image, save_header_file, set_last_project,
+    set_last_song, set_project_name, set_song_length, set_song_locate_point,
     set_song_locate_position, set_song_name, set_song_sample_rate, set_song_track_slip,
     set_song_write_protected, set_volume_name, sort_project_songs, stripe_smpte_track,
 };
@@ -200,16 +201,33 @@ fn take_recording_capture() -> Option<RecordingCapture> {
     recording_capture_lock(&slot).take()
 }
 
+fn stop_renderer_capture_writer() {
+    let sessions = playback_sessions();
+    let Some(session) = sessions.as_ref() else {
+        return;
+    };
+    let Ok(mut renderer) = renderer_lock(session) else {
+        return;
+    };
+    renderer.stop_capture_writer();
+}
+
 fn discard_recording_capture() {
+    stop_renderer_capture_writer();
     if let Some(capture) = take_recording_capture() {
         capture.cancel();
     }
 }
 
 fn finalize_recording_capture(final_wamples: u32) {
+    stop_renderer_capture_writer();
     let Some(mut capture) = take_recording_capture() else {
         return;
     };
+    if !capture.has_writes() {
+        capture.cancel();
+        return;
+    }
     if let Some(error) = capture.take_error() {
         capture.cancel();
         set_output("status_message", &format!("Recording write error: {error}"));
@@ -597,9 +615,11 @@ fn playback_stop() -> Result<(), AudioBackendError> {
     let final_wamples = playback_renderer_state()
         .map(|state| state.position_wample)
         .unwrap_or(0);
+    let preserved = recorder::state();
     let result = playback_stop_inner();
     finalize_recording_capture(final_wamples);
     flush_pending_track_slips();
+    recorder::restore_user_state(&preserved);
     result
 }
 
@@ -661,6 +681,13 @@ fn set_transfer_cancel_visible(visible: bool) {
 }
 
 fn begin_transfer(label: &str) -> TransferController {
+    if playback_renderer_state().is_some_and(|state| {
+        state.transport == hd24_rust::recorder::TransportState::Playing || state.recording
+    }) {
+        let _ = playback_stop();
+        recorder::stop();
+        set_output("status_message", "Stopped playback for transfer");
+    }
     let controller = TransferController::new();
     let mut state = transfer_run_state();
     *state = TransferRunState {
@@ -745,7 +772,24 @@ fn open_playback_renderer(
     match RecordingCapture::open(path, project, song) {
         Ok(capture) => {
             let slot = Arc::new(Mutex::new(Some(capture)));
-            renderer.set_capture_sink(Box::new(SharedRecordingSink::new(slot.clone())));
+            let sink = Arc::new(Mutex::new(SharedRecordingSink::new(slot.clone())));
+            let ring = FrameRing::try_new(
+                131072,
+                hd24_rust::CapturedWample {
+                    wample: 0,
+                    track: 0,
+                    sample: 0,
+                },
+            )
+            .ok_or_else(|| "cannot create capture ring".to_owned())?;
+            let (ring_sink, consumer) = RingCaptureSink::from_ring(ring);
+            let writer = CaptureWriter::spawn(
+                consumer,
+                sink,
+                ring_sink.flush_signal(),
+                ring_sink.locate_edits(),
+            );
+            renderer.set_capture_sink_with_writer(Box::new(ring_sink), writer);
             *recording_capture_slot() = slot;
         }
         Err(_) => {
@@ -762,6 +806,7 @@ fn reload_playback_renderer(
     slips: &[i32],
 ) -> Result<(), String> {
     let mut renderer = open_playback_renderer(path, project, song)?;
+    renderer.enable_playback_prefetch(4096);
     for (track, samples) in slips.iter().enumerate() {
         renderer.set_track_slip(track, *samples);
     }
@@ -858,6 +903,10 @@ fn apply_playback_backend_rate(session: &PlaybackSession) {
 }
 
 fn playback_start() {
+    if transfer_run_state().running {
+        set_output("status_message", "Transfer in progress");
+        return;
+    }
     recorder::play();
     if playback_is_playing() {
         playback_sync_recorder();
@@ -1033,7 +1082,7 @@ fn playback_seek(wample: u32) {
 }
 
 fn playback_sync_recorder() {
-    let error = {
+    let (capture_error, playback_error) = {
         let sessions = playback_sessions();
         let Some(session) = sessions.as_ref() else {
             return;
@@ -1056,10 +1105,17 @@ fn playback_sync_recorder() {
         }
         let state = renderer_controls_from_ui(&renderer);
         renderer.set_recorder_state(state);
-        renderer.take_capture_sink_error()
+        (
+            renderer.take_capture_sink_error(),
+            renderer.take_playback_error(),
+        )
     };
-    if let Some(error) = error {
+    if let Some(error) = capture_error {
         handle_capture_failure(&error);
+        return;
+    }
+    if let Some(error) = playback_error {
+        handle_playback_realtime_error(&error);
     }
 }
 
@@ -1072,11 +1128,39 @@ fn take_playback_capture_error() -> Option<String> {
     renderer.take_capture_sink_error()
 }
 
+fn take_playback_realtime_error() -> Option<String> {
+    let sessions = playback_sessions();
+    let session = sessions.as_ref()?;
+    let Ok(mut renderer) = renderer_lock(session) else {
+        return None;
+    };
+    renderer.take_playback_error()
+}
+
 fn handle_capture_failure(error: &str) {
     let _ = playback_stop();
     recorder::stop();
     let _ = take_playback_capture_error();
-    set_output("status_message", &format!("Recording write error: {error}"));
+    let _ = take_playback_realtime_error();
+    if error == "HD_IS_TOO_SLOW" {
+        fluid_setup::lcd_show_drive_too_slow();
+        set_output("status_message", "HD Is Too Slow");
+    } else {
+        set_output("status_message", &format!("Recording write error: {error}"));
+    }
+    update_snapshot();
+}
+
+fn handle_playback_realtime_error(error: &str) {
+    let _ = playback_stop();
+    recorder::stop();
+    let _ = take_playback_capture_error();
+    if error == "HD_IS_TOO_SLOW" {
+        fluid_setup::lcd_show_drive_too_slow();
+        set_output("status_message", "HD Is Too Slow");
+    } else {
+        set_output("status_message", &format!("Playback error: {error}"));
+    }
     update_snapshot();
 }
 
@@ -1134,6 +1218,10 @@ fn playback_channel_peaks() -> Vec<f32> {
 fn sync_playback_position() {
     if let Some(error) = take_playback_capture_error() {
         handle_capture_failure(&error);
+        return;
+    }
+    if let Some(error) = take_playback_realtime_error() {
+        handle_playback_realtime_error(&error);
         return;
     }
     let running = playback_is_running();
@@ -1223,6 +1311,14 @@ fn run() -> Result<(), String> {
     install_playback_timer();
     let mut main_window = build_window(&catalog);
     main_window.show();
+    if !no_drive {
+        let catalog_options = CatalogOpenOptions {
+            mode: selected_open_mode(),
+            header_path: options.header.clone(),
+            force: options.force,
+        };
+        refresh_mount_speed(&catalog, &catalog_options);
+    }
     let (sender, receiver) = app::channel::<Command>();
     let _socket = match options.control_socket.as_ref() {
         Some(path) => Some(start_socket_server(
@@ -1321,6 +1417,29 @@ fn require_write_mode() -> bool {
     false
 }
 
+fn is_block_device_path(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileTypeExt;
+        std::fs::metadata(path)
+            .map(|metadata| metadata.file_type().is_block_device())
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+fn mount_speed_label(catalog: &DriveCatalog) -> &'static str {
+    if is_block_device_path(&catalog.path) {
+        "Selecting Device"
+    } else {
+        "Selecting Image "
+    }
+}
+
 fn refresh_mount_speed(catalog: &DriveCatalog, options: &CatalogOpenOptions) {
     let can_test =
         options.mode == OpenMode::ReadWrite && options.header_path.is_none() && !options.force;
@@ -1328,8 +1447,40 @@ fn refresh_mount_speed(catalog: &DriveCatalog, options: &CatalogOpenOptions) {
         recorder::set_mount_speed_bytes_per_second(0);
         return;
     }
-    match measure_catalog_write_speed(catalog) {
-        Ok(bytes_per_second) => recorder::set_mount_speed_bytes_per_second(bytes_per_second),
+    let label = mount_speed_label(catalog);
+    let mut reported_percent = 0u8;
+    fluid_setup::lcd_show_mount_progress(label, reported_percent);
+    app::check();
+    let mut progress = |percent: u8| {
+        if percent != reported_percent {
+            reported_percent = percent;
+            fluid_setup::lcd_show_mount_progress(label, percent);
+        }
+        app::check();
+    };
+    let result = hd24_rust::measure_catalog_write_speed_detailed(
+        catalog,
+        hd24_rust::SpeedProbeOptions::default(),
+        &mut progress,
+    );
+    fluid_setup::lcd_restore_song_info();
+    match result {
+        Ok(result) => {
+            let gated = hd24_rust::apply_speed_headroom(result.measured_bytes_per_second);
+            recorder::set_mount_speed_bytes_per_second(gated);
+            if gated > 0 && !recorder::state().drive_speed_ok() {
+                fluid_setup::lcd_show_drive_too_slow();
+                let state = recorder::state();
+                set_output(
+                    "status_message",
+                    &format!(
+                        "HD is too slow: measured {} B/s, need {} B/s",
+                        result.measured_bytes_per_second,
+                        state.capture_bytes_per_second()
+                    ),
+                );
+            }
+        }
         Err(error) => {
             recorder::set_mount_speed_bytes_per_second(0);
             set_output(
@@ -1398,7 +1549,6 @@ fn open_initial_catalog_with_options(
     };
     match DriveCatalog::open_with_options(path, catalog_options.clone()) {
         Ok(catalog) => {
-            refresh_mount_speed(&catalog, &catalog_options);
             settings::remember_image(&catalog.path);
             Ok(Some(catalog))
         }
@@ -2924,9 +3074,14 @@ fn set_to_hd24_action(track: u32, action: u32) {
 fn choose_to_hd24_file() {
     let mut chooser = dialog::NativeFileChooser::new(dialog::NativeFileChooserType::BrowseFile);
     chooser.set_filter("*.wav");
+    if let Some(dir) = settings::last_dir("to_hd24_wav") {
+        let _ = chooser.set_directory(&dir);
+    }
     match chooser.try_show() {
         Ok(dialog::NativeFileChooserAction::Success) => {
-            insert_to_hd24_file(&chooser.filename());
+            let path = chooser.filename();
+            settings::remember_path_dir("to_hd24_wav", &path);
+            insert_to_hd24_file(&path);
         }
         Ok(_) => {}
         Err(error) => set_output(
@@ -3345,6 +3500,9 @@ fn render_preview(directory: &Path) {
 
 fn choose_copy_directory() {
     let mut chooser = dialog::NativeFileChooser::new(dialog::NativeFileChooserType::BrowseDir);
+    if let Some(dir) = settings::last_dir("copy_dir") {
+        let _ = chooser.set_directory(&dir);
+    }
     match chooser.try_show() {
         Ok(dialog::NativeFileChooserAction::Success) => {}
         Ok(_) => return,
@@ -3360,6 +3518,7 @@ fn choose_copy_directory() {
     if directory.as_os_str().is_empty() || !directory.is_dir() {
         return;
     }
+    settings::remember_dir("copy_dir", &directory);
     set_input("copy_project_dir", &directory.to_string_lossy());
 }
 
@@ -3698,6 +3857,9 @@ fn choose_save_path(title: &str, filter: &str) -> Option<(PathBuf, bool)> {
     let mut chooser = dialog::NativeFileChooser::new(dialog::NativeFileChooserType::BrowseSaveFile);
     chooser.set_title(title);
     chooser.set_filter(filter);
+    if let Some(dir) = settings::last_dir("save_path") {
+        let _ = chooser.set_directory(&dir);
+    }
     match chooser.try_show() {
         Ok(dialog::NativeFileChooserAction::Success) => {}
         Ok(_) => return None,
@@ -3710,6 +3872,7 @@ fn choose_save_path(title: &str, filter: &str) -> Option<(PathBuf, bool)> {
     if output.as_os_str().is_empty() {
         return None;
     }
+    settings::remember_path_dir("save_path", &output);
     let overwrite = output.exists();
     if overwrite
         && dialog::choice2_default(
@@ -3759,8 +3922,15 @@ fn show_system_info() {
 fn open_image_dialog() {
     let mut chooser = dialog::NativeFileChooser::new(dialog::NativeFileChooserType::BrowseFile);
     chooser.set_filter("Drive Images\t*.{img,bin,h24,hd24}");
+    if let Some(dir) = settings::last_dir("open_image") {
+        let _ = chooser.set_directory(&dir);
+    }
     match chooser.try_show() {
-        Ok(dialog::NativeFileChooserAction::Success) => open_image_path(&chooser.filename()),
+        Ok(dialog::NativeFileChooserAction::Success) => {
+            let path = chooser.filename();
+            settings::remember_path_dir("open_image", &path);
+            open_image_path(&path);
+        }
         Ok(_) => {}
         Err(error) => {
             dialog::alert_default(&format!("Cannot open file chooser: {error}"));
@@ -3769,7 +3939,7 @@ fn open_image_dialog() {
 }
 
 fn open_image_path(path: &Path) {
-    match open_catalog_with_options(path, CatalogOpenOptions::new(selected_open_mode())) {
+    match open_catalog_with_options_and_probe(path, CatalogOpenOptions::new(selected_open_mode())) {
         Ok(()) => return,
         Err(error) if is_invalid_catalog_error(&error) => {}
         Err(error) => {
@@ -3785,7 +3955,9 @@ fn open_image_path(path: &Path) {
     } else {
         None
     };
-    if open_catalog_with_options(path, CatalogOpenOptions::forced(selected_open_mode())).is_err() {
+    if open_catalog_with_options_and_probe(path, CatalogOpenOptions::forced(selected_open_mode()))
+        .is_err()
+    {
         dialog::alert_default(CANNOT_OPEN_DEVICE_IMAGE_MESSAGE);
         return;
     }
@@ -3825,7 +3997,7 @@ fn select_device_dialog() {
 }
 
 fn open_device_path(path: &Path) {
-    match open_catalog_with_options(path, CatalogOpenOptions::new(selected_open_mode())) {
+    match open_catalog_with_options_and_probe(path, CatalogOpenOptions::new(selected_open_mode())) {
         Ok(()) => return,
         Err(error) if is_invalid_catalog_error(&error) => {}
         Err(_) => {
@@ -3836,7 +4008,9 @@ fn open_device_path(path: &Path) {
     if !yes_no(INVALID_DEVICE_MESSAGE) {
         return;
     }
-    if open_catalog_with_options(path, CatalogOpenOptions::forced(selected_open_mode())).is_err() {
+    if open_catalog_with_options_and_probe(path, CatalogOpenOptions::forced(selected_open_mode()))
+        .is_err()
+    {
         dialog::alert_default(CANNOT_OPEN_DEVICE_MESSAGE);
         return;
     }
@@ -3850,10 +4024,18 @@ fn open_device_path(path: &Path) {
 fn choose_header_file() -> Option<PathBuf> {
     let mut chooser = dialog::NativeFileChooser::new(dialog::NativeFileChooserType::BrowseFile);
     chooser.set_filter("Drive Images\t*.{img,bin,h24,hd24}");
+    if let Some(dir) = settings::last_dir("open_header") {
+        let _ = chooser.set_directory(&dir);
+    }
     match chooser.try_show() {
         Ok(dialog::NativeFileChooserAction::Success) => {
             let path = chooser.filename();
-            (!path.as_os_str().is_empty()).then_some(path)
+            if path.as_os_str().is_empty() {
+                None
+            } else {
+                settings::remember_path_dir("open_header", &path);
+                Some(path)
+            }
         }
         Ok(_) => None,
         Err(error) => {
@@ -3968,6 +4150,9 @@ fn create_header_dialog() {
     }
     let mut chooser = dialog::NativeFileChooser::new(dialog::NativeFileChooserType::BrowseSaveFile);
     chooser.set_filter("*.h24");
+    if let Some(dir) = settings::last_dir("save_image") {
+        let _ = chooser.set_directory(&dir);
+    }
     match chooser.try_show() {
         Ok(dialog::NativeFileChooserAction::Success) => {}
         Ok(_) => return,
@@ -3980,6 +4165,7 @@ fn create_header_dialog() {
     if output.as_os_str().is_empty() {
         return;
     }
+    settings::remember_path_dir("save_image", &output);
     let overwrite = output.exists();
     if overwrite && !yes_no(CREATE_HEADER_OVERWRITE_MESSAGE) {
         return;
@@ -4139,21 +4325,22 @@ fn refresh_catalog(path: &Path) {
     }
 }
 
-fn reload_catalog(path: &Path) -> Result<(), hd24_rust::SectorError> {
+fn current_catalog_options(path: &Path) -> CatalogOpenOptions {
     let current = stored_catalog();
     let (header_path, forced) = current
         .as_ref()
         .filter(|catalog| catalog.path == path)
         .map(|catalog| (catalog.header_path.clone(), catalog.forced))
         .unwrap_or((None, false));
-    open_catalog_with_options(
-        path,
-        CatalogOpenOptions {
-            mode: selected_open_mode(),
-            header_path,
-            force: forced,
-        },
-    )
+    CatalogOpenOptions {
+        mode: selected_open_mode(),
+        header_path,
+        force: forced,
+    }
+}
+
+fn reload_catalog_and_probe(path: &Path) -> Result<(), hd24_rust::SectorError> {
+    open_catalog_with_options_and_probe(path, current_catalog_options(path))
 }
 
 fn install_header(header_path: &Path) -> Result<(), hd24_rust::SectorError> {
@@ -4163,30 +4350,41 @@ fn install_header(header_path: &Path) -> Result<(), hd24_rust::SectorError> {
     if current.path.as_os_str().is_empty() {
         return Err(hd24_rust::SectorError::Unsupported("no drive selected"));
     }
-    open_catalog_with_options(
-        &current.path,
-        CatalogOpenOptions {
-            mode: selected_open_mode(),
-            header_path: Some(header_path.to_path_buf()),
-            force: current.forced,
-        },
-    )
+    let options = CatalogOpenOptions {
+        mode: selected_open_mode(),
+        header_path: Some(header_path.to_path_buf()),
+        force: current.forced,
+    };
+    open_catalog_with_options_and_probe(&current.path, options)
 }
 
 fn open_catalog_with_options(
     path: &Path,
     options: CatalogOpenOptions,
 ) -> Result<(), hd24_rust::SectorError> {
-    let catalog = DriveCatalog::open_with_options(path, options.clone())?;
-    refresh_mount_speed(&catalog, &options);
+    let catalog = DriveCatalog::open_with_options(path, options)?;
     settings::remember_image(&catalog.path);
     update_widgets(&catalog);
+    Ok(())
+}
+
+fn open_catalog_with_options_and_probe(
+    path: &Path,
+    options: CatalogOpenOptions,
+) -> Result<(), hd24_rust::SectorError> {
+    let catalog = DriveCatalog::open_with_options(path, options.clone())?;
+    settings::remember_image(&catalog.path);
+    update_widgets(&catalog);
+    refresh_mount_speed(&catalog, &options);
     Ok(())
 }
 
 fn create_new_image_ui() {
     let mut chooser = dialog::NativeFileChooser::new(dialog::NativeFileChooserType::BrowseSaveFile);
     chooser.set_filter("*.h24");
+    if let Some(dir) = settings::last_dir("new_image") {
+        let _ = chooser.set_directory(&dir);
+    }
     match chooser.try_show() {
         Ok(dialog::NativeFileChooserAction::Success) => {}
         Ok(_) => return,
@@ -4199,6 +4397,7 @@ fn create_new_image_ui() {
     if path.as_os_str().is_empty() {
         return;
     }
+    settings::remember_path_dir("new_image", &path);
     let Some(size) = dialog::input_default("New image size", "40G") else {
         return;
     };
@@ -5158,9 +5357,6 @@ fn apply_command(command: Command) {
         Command::DriveSafety(enabled) => {
             fluid_setup::set_drive_safety(enabled);
             recorder::refresh_write_availability();
-            if enabled && let Some(catalog) = stored_catalog() {
-                refresh_mount_speed(&catalog, &CatalogOpenOptions::new(OpenMode::ReadWrite));
-            }
             update_snapshot();
         }
         Command::SelectTab(tab) => select_tab(tab),
@@ -5518,11 +5714,7 @@ fn snapshot_from_widgets() -> Snapshot {
     };
     let (audio_backend, audio_running) = playback_status();
     let recorder_state = recorder::state();
-    let input_routing = match recorder_state.input_routing {
-        InputRoutingPreset::LeftOddRightEven => "l-odd-r-even",
-        InputRoutingPreset::RightOddLeftEven => "r-odd-l-even",
-    }
-    .to_owned();
+    let input_routing = recorder_state.input_routing.as_str().to_owned();
     Snapshot {
         tab,
         tab_visible,

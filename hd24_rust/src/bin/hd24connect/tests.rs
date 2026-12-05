@@ -4573,6 +4573,94 @@ fn recorder_lcd_maps_control_bytes_to_cpp_gifs() {
 }
 
 #[test]
+fn mount_progress_bar_maps_percent_to_cells_and_text() {
+    let (empty, empty_text) = fluid_setup::lcd_progress_bar(0);
+    assert_eq!(empty, [0; fluid_setup::LCD_PROGRESS_CELLS]);
+    assert_eq!(empty_text, "  (0%)");
+
+    let (half, half_text) = fluid_setup::lcd_progress_bar(50);
+    assert_eq!(half, [5, 5, 5, 5, 5, 0, 0, 0, 0, 0]);
+    assert_eq!(half_text, " (50%)");
+
+    let (full, full_text) = fluid_setup::lcd_progress_bar(100);
+    assert_eq!(full, [5; fluid_setup::LCD_PROGRESS_CELLS]);
+    assert_eq!(full_text, "(100%)");
+}
+
+#[test]
+fn mount_progress_cells_use_progress_artwork() {
+    assert_eq!(fluid_setup::lcd_progress_gif(0), "HD24_matrix_32.gif");
+    assert_eq!(
+        fluid_setup::lcd_progress_gif(1),
+        "HD24_matrix_progress_1.gif"
+    );
+    assert_eq!(
+        fluid_setup::lcd_progress_gif(5),
+        "HD24_matrix_progress_5.gif"
+    );
+    assert_eq!(
+        fluid_setup::lcd_progress_gif(9),
+        "HD24_matrix_progress_5.gif"
+    );
+}
+
+#[test]
+fn mount_progress_artwork_files_exist() {
+    let images = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui/images");
+    for pixels in 1..=5 {
+        let path = images.join(fluid_setup::lcd_progress_gif(pixels));
+        assert!(
+            path.is_file(),
+            "missing progress artwork: {}",
+            path.display()
+        );
+    }
+}
+
+#[test]
+fn mount_progress_renders_label_bar_and_percentage_on_the_lcd() {
+    struct RestoreSongInfo;
+    impl Drop for RestoreSongInfo {
+        fn drop(&mut self) {
+            fluid_setup::lcd_restore_song_info();
+        }
+    }
+
+    on_gui_thread(|| {
+        let _window = build_window(&DriveCatalog::empty());
+        let _restore = RestoreSongInfo;
+
+        fluid_setup::lcd_show_mount_progress("Selecting Image ", 50);
+
+        for column in 0..5 {
+            let id = format!("recorder_visual_lcd_l2c{column:x}");
+            assert_eq!(
+                fluid_setup::visual_gif(&id).as_deref(),
+                Some("HD24_matrix_progress_5.gif")
+            );
+        }
+        for column in 5..10 {
+            let id = format!("recorder_visual_lcd_l2c{column:x}");
+            assert_eq!(
+                fluid_setup::visual_gif(&id).as_deref(),
+                Some("HD24_matrix_32.gif")
+            );
+        }
+        for (offset, code) in b" (50%)".iter().copied().enumerate() {
+            let id = format!("recorder_visual_lcd_l2c{:x}", 10 + offset);
+            assert_eq!(
+                fluid_setup::visual_gif(&id),
+                Some(fluid_setup::lcd_gif_name(code))
+            );
+        }
+        assert_eq!(
+            fluid_setup::visual_gif("recorder_visual_lcd_l1c0").as_deref(),
+            Some("HD24_matrix_83.gif")
+        );
+    });
+}
+
+#[test]
 fn help_messages_match_fluid_messages() {
     assert_eq!(
         fluid_setup::help_text("help_drive_safety"),
@@ -5610,6 +5698,20 @@ fn track_slip_hold_repeats_every_fifth_second() {
     });
 }
 
+/// Builds a playback session that is only good for exercising UI <-> renderer
+/// state synchronisation. It is **not** suitable for capture/recording tests:
+///
+/// - `PlaybackRenderer::new` installs `SilentCaptureSink`, so captured samples
+///   are discarded and `take_capture_sink_error` always returns `None`.
+/// - The null backend never spawns a render thread (`start` only stores the
+///   source), so `render_capture` is never called and the capture-flush /
+///   disk-write path never runs.
+///
+/// A test that only drives this session and asserts `transport == Playing`
+/// passes even when recording is completely broken. Recording tests must use a
+/// real image (`writable_recording_catalog`), start playback through
+/// `Command::Recorder(RecorderCommand::Play)` and advance the renderer with
+/// `drive_playback_render` so the real capture path runs.
 fn install_input_test_playback(auto_input: bool, all_input: bool) -> Arc<Mutex<PlaybackRenderer>> {
     let tracks = 2;
     let mut state = hd24_rust::RecorderState::new(tracks, 48_000);
@@ -5642,6 +5744,32 @@ fn stop_input_test_playback(renderer: &Arc<Mutex<PlaybackRenderer>>) {
     drop(renderer);
     let _ = playback_stop();
     sync_playback_position();
+}
+
+/// Advances a real playback session by rendering `frames` of input.
+///
+/// The null backend used by the tests has no audio thread, so without calling
+/// this the renderer, capture flush and disk writer never run.
+fn drive_playback_render(frames: usize) {
+    let sessions = playback_sessions();
+    let Some(session) = sessions.as_ref() else {
+        panic!("playback session was not started");
+    };
+    let Ok(mut renderer) = session.renderer.lock() else {
+        return;
+    };
+    let chunk_frames = frames.clamp(1, 128);
+    let mut remaining = frames;
+    while remaining > 0 {
+        let count = remaining.min(chunk_frames);
+        let input = hd24_rust::CaptureFrames::stereo(vec![0.5; count], vec![0.5; count]);
+        let mut output = vec![0.0; count * 2];
+        if renderer.render_capture(count, &mut output, &input) == 0 {
+            break;
+        }
+        remaining -= count;
+    }
+    renderer.drain_capture();
 }
 
 #[test]
@@ -5725,6 +5853,108 @@ fn recorder_arm_stays_set_across_playback_timer_sync() {
         let widget = app::widget_from_id::<button::CheckButton>("recorder_arm_01").unwrap();
         assert!(widget.value());
         apply_command(Command::Recorder(RecorderCommand::Stop));
+    });
+}
+
+fn writable_recording_catalog(prefix: &str) -> (TempPath, DriveCatalog) {
+    let temp = TempPath::new(prefix);
+    let params = FormatParams::new(MIN_TOTAL_SECTORS + 50_000_000);
+    create_smart_hd24_image(temp.path(), &params, false).unwrap();
+    create_song(temp.path(), 1, "Take", 48_000, 8).unwrap();
+    hd24_rust::set_song_length(temp.path(), 1, 1, 96_000, false).unwrap();
+    let catalog = DriveCatalog::open(temp.path(), OpenMode::ReadWrite).unwrap();
+    (temp, catalog)
+}
+
+fn configure_stop_state() {
+    recorder::seek(1_234);
+    recorder::set_arm(0, true).unwrap();
+    recorder::set_arm(2, true).unwrap();
+    recorder::set_routing(hd24_rust::InputRoutingPreset::MixToMono);
+    let mut state = recorder::state();
+    state
+        .set_track_input(3, hd24_rust::TrackInputSource::JackPort(5))
+        .unwrap();
+    recorder::apply_state(state);
+}
+
+fn assert_stop_state() {
+    let state = recorder::state();
+    assert_eq!(state.position_wample, 1_234, "playhead was reset");
+    assert!(state.armed[0], "track 1 lost its arm");
+    assert!(!state.armed[1], "track 2 gained an arm");
+    assert!(state.armed[2], "track 3 lost its arm");
+    assert_eq!(
+        state.input_routing,
+        hd24_rust::InputRoutingPreset::MixToMono,
+        "input mapping was reset"
+    );
+    assert_eq!(
+        state.input_source_for_track(3),
+        hd24_rust::TrackInputSource::JackPort(5),
+        "per-track input mapping was reset"
+    );
+}
+
+#[test]
+fn stop_preserves_playhead_arms_and_input_mapping() {
+    on_gui_thread(|| {
+        let (_temp, catalog) = writable_recording_catalog("stop_preserves_state");
+        let _app = app::App::default();
+        let _window = build_window(&catalog);
+        enable_drive_write_mode();
+        apply_command(Command::SelectProject(1));
+        apply_command(Command::SelectSong(1));
+        configure_stop_state();
+
+        apply_command(Command::Recorder(RecorderCommand::Play));
+        apply_command(Command::Recorder(RecorderCommand::Stop));
+
+        assert_stop_state();
+        apply_command(Command::DriveSafety(false));
+    });
+}
+
+#[test]
+fn stop_after_recording_preserves_playhead_arms_and_input_mapping() {
+    on_gui_thread(|| {
+        let (temp, catalog) = writable_recording_catalog("stop_after_recording");
+        let _app = app::App::default();
+        let _window = build_window(&catalog);
+        enable_drive_write_mode();
+        apply_command(Command::SelectProject(1));
+        apply_command(Command::SelectSong(1));
+        configure_stop_state();
+
+        apply_command(Command::Recorder(RecorderCommand::Play));
+
+        let (preview, _) = hd24_rust::SongAudio::open(temp.path(), 1, 1).unwrap();
+        let wamples_per_block = preview
+            .song()
+            .wamples_per_block(preview.superblock().audio_block_sectors)
+            .unwrap();
+        {
+            let slot = recording_capture_slot().clone();
+            let mut slot = recording_capture_lock(&slot);
+            let capture = slot.as_mut().expect("recording capture was not opened");
+            for wample in 0..wamples_per_block {
+                capture.write(wample, 0, 1_111_111);
+            }
+            capture.flush();
+        }
+        {
+            let mut sessions = playback_sessions();
+            let session = sessions.as_mut().expect("playback session was not started");
+            let mut renderer = renderer_lock(session).unwrap();
+            let mut state = renderer.recorder();
+            state.position_wample = wamples_per_block;
+            renderer.set_recorder_state(state);
+        }
+
+        apply_command(Command::Recorder(RecorderCommand::Stop));
+
+        assert_stop_state();
+        apply_command(Command::DriveSafety(false));
     });
 }
 
@@ -6447,6 +6677,23 @@ fn mount_speed_gate_reaches_recorder_and_snapshot() {
 }
 
 #[test]
+fn mount_speed_update_affects_current_recorder_state() {
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        let _window = build_window(&gui_test_catalog());
+        let fast = required_capture_bytes_per_second(96_000, MAX_TRACKS);
+
+        recorder::set_song("speed", 48_000, 48_000, 1, 2, false);
+        recorder::set_mount_speed_bytes_per_second(0);
+        assert!(!recorder::state().drive_speed_ok());
+
+        recorder::set_mount_speed_bytes_per_second(fast);
+        assert_eq!(recorder::state().drive_bytes_per_second(), fast);
+        assert!(recorder::state().drive_speed_ok());
+    });
+}
+
+#[test]
 fn manual_punch_stages_locate_edits_for_stop_commit() {
     on_gui_thread(|| {
         let _app = app::App::default();
@@ -6496,6 +6743,84 @@ fn manual_punch_stages_locate_edits_for_stop_commit() {
             sink.edits.lock().unwrap().as_slice(),
             &[(LOCATE_PUNCH_IN, 1_234), (LOCATE_PUNCH_OUT, 2_345)]
         );
+        recorder::stop();
+        let _ = playback_stop();
         stop_input_test_playback(&renderer);
+    });
+}
+
+#[test]
+fn rec_button_during_playback_keeps_transport_running() {
+    // Regression: clicking Record during playback used to stop the transport as
+    // soon as the first capture flush crossed into a non-zero audio block.
+    //
+    // The previous version of this test used `install_input_test_playback`,
+    // which installs `SilentCaptureSink` and starts a null backend that never
+    // renders. The capture flush/disk-write path therefore never ran and the
+    // bug went unseen. This version uses a real image and drives the renderer
+    // so the real capture path executes (see the note on
+    // `install_input_test_playback`).
+    on_gui_thread(|| {
+        let (temp, catalog) = writable_recording_catalog("rec_during_playback");
+        let _app = app::App::default();
+        let _window = build_window(&catalog);
+        enable_drive_write_mode();
+        apply_command(Command::SelectProject(1));
+        apply_command(Command::SelectSong(1));
+
+        let mut ui = recorder::state();
+        ui.set_writable(true);
+        ui.set_input_available(true);
+        ui.set_drive_bytes_per_second(required_capture_bytes_per_second(96_000, 24));
+        ui.set_arm(0, true).unwrap();
+        ui.set_arm(1, true).unwrap();
+        recorder::apply_state(ui);
+
+        apply_command(Command::Recorder(RecorderCommand::Play));
+
+        let (preview, _) = hd24_rust::SongAudio::open(temp.path(), 1, 1).unwrap();
+        let wamples_per_block = preview
+            .song()
+            .wamples_per_block(preview.superblock().audio_block_sectors)
+            .unwrap();
+        let seek_to = wamples_per_block + 64;
+        assert_eq!(seek_to / wamples_per_block, 1);
+        apply_command(Command::Recorder(RecorderCommand::Seek(seek_to)));
+        apply_command(Command::Recorder(RecorderCommand::Record(true)));
+
+        {
+            let sessions = playback_sessions();
+            let session = sessions.as_ref().expect("playback session was not started");
+            let renderer = session.renderer.lock().expect("renderer lock");
+            assert!(
+                renderer.recorder().recording,
+                "record command did not engage"
+            );
+        }
+
+        drive_playback_render(1_024);
+
+        let capture_error = take_playback_capture_error();
+        let realtime_error = take_playback_realtime_error();
+        let transport = {
+            let sessions = playback_sessions();
+            let session = sessions.as_ref().expect("playback session was not started");
+            session
+                .renderer
+                .lock()
+                .expect("renderer lock")
+                .recorder()
+                .transport
+        };
+        assert_eq!(capture_error, None, "capture failed while recording");
+        assert_eq!(realtime_error, None, "realtime error while recording");
+        assert_eq!(
+            transport,
+            TransportState::Playing,
+            "transport stopped after Record"
+        );
+
+        apply_command(Command::Recorder(RecorderCommand::Stop));
+        apply_command(Command::DriveSafety(false));
     });
 }

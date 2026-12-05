@@ -4,8 +4,8 @@
 
 Core implementation is in place: recorder state, punch/routing model, capture
 renderer, stop commit barrier and socket commands. REC and REHEARSE GUI buttons
-emit commands; routing is exposed through `rec-route` until a preset selector is
-added. JACK input ports and the default PortAudio stereo input supply
+emit commands; the Recorder tab routing dropdown and `rec-route` share the same
+five presets. JACK input ports and the default PortAudio stereo input supply
 `CaptureFrames` through the renderer capture sink, which writes batched samples
 into the selected song's HD24 audio blocks without metadata word swapping. Song
 selection now refreshes punch points and write protection; manual and rehearsal
@@ -17,9 +17,12 @@ the error in the status message. A take reserves free clusters in-process,
 writes audio through a provisional song view, and commits song-entry, allocation,
 drive-usage mirrors and backup metadata at STOP. A bounded mount-time write probe
 uses only the scratch undo area and refuses recording when sustained throughput
-cannot cover the selected song rate and armed-track count. Remaining acceptance
-work is listed in the test plan below: simulated crash/recovery, PortAudio device
-selection, and high-rate/equal-power render coverage.
+cannot cover the selected song rate and armed-track count. Backend round-trip
+latency is read from PortAudio stream info or JACK port latency ranges and
+subtracted from the capture write address so stored audio keeps its played
+timecode. Remaining acceptance work is listed in the test plan below: simulated
+crash/recovery, PortAudio device selection, high-rate/equal-power render
+coverage, and extending the capture window past punch-out to drain latency.
 
 ## Goal
 
@@ -50,14 +53,17 @@ cover the remaining ADAT-style cases.
 - **Input backend**: JACK or default PortAudio input. PortAudio uses the default
   stereo input device; JACK uses HD24connect JACK input ports (initial design:
   stereo L/R from `input1`/`input2`, externally patched in JACK).
-- **Routing dropdown** (Recorder tab): maps stereo input sides to logical HD24
-  tracks.
-  - `L -> Odd, R -> Even` (default): Left input feeds tracks 1,3,5,...; Right
-    feeds 2,4,6,...
-  - `R -> Odd, L -> Even`: reversed.
-  - Future extension: per-track routing so any stereo side can land on any track;
-    the internal state model should support this from the start, even if the
-    first UI exposes only presets.
+- **Routing dropdown** (Recorder tab): maps the PC stereo input sides to logical
+  HD24 input destinations. The dropdown labels are explicit:
+  - `L->Odd, R->Even` (default): Left feeds tracks 1,3,5,...; Right feeds
+    2,4,6,...
+  - `L->Even, R->Odd`: reversed.
+  - `Average of L+R->All`: every armed input track receives the average of Left
+    and Right.
+  - `L->All`: every armed input track receives Left only.
+  - `R->All`: every armed input track receives Right only.
+  - Future extension: per-track routing so a specific stereo side can be chosen
+    for any armed track; the model already stores per-track overrides.
 
 Routing only affects armed tracks being recorded/monitored through input; it
 does not remap disk playback.
@@ -105,7 +111,9 @@ playback before recording.
   recorder.
 
 Recorder meters show the recorder's selected monitor source: disk or input
-according to AUTO INPUT / ALL INPUT, including the switch during a punch. They are
+according to AUTO INPUT / ALL INPUT, including the switch during a punch. Each
+meter reflects only that selected source; disk and live-input peaks are not
+combined on one meter. They are
 upstream of the mixer, so mixer mute/solo, pan, EQ, and faders do not change them;
 the mixer has its own VU meters for what is actually heard. For example, recorder
 meters can show clipping while the mixer master fader is fully down and nothing is
@@ -178,7 +186,7 @@ Single-click-safe: no simultaneous PLAY+RECORD chord required.
 | `REHEARSE` | `button_rehearse` exists, deactivated | Toggle rehearse mode |
 | `PUNCH IN/OUT` | buttons exist | Seek in normal mode; set locate point in SET LOC mode |
 | Track slip controls | buttons/selector exist | Disabled while a take is active |
-| Routing dropdown | none | Stereo input preset, default `L->Odd,R->Even` |
+| Routing dropdown | `stereoinmap` wired | Five stereo input presets, default `L->Odd, R->Even` |
 
 ### 8. Record pass
 
@@ -208,7 +216,7 @@ Single-click-safe: no simultaneous PLAY+RECORD chord required.
   conditions allow capture.
 - `punch_enabled: bool`.
 - `punch_in_wample: u32`, `punch_out_wample: u32`.
-- `input_routing: InputRoutingPreset` / per-track source map.
+- `input_routing: InputRoutingPreset` with five presets / per-track source map.
 
 The active capture decision should be computed from transport + record-ready +
 punch + position + armed tracks, so UI cannot get stuck in "recording" while
@@ -228,15 +236,18 @@ stopped.
 ## Input routing model
 
 ```text
-TrackInputSource = None | StereoLeft | StereoRight | JackPort(n)
+TrackInputSource = None | StereoLeft | StereoRight | StereoMix | JackPort(n)
 ```
 
 Preset mapping:
 
-| Preset | Odd tracks (1-based) | Even tracks (1-based) |
-|--------|----------------------|-----------------------|
-| L->Odd, R->Even (default) | Left | Right |
-| R->Odd, L->Even | Right | Left |
+| Preset | Dropdown label | Destination |
+|--------|----------------|-------------|
+| `LeftOddRightEven` (default) | `L->Odd, R->Even` | Left to odd tracks, Right to even tracks |
+| `RightOddLeftEven` | `L->Even, R->Odd` | Left to even tracks, Right to odd tracks |
+| `MixToMono` | `Average of L+R->All` | Average of Left and Right to every armed track |
+| `LeftOnly` | `L->All` | Left to every armed track |
+| `RightOnly` | `R->All` | Right to every armed track |
 
 The model allows future per-track assignment without changing storage format.
 
@@ -296,6 +307,11 @@ HD24 audio data and FST/admin metadata are logically split. During recording:
 - **Audio area**: write audio blocks into clusters that are not currently
   allocated. Only audio data is written to the data area while the transport is
   rolling.
+- **Block mapping**: capture writes carry absolute song wamples. Group them by
+  `wample / wamples_per_block` to choose the audio block and convert the
+  in-block offset with `wample % wamples_per_block`. Never pass an absolute
+  wample to the per-block writer; doing so rejected every write past block 0 and
+  stopped the transport immediately after REC (`write_block_wamples`).
 - **RAM admin mirrors**: allocation has to happen in realtime, so keep the current
   song's 2-sector song entry, 5-sector allocation table, and updated drive-usage
   bits in RAM for the whole take. These are the working copies; the on-disk copies
@@ -389,6 +405,26 @@ configurable, defaulting to linear, with equal-power available for comparison.
 - A REC event arriving mid-buffer carries its buffer-relative sample offset; the
   renderer starts the edge at that sample rather than at the next buffer boundary.
 
+#### Latency compensation
+
+Loopback and overdub material arrives at the capture callback after the
+round-trip backend latency, so writing it at the current playhead stores it late.
+The renderer keeps a `capture_latency_wamples` offset and subtracts it from the
+write address, so a sample played at timecode X is stored at X:
+
+- PortAudio: `Pa_GetStreamInfo` supplies input and output latency after the
+  stream starts; their sum is converted to frames at the stream rate and pushed
+  to the renderer through `AudioSource::set_capture_latency_wamples`.
+- JACK: `jack_port_get_latency_range` (when the symbol is available) reports the
+  capture latency of the input ports and the playback latency of the output
+  ports; their maxima are summed per callback.
+- Writes whose compensated address falls before the punch-in point are skipped,
+  so pre-roll input cannot overwrite audio before the take.
+- Monitoring and meters are untouched; only the stored wample address shifts.
+- The tail after a punch-out is still gated at the raw playhead, so the final
+  latency-sized slice of a take is not captured yet. Extending the capture window
+  past punch-out by the latency is a follow-up.
+
 ### Glitch avoidance
 
 - Realtime callback: no disk I/O, no metadata commit, no UI, no blocking locks,
@@ -412,7 +448,7 @@ configurable, defaulting to linear, with equal-power available for comparison.
 - `rec-auto-rec <on|off>` - Auto Record button state (existing socket command).
 - `rec-rehearse <on|off>` - Rehearse button state (no audio writes).
 - `rec-punch <on|off>` - punch gate button state, if kept separate from Auto Rec.
-- `rec-route <l-odd-r-even|r-odd-l-even>` - routing preset.
+- `rec-route <l-odd-r-even|r-odd-l-even|mix-to-mono|left-only|right-only>` - routing preset.
 - Existing locate/set-locate/arm commands reused.
 
 Snapshot includes record-ready, recording-active, auto-rec, rehearse, punch
@@ -452,9 +488,29 @@ enabled, punch in/out, routing, armed tracks, capture rate and rate mismatch.
   count. This region is scratch and is cleared at power-off.
 - The probe runs after a normal read/write mount and when Drive Safety is enabled.
   Forced and header-overlaid recovery views are skipped because they are read-only.
+- The probe runs for a bounded window (currently 10 seconds, matching the HD24's
+  own drive-selection time) and periodically forces cached writes out to the
+  medium. This drains operating-system and drive write caches so the result
+  reflects sustained media throughput, including full-disk encryption and flush
+  stalls, rather than a short cache-absorbed burst.
+- The recorder LCD shows `Selecting Image`/`Selecting Device` with a 10-cell
+  progress bar and percentage during the scan. FLTK events are pumped while the
+  probe runs, and the progress display takes priority over normal LCD updates
+  until the scan finishes.
+- The result keeps the whole-window average, the slowest 250 ms slice and the
+  longest single write/sync stall. The conservative rate is the lower of the
+  average and the worst slice. A fast burst followed by a flush cannot pass.
+- The gated rate adds 25% headroom above the raw capture rate for metadata,
+  fragmentation and background system load.
 - The measured throughput is compared with the required capture rate for the
   effective rate, logical-track count and high-rate channel multiplier. Recording
   is refused before a take when the mounted drive cannot sustain that rate.
+- While the probe runs, the recorder character display shows `Selecting Image`
+  (or `Selecting Device`) on the first line and a 10-cell progress bar plus
+  percentage on the second line, matching the HD24.
+- The probe samples one bounded window. It cannot predict every later background
+  load, thermal throttle or fragmentation pattern, so a successful probe is a
+  strong preflight rather than a guarantee.
 - Raw external drives have no overlay to discard, so this preflight plus the
   stop-and-commit error path is their protection.
 
@@ -475,8 +531,8 @@ enabled, punch in/out, routing, armed tracks, capture rate and rate mismatch.
   unchanged and Auto Rec does not capture.
 - Track slip: buttons/UI are disabled and socket edits rejected during active
   recording; playback-only edits still flush at stop.
-- Renderer/capture tests with synthetic stereo input: L->odd/R->even and reverse
-  mapping, armed/unarmed, punch window, stop/flush.
+- Renderer/capture tests with synthetic stereo input: all five routing presets,
+  armed/unarmed, punch window, stop/flush.
 - Mute/solo: armed tracks are still written when muted or unsoloed; only
   monitoring is affected.
 - Metering: recorder meters follow disk/input monitor selection and ignore mixer
@@ -492,6 +548,10 @@ enabled, punch in/out, routing, armed tracks, capture rate and rate mismatch.
   samples on the write path.
 - REC timing: a mid-buffer REC event stamps the exact sample offset; the crossfade
   and first written sample occur there using the pre-roll buffer.
+- Latency compensation: with a backend latency of L wamples, input that arrives
+  when the playhead is at X+L is stored at X; input whose compensated address is
+  before the punch-in is skipped. PortAudio `Pa_GetStreamInfo` and JACK port
+  latency ranges are converted to frames with invalid values ignored.
 - Crossfade tests: linear default and equal-power both use precomputed tables;
   punch-in/out edges produce ramped transitions with no click-sized discontinuity
   on armed tracks.
@@ -505,8 +565,9 @@ enabled, punch in/out, routing, armed tracks, capture rate and rate mismatch.
 - Write failures (disk full, overflow, other I/O): transport stops, queued writes
   drain, normal admin commit runs, the error is surfaced, and no input is dropped
   silently.
-- Mount speed test: writes only to the undo area; a drive below the required
-  capture rate is refused before recording.
+- Mount speed test: writes only to the undo area, forces cache flushes, uses the
+  worst short-window slice plus 25% headroom; a drive below the required capture
+  rate is refused before recording; progress is shown on the recorder display.
 - Length/recovery: first pass extends song length to the final playhead; later
   passes do not; simulated crash leaves the system area unchanged and audio
   recoverable by the live-recovery workflow.

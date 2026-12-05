@@ -345,9 +345,13 @@ fn apply_master_input() {
 pub fn load_dialog() {
     let mut chooser = dialog::NativeFileChooser::new(dialog::NativeFileChooserType::BrowseFile);
     chooser.set_filter("*.mix");
+    if let Some(dir) = crate::settings::last_dir("mixer_load") {
+        let _ = chooser.set_directory(&dir);
+    }
     match chooser.try_show() {
         Ok(dialog::NativeFileChooserAction::Success) => {
             let path = chooser.filename();
+            crate::settings::remember_path_dir("mixer_load", &path);
             if let Err(error) = load(Path::new(&path)) {
                 set_output("status_message", &error);
             }
@@ -363,9 +367,13 @@ pub fn load_dialog() {
 pub fn save_dialog() {
     let mut chooser = dialog::NativeFileChooser::new(dialog::NativeFileChooserType::BrowseSaveFile);
     chooser.set_filter("*.mix");
+    if let Some(dir) = crate::settings::last_dir("mixer_save") {
+        let _ = chooser.set_directory(&dir);
+    }
     match chooser.try_show() {
         Ok(dialog::NativeFileChooserAction::Success) => {
             let path = chooser.filename();
+            crate::settings::remember_path_dir("mixer_save", &path);
             if let Err(error) = save(Path::new(&path)) {
                 set_output("status_message", &error);
             }
