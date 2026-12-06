@@ -22,9 +22,9 @@ __sint32 hd24project::projectid()
 
 hd24project::hd24project(hd24fs* p_parent, __sint32 p_myprojectid,
 			__uint32 p_projectsector, const char* p_projectname,
-			bool isnew) 
+			bool isnew)
 {
-#if (PROJDEBUG == 1) 
+#if (PROJDEBUG == 1)
 	cout << "CONSTRUCT hd24project " << p_myprojectid << endl;
 #endif
 	// initialize a new project.
@@ -37,13 +37,13 @@ hd24project::hd24project(hd24fs* p_parent, __sint32 p_myprojectid,
 		p_parent->readsectors(p_parent->devhd24,
 			p_parent->getprojectsectornum(myprojectid),
 			buffer,1); // fstfix follows
-			
+
 		p_parent->fstfix(buffer, 512);
 		projectname(p_projectname);
 	} else {
-#if (PROJDEBUG == 1) 
-		cout << "Create new project " 
-		<< p_projectname 
+#if (PROJDEBUG == 1)
+		cout << "Create new project "
+		<< p_projectname
 		<< " with id "
 	        << p_myprojectid << " on sec " <<p_projectsector << endl;
 #endif
@@ -52,14 +52,14 @@ hd24project::hd24project(hd24fs* p_parent, __sint32 p_myprojectid,
 			buffer[i]=0;
 		}
 		projectname(p_projectname);
-		this->save(p_projectsector);		
+		this->save(p_projectsector);
 	}
 }
 
-hd24project::hd24project(hd24fs* p_parent, __sint32 p_myprojectid) 
+hd24project::hd24project(hd24fs* p_parent, __sint32 p_myprojectid)
 {
 	// project id is 1-based
-#if (PROJDEBUG == 1) 
+#if (PROJDEBUG == 1)
 	cout << "Here we are. time to create the project object for proj. "
 	<< p_myprojectid << endl;
 #endif
@@ -78,71 +78,71 @@ hd24project::hd24project(hd24fs* p_parent, __sint32 p_myprojectid)
 		p_parent->readsectors(p_parent->devhd24,
 			projsecnum,
 			buffer,1); // fstfix follows
-			
+
 		p_parent->fstfix(buffer, 512);
 		//this->sort();
 	}
 
 }
 
-hd24project::~hd24project() 
+hd24project::~hd24project()
 {
-#if (PROJDEBUG == 1) 
+#if (PROJDEBUG == 1)
 	cout << "DESTRUCT hd24project " << myprojectid << endl;
 #endif
 	if (buffer != NULL) memutils::myfree("hd24project::buffer",buffer);
 }
 
-string* hd24project::projectname() 
+string* hd24project::projectname()
 {
 	string* ver=parentfs->version();
-	if (*ver == "1.00") 
+	if (*ver == "1.00")
 	{
-		delete ver;	
+		delete ver;
 		// version 1.0 filesystem.
 		string* tmp = new string("");
 		string* dummy = Convert::readstring(buffer, PROJINFO_PROJECTNAME_8, 8);
-		
+
 		*tmp += *dummy;
 		delete dummy;
-                
-		if (tmp->length() == 8) 
+
+		if (tmp->length() == 8)
 		{
 			dummy = Convert::readstring(buffer, PROJINFO_PROJECTNAME_8 + 10, 2);
 			*tmp += *dummy;
 			delete dummy;
 		}
-		
+
 		return tmp;
 	}
-	delete ver;	
+	delete ver;
 	return Convert::readstring(buffer, PROJINFO_PROJECTNAME, 64);
 }
 
 void hd24project::projectname(string newname)
 {
-	hd24fs::setname(this->buffer,newname,PROJINFO_PROJECTNAME_8,PROJINFO_PROJECTNAME);	
+	hd24fs::setname(this->buffer,newname,PROJINFO_PROJECTNAME_8,PROJINFO_PROJECTNAME);
 	return;
 }
 
-unsigned long hd24project::maxsongs() 
+unsigned long hd24project::maxsongs()
 {
 	return parentfs->maxsongsperproject();
 }
 
-unsigned long hd24project::getsongsectornum(int i) 
+unsigned long hd24project::getsongsectornum(int i)
 {
-	unsigned int songsec = Convert::getint32(buffer, 
+	unsigned int songsec = Convert::getint32(buffer,
 		PROJINFO_SONGLIST + ((i - 1) * 4));
-	// FIXME: Check for sensible values.		
+	// FIXME: Check for sensible values.
 	return songsec;
 }
 
-void hd24project::setsongsectornum(int i,__uint32 sector) 
+void hd24project::setsongsectornum(int i,__uint32 sector)
 {
-	Convert::setint32(buffer, 
+	Convert::setint32(buffer,
 		PROJINFO_SONGLIST + ((i - 1) * 4),sector);
-	// FIXME: Check for sensible values.		
+	// FIXME: Check for sensible values.
 	return;
 }
 
@@ -153,7 +153,7 @@ void hd24project::lastsongid(signed long songid)
 		return;
 
 	}
-	int maxsongsperproj = maxsongs();	
+	int maxsongsperproj = maxsongs();
 	if (songid>maxsongsperproj)
 	{
 		return;
@@ -170,17 +170,17 @@ void hd24project::lastsongid(signed long songid)
 	return;
 }
 
-signed long hd24project::lastsongid() 
+signed long hd24project::lastsongid()
 {
 	unsigned int lastsongsec = Convert::getint32(buffer, PROJINFO_LASTSONG);
-	
+
 	if (lastsongsec == 0)
 	{
 		return -1;
 	}
 
 	int maxsongsperproj = maxsongs();
-	for (int i = 1; i <= maxsongsperproj; i++) 
+	for (int i = 1; i <= maxsongsperproj; i++)
 	{
 		unsigned int songsec = getsongsectornum(i);
 
@@ -189,21 +189,17 @@ signed long hd24project::lastsongid()
 			return i;
 		}
 	}
-	
+
 	if (maxsongsperproj >= 1)
 	{
 		return 1;
 	}
-	
+
 	return -1;
 }
 
-__uint32 hd24project::songcount() 
+__uint32 hd24project::songcount()
 {
-	if (this==NULL)
-	{
-		return 0;
-	}
 	if (myprojectid == -1)
 	{
 		return 0;
@@ -212,38 +208,38 @@ __uint32 hd24project::songcount()
 		return 0;
 	}
 	__uint32 scount = Convert::getint32(buffer, PROJINFO_SONGCOUNT);
-	
+
 	if (scount > 99)
 	{
 		return 99;
 	}
-	
+
 	return scount;
 }
 
-hd24song* hd24project::getsong(unsigned long songid) 
+hd24song* hd24project::getsong(unsigned long songid)
 {
-#if (PROJDEBUG == 1) 
+#if (PROJDEBUG == 1)
 	cout << "get song " << songid << endl;
-#endif	
+#endif
 	return new hd24song(this,songid);
 }
 
 void hd24project::save(__uint32 projsector)
 {
-#if (PROJDEBUG == 1) 
+#if (PROJDEBUG == 1)
 	cout << "save project info to sector " << projsector << endl;
 #endif
-	if (buffer==NULL) 
+	if (buffer==NULL)
 	{
 		return;	 // nothing to do!
 	}
-	parentfs->fstfix(buffer,512); // sector is now in native format again 
-	parentfs->setsectorchecksum(buffer,0,projsector,1);     
+	parentfs->fstfix(buffer,512); // sector is now in native format again
+	parentfs->setsectorchecksum(buffer,0,projsector,1);
 	parentfs->writesectors(parentfs->devhd24,
 			projsector,
 			buffer,1);
-	
+
 	parentfs->fstfix(buffer,512); // sector is now in 'fixed' format
 	parentfs->commit();
 }
@@ -253,10 +249,10 @@ void hd24project::save()
 	// This is capable of handling only 1-sector-per-project projects.
 	// save(projsector) is only intended for new projects.
 	__uint32 projsector=parentfs->getprojectsectornum(this->myprojectid);
-#if (PROJDEBUG == 1) 
+#if (PROJDEBUG == 1)
 	cout << "save project info to sector " << projsector << endl;
-#endif	
-	if (projsector==0) 
+#endif
+	if (projsector==0)
 	{
 		return; // safety measure
 	}
@@ -269,17 +265,17 @@ __uint32 hd24project::getunusedsongslot()
 	__uint32 unusedsongslot=INVALID_SONGENTRY;
 
 	int maxsongcount=this->maxsongs();
-	for (int j=1; j<=maxsongcount;j++) 
+	for (int j=1; j<=maxsongcount;j++)
 	{
 		// get song sector info.
 		__uint32 songsector = getsongsectornum(j);
-		if (songsector==0) 
+		if (songsector==0)
 		{
 			unusedsongslot=(j-1);
 			break;
 		}
 	}
-	
+
 	return unusedsongslot;
 }
 
@@ -298,7 +294,7 @@ hd24song* hd24project::createsong(const char* songname,__uint32 logicaltrackcoun
 		return NULL;
 	}
 	__uint32 songslot=getunusedsongslot();
-	if (songslot==INVALID_SONGENTRY) 
+	if (songslot==INVALID_SONGENTRY)
 	{
 		// project is full.
 		return NULL;
@@ -315,7 +311,7 @@ hd24song* hd24project::createsong(const char* songname,__uint32 logicaltrackcoun
 
 	// So, we have got a free songsector and a free song slot.
 	unsigned char songbuf[512*7];
-	for (int i=0;i<(7*512);i++) 
+	for (int i=0;i<(7*512);i++)
 	{
 		songbuf[i]=(unsigned char)(0);
 	}
@@ -325,11 +321,11 @@ hd24song* hd24project::createsong(const char* songname,__uint32 logicaltrackcoun
 	string* setsongname=hd24song::songname(parentfs,songbuf);
 	delete setsongname;
 
-	hd24song::samplerate((unsigned char*)songbuf,samplerate); 
+	hd24song::samplerate((unsigned char*)songbuf,samplerate);
 	hd24song::logical_channels((unsigned char*)songbuf,logicaltrackcount) ;// depends on samplerate
 	__uint32 songsector=newsongsector;
 
-	// - Create the empty song at the songsector 
+	// - Create the empty song at the songsector
 	// (2 sectors in size)
  	// - Create empty allocation info at songsector+2
 	// (5 sectors in size)
@@ -353,11 +349,11 @@ hd24song* hd24project::createsong(const char* songname,__uint32 logicaltrackcoun
 	////////////////////////
 	// Now commit the FS
 	parentfs->commit();
-	
+
 	return getsong(songslot+1);
 }
 
-__uint32 hd24project::deletesong(__uint32 songid) 
+__uint32 hd24project::deletesong(__uint32 songid)
 {
 	hd24song* songtodel=this->getsong(songid);
 #if (PROJDEBUG == 1)
@@ -369,7 +365,7 @@ __uint32 hd24project::deletesong(__uint32 songid)
 #endif
 	songsector++; songsector--; // prevent 'variable not used' warning
 
-	if (songtodel==NULL) 
+	if (songtodel==NULL)
 	{
 #if (PROJDEBUG == 1)
 	cout << "song to del==null " << endl;
@@ -381,7 +377,7 @@ __uint32 hd24project::deletesong(__uint32 songid)
 
 	// delete song from project list by shifting left
 	// all other songs...
-	for (__uint32 i=songid;i<99;i++) 
+	for (__uint32 i=songid;i<99;i++)
 	{
 #if (PROJDEBUG == 1)
 	cout << "set new sector for song id " << i <<" to " << getsongsectornum(i+1) << endl;
@@ -410,8 +406,8 @@ __uint32 hd24project::deletesong(__uint32 songid)
 #if (PROJDEBUG ==1)
 	cout << "refresh song usage table (+superblock) " << endl;
 #endif
-	parentfs->rewritesongusage(); 
-	
+	parentfs->rewritesongusage();
+
 	unsigned char* sectors_driveusage=parentfs->getsectors_driveusage();
 
 	// now, we still have the song object songtodel,
@@ -430,7 +426,7 @@ __uint32 hd24project::deletesong(__uint32 songid)
 #if (PROJDEBUG ==1)
 	cout << "Save drive usage." << endl;
 #endif
-	parentfs->savedriveusage();	
+	parentfs->savedriveusage();
 #if (PROJDEBUG ==1)
 	cout << "Commit FS" << endl;
 #endif
@@ -455,7 +451,7 @@ void hd24project::sort()
 		delete song1;
 		song1=NULL;
 	}
-	
+
       	for(i = 1; i <= arrayLength ; i++)
      	{
           	for (j=0; j < (arrayLength -1); j++)
@@ -474,11 +470,11 @@ void hd24project::sort()
 			}
 		}
 	}
-	
+
 	for (i=1;i<=arrayLength;i++)
 	{
 		free(songnames[i-1]);
 	}
 	free(songnames);
 	return;
-}	
+}
