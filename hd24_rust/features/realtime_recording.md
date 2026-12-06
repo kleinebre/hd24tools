@@ -497,12 +497,17 @@ enabled, punch in/out, routing, armed tracks, capture rate and rate mismatch.
   reflects sustained media throughput, including full-disk encryption and flush
   stalls, rather than a short cache-absorbed burst.
 - The recorder LCD shows `Selecting Image`/`Selecting Device` with a 10-cell
-  progress bar and percentage during the scan. FLTK events are pumped while the
-  probe runs, and the progress display takes priority over normal LCD updates
-  until the scan finishes.
+  progress bar and percentage during the scan. The probe runs on a worker thread
+  while the UI thread drives the percentage from elapsed wall-clock time, so the
+  bar advances smoothly even while a write or flush call blocks. FLTK events are
+  pumped while the probe runs, and the progress display takes priority over
+  normal LCD updates until the scan finishes.
 - The result keeps the whole-window average, the slowest 250 ms slice and the
   longest single write/sync stall. The conservative rate is the lower of the
   average and the worst slice. A fast burst followed by a flush cannot pass.
+- The longest single write/sync stall is recorded in the recorder state and
+  reported by the control API as `drive_max_stall_ms`, so callers can compare a
+  drive's worst stall against the capture ring's buffering budget.
 - The gated rate adds 25% headroom above the raw capture rate for metadata,
   fragmentation and background system load.
 - The measured throughput is compared with the required capture rate for the
