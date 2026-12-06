@@ -209,7 +209,7 @@ pub(crate) fn measure_mount_write_speed_with_options(
             bucket_bytes = 0;
         }
 
-        let percent = probe_percent(started, options.window);
+        let percent = mount_progress_percent(started.elapsed(), options.window);
         if percent > reported_percent || last_progress.elapsed() >= options.progress_interval {
             reported_percent = reported_percent.max(percent);
             last_progress = Instant::now();
@@ -246,8 +246,15 @@ pub(crate) fn measure_mount_write_speed_with_options(
     })
 }
 
-fn probe_percent(started: Instant, window: Duration) -> u8 {
-    let elapsed = started.elapsed();
+/// Map elapsed probe time to a `0..=99` progress percentage.
+///
+/// The probe window is fixed, so a caller can drive a smooth progress display
+/// from wall-clock time instead of waiting for a blocking write or sync to
+/// return. `100` is reported only once the probe has actually finished.
+pub fn mount_progress_percent(elapsed: Duration, window: Duration) -> u8 {
+    if window.is_zero() {
+        return 0;
+    }
     let percent = elapsed.as_nanos().saturating_mul(100) / window.as_nanos();
     u8::try_from(percent.min(99)).unwrap_or(99)
 }

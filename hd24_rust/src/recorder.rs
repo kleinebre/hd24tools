@@ -5,6 +5,7 @@
 
 use std::error::Error;
 use std::fmt;
+use std::time::Duration;
 
 use crate::mount_speed::required_capture_bytes_per_second;
 
@@ -139,6 +140,8 @@ pub struct RecorderState {
     pub loop_end: u32,
     pub auto_input: bool,
     pub auto_rec: bool,
+    pub auto_play: bool,
+    pub auto_return: bool,
     pub all_input: bool,
     pub record_ready: bool,
     pub recording: bool,
@@ -152,6 +155,7 @@ pub struct RecorderState {
     pub input_available: bool,
     pub jack_rate: Option<u32>,
     drive_bytes_per_second: u64,
+    drive_max_stall: Duration,
     pub track_inputs: Vec<Option<TrackInputSource>>,
     auto_engaged: bool,
     /// Number of logical tracks in the selected song.
@@ -175,6 +179,8 @@ impl RecorderState {
             loop_end: sample_rate,
             auto_input: false,
             auto_rec: false,
+            auto_play: false,
+            auto_return: false,
             all_input: false,
             record_ready: false,
             recording: false,
@@ -188,6 +194,7 @@ impl RecorderState {
             input_available: true,
             jack_rate: None,
             drive_bytes_per_second: 0,
+            drive_max_stall: Duration::ZERO,
             track_inputs: vec![None; tracks],
             auto_engaged: false,
             logical_channels: tracks,
@@ -269,6 +276,12 @@ impl RecorderState {
         Ok(())
     }
 
+    pub fn set_loop_enabled(&mut self, enabled: bool) {
+        self.loop_enabled = enabled;
+        self.auto_play = enabled;
+        self.auto_return = enabled;
+    }
+
     pub fn set_logical_channels(&mut self, channels: usize) {
         let channels = channels.min(self.armed.len());
         self.logical_channels = channels;
@@ -281,6 +294,8 @@ impl RecorderState {
     pub fn copy_capture_controls_from(&mut self, other: &Self) {
         self.auto_input = other.auto_input;
         self.auto_rec = other.auto_rec;
+        self.auto_play = other.auto_play;
+        self.auto_return = other.auto_return;
         self.all_input = other.all_input;
         self.record_ready = other.record_ready;
         self.recording = other.recording;
@@ -324,6 +339,8 @@ impl RecorderState {
         self.input_routing = previous.input_routing;
         self.auto_input = previous.auto_input;
         self.auto_rec = previous.auto_rec;
+        self.auto_play = previous.auto_play;
+        self.auto_return = previous.auto_return;
         self.all_input = previous.all_input;
         self.rehearsal = previous.rehearsal;
         self.punch_enabled = previous.punch_enabled;
@@ -461,6 +478,16 @@ impl RecorderState {
     /// Measured sustained write throughput of the mounted drive.
     pub fn drive_bytes_per_second(&self) -> u64 {
         self.drive_bytes_per_second
+    }
+
+    /// Record the longest single write or flush stall measured during the mount probe.
+    pub fn set_drive_max_stall(&mut self, stall: Duration) {
+        self.drive_max_stall = stall;
+    }
+
+    /// Longest single write or flush stall measured during the mount probe.
+    pub fn drive_max_stall(&self) -> Duration {
+        self.drive_max_stall
     }
 
     /// Required sustained write throughput for the current capture settings.

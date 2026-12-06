@@ -2,7 +2,8 @@ use super::{
     MountSpeedResult, SPEED_TEST_PROGRESS_INTERVAL, SpeedProbeOptions, apply_speed_headroom,
     measure_catalog_write_speed, measure_catalog_write_speed_detailed,
     measure_catalog_write_speed_with_options, measure_mount_write_speed,
-    measure_mount_write_speed_with_options, required_capture_bytes_per_second, undo_area_range,
+    measure_mount_write_speed_with_options, mount_progress_percent,
+    required_capture_bytes_per_second, undo_area_range,
 };
 use crate::OpenMode;
 use crate::SectorError;
@@ -173,6 +174,20 @@ fn required_capture_rate_scales_with_tracks_and_high_rate_chanmult() {
 fn speed_headroom_derates_the_gate_by_twenty_percent() {
     assert_eq!(apply_speed_headroom(1_250_000), 1_000_000);
     assert_eq!(apply_speed_headroom(0), 0);
+}
+
+#[test]
+fn progress_percent_tracks_elapsed_time_and_holds_at_ninety_nine() {
+    let window = Duration::from_secs(10);
+
+    assert_eq!(mount_progress_percent(Duration::ZERO, window), 0);
+    assert_eq!(mount_progress_percent(Duration::from_secs(5), window), 50);
+    assert_eq!(mount_progress_percent(Duration::from_secs(10), window), 99);
+    assert_eq!(mount_progress_percent(Duration::from_secs(20), window), 99);
+    assert_eq!(
+        mount_progress_percent(Duration::from_secs(1), Duration::ZERO),
+        0
+    );
 }
 
 #[test]

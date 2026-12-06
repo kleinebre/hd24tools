@@ -9,6 +9,7 @@ use hd24_rust::{
     LOCATE_PUNCH_OUT, RecorderError, RecorderState, TransportState,
 };
 use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::time::Duration;
 
 static RECORDER: OnceLock<Mutex<RecorderState>> = OnceLock::new();
 static SET_LOCATE: OnceLock<Mutex<bool>> = OnceLock::new();
@@ -16,6 +17,7 @@ static LOCATE_WAMPLES: OnceLock<Mutex<Vec<u32>>> = OnceLock::new();
 static LAST_ARM_TRACK: OnceLock<Mutex<Option<usize>>> = OnceLock::new();
 static ARM_RANGE_MARKERS: OnceLock<Mutex<Option<(usize, usize)>>> = OnceLock::new();
 static MOUNT_SPEED_BYTES_PER_SECOND: OnceLock<Mutex<u64>> = OnceLock::new();
+static MOUNT_MAX_STALL: OnceLock<Mutex<Duration>> = OnceLock::new();
 
 /// Song metadata shown on the recorder LCD, mirroring the C++ `song()` display.
 #[derive(Default)]
@@ -129,7 +131,30 @@ fn mount_speed_bytes() -> MutexGuard<'static, u64> {
     }
 }
 
+fn mount_max_stall() -> MutexGuard<'static, Duration> {
+    let mutex = MOUNT_MAX_STALL.get_or_init(|| Mutex::new(Duration::ZERO));
+    match mutex.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+/// Store the measured mount write speed and worst stall for subsequent songs.
+pub fn set_mount_speed_details(bytes_per_second: u64, max_stall: Duration) {
+    *mount_speed_bytes() = bytes_per_second;
+    *mount_max_stall() = max_stall;
+    let mut state = recorder();
+    state.set_drive_bytes_per_second(bytes_per_second);
+    state.set_drive_max_stall(max_stall);
+}
+
+/// Clear all mount-speed measurements.
+pub fn reset_mount_speed() {
+    set_mount_speed_details(0, Duration::ZERO);
+}
+
 /// Store the measured mount write speed for subsequent song selections.
+#[cfg(test)]
 pub fn set_mount_speed_bytes_per_second(bytes_per_second: u64) {
     *mount_speed_bytes() = bytes_per_second;
     recorder().set_drive_bytes_per_second(bytes_per_second);
@@ -411,6 +436,7 @@ pub fn set_song_with_locate_points(
     state.set_input_available(true);
     state.set_jack_rate(None);
     state.set_drive_bytes_per_second(mount_speed_bytes_per_second());
+    state.set_drive_max_stall(*mount_max_stall());
     if let Some(wample) = locate_points.get(LOCATE_PUNCH_IN) {
         state.set_punch_in(*wample);
     }
@@ -515,7 +541,7 @@ pub fn fast_forward() {
 
 /// Enable or disable looping.
 pub fn set_loop_enabled(enabled: bool) {
-    recorder().loop_enabled = enabled;
+    recorder().set_loop_enabled(enabled);
     refresh();
 }
 

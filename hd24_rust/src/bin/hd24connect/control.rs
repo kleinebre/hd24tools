@@ -460,6 +460,8 @@ pub struct Snapshot {
     pub set_locate: bool,
     pub auto_input: bool,
     pub auto_rec: bool,
+    pub auto_play: bool,
+    pub auto_return: bool,
     pub all_input: bool,
     pub record_ready: bool,
     pub recording: bool,
@@ -474,6 +476,7 @@ pub struct Snapshot {
     pub drive_bytes_per_second: u64,
     pub capture_bytes_per_second: u64,
     pub drive_speed_ok: bool,
+    pub drive_max_stall_ms: u64,
     pub peak_mode: PeakMode,
     pub peak_track_mode: PeakMode,
     pub selected_channel: usize,
@@ -515,6 +518,8 @@ impl Default for Snapshot {
             set_locate: false,
             auto_input: false,
             auto_rec: false,
+            auto_play: false,
+            auto_return: false,
             all_input: false,
             record_ready: false,
             recording: false,
@@ -529,6 +534,7 @@ impl Default for Snapshot {
             drive_bytes_per_second: 0,
             capture_bytes_per_second: 0,
             drive_speed_ok: false,
+            drive_max_stall_ms: 0,
             peak_mode: PeakMode::default(),
             peak_track_mode: PeakMode::default(),
             selected_channel: 0,
@@ -610,13 +616,15 @@ impl Snapshot {
             .collect::<Vec<_>>()
             .join(",");
         format!(
-            "transport={}\nposition_wample={}\nloop_enabled={}\nset_locate={}\nauto_input={}\nauto_rec={}\nall_input={}\nrecord_ready={}\nrecording={}\nrehearse={}\npunch_enabled={}\npunch_in_wample={}\npunch_out_wample={}\ninput_routing={}\narmed_tracks={armed_tracks}\ncapture_rate={}\nrate_mismatch={}\ndrive_bytes_per_second={}\ncapture_bytes_per_second={}\ndrive_speed_ok={}\n",
+            "transport={}\nposition_wample={}\nloop_enabled={}\nset_locate={}\nauto_input={}\nauto_rec={}\nauto_play={}\nauto_return={}\nall_input={}\nrecord_ready={}\nrecording={}\nrehearse={}\npunch_enabled={}\npunch_in_wample={}\npunch_out_wample={}\ninput_routing={}\narmed_tracks={armed_tracks}\ncapture_rate={}\nrate_mismatch={}\ndrive_bytes_per_second={}\ncapture_bytes_per_second={}\ndrive_speed_ok={}\ndrive_max_stall_ms={}\n",
             self.transport,
             self.position_wample,
             self.loop_enabled,
             self.set_locate,
             self.auto_input,
             self.auto_rec,
+            self.auto_play,
+            self.auto_return,
             self.all_input,
             self.record_ready,
             self.recording,
@@ -629,7 +637,8 @@ impl Snapshot {
             self.rate_mismatch,
             self.drive_bytes_per_second,
             self.capture_bytes_per_second,
-            self.drive_speed_ok
+            self.drive_speed_ok,
+            self.drive_max_stall_ms
         )
     }
 

@@ -106,7 +106,8 @@ pub use mount_speed::{
     MountSpeedResult, SPEED_TEST_HEADROOM_DENOMINATOR, SPEED_TEST_HEADROOM_NUMERATOR,
     SPEED_TEST_WINDOW, SpeedProbeOptions, apply_speed_headroom, measure_catalog_write_speed,
     measure_catalog_write_speed_detailed, measure_catalog_write_speed_with_progress,
-    measure_mount_write_speed, required_capture_bytes_per_second, undo_area_range,
+    measure_mount_write_speed, mount_progress_percent, required_capture_bytes_per_second,
+    undo_area_range,
 };
 pub use mutation::{
     RecordingCommitResult, RecordingTarget, allocation_runs_for_clusters, commit_recording,

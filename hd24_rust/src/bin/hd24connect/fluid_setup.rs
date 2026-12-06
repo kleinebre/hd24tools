@@ -1006,6 +1006,16 @@ fn wire_recorder_locate_loop(layout: &mut fluid_ui::RecorderLayout) {
     layout.button_rehearse.set_callback(|widget| {
         send_command(Command::Recorder(RecorderCommand::Rehearse(widget.value())));
     });
+    set_id(&mut layout.rehearseled, "recorder_visual_rehearseled");
+    layout.rehearseled.hide();
+    set_id(&mut layout.autoanythingled, "recorder_visual_auto_anything");
+    layout.autoanythingled.hide();
+    set_id(&mut layout.autoplayled, "recorder_visual_auto_play");
+    layout.autoplayled.hide();
+    set_id(&mut layout.autortnled, "recorder_visual_auto_return");
+    layout.autortnled.hide();
+    set_id(&mut layout.autorecled, "recorder_visual_auto_rec_led");
+    layout.autorecled.hide();
     set_id(&mut layout.button_punchin, "recorder_visual_punchin");
     set_gif(&mut layout.button_punchin, "button_lrc_led.gif");
     align_lrc_button(&mut layout.button_punchin, enums::Align::Top);
@@ -2193,6 +2203,14 @@ pub fn sync_recorder() {
     set_visual_button("recorder_visual_auto_input", state.auto_input);
     set_visual_button("recorder_visual_auto_rec", state.auto_rec);
     set_visual_button("recorder_visual_rehearse", state.rehearsal);
+    set_led_visible("recorder_visual_rehearseled", state.rehearsal);
+    set_led_visible("recorder_visual_auto_rec_led", state.auto_rec);
+    set_led_visible("recorder_visual_auto_play", state.auto_play);
+    set_led_visible("recorder_visual_auto_return", state.auto_return);
+    set_led_visible(
+        "recorder_visual_auto_anything",
+        state.auto_rec || state.auto_play || state.auto_return,
+    );
     set_state_gif::<button::Button>(
         "recorder_visual_rehearse",
         state.rehearsal,
@@ -2364,6 +2382,11 @@ pub fn set_all_recorder_leds(visible: bool) {
         set_led_visible(&format!("recorder_visual_recled_{track:02}"), visible);
         set_led_visible(&format!("recorder_visual_inputled_{track:02}"), visible);
     }
+    set_led_visible("recorder_visual_rehearseled", visible);
+    set_led_visible("recorder_visual_auto_rec_led", visible);
+    set_led_visible("recorder_visual_auto_play", visible);
+    set_led_visible("recorder_visual_auto_return", visible);
+    set_led_visible("recorder_visual_auto_anything", visible);
 }
 
 fn set_led_visible(id: &str, visible: bool) {

@@ -1437,30 +1437,18 @@ fn refresh_mount_speed(catalog: &DriveCatalog, options: &CatalogOpenOptions) {
     let can_test =
         options.mode == OpenMode::ReadWrite && options.header_path.is_none() && !options.force;
     if !can_test {
-        recorder::set_mount_speed_bytes_per_second(0);
+        recorder::reset_mount_speed();
         return;
     }
     let label = mount_speed_label(catalog);
-    let mut reported_percent = 0u8;
-    fluid_setup::lcd_show_mount_progress(label, reported_percent);
+    fluid_setup::lcd_show_mount_progress(label, 0);
     app::check();
-    let mut progress = |percent: u8| {
-        if percent != reported_percent {
-            reported_percent = percent;
-            fluid_setup::lcd_show_mount_progress(label, percent);
-        }
-        app::check();
-    };
-    let result = hd24_rust::measure_catalog_write_speed_detailed(
-        catalog,
-        hd24_rust::SpeedProbeOptions::default(),
-        &mut progress,
-    );
+    let result = run_mount_speed_probe(catalog, label);
     fluid_setup::lcd_restore_song_info();
     match result {
         Ok(result) => {
             let gated = hd24_rust::apply_speed_headroom(result.measured_bytes_per_second);
-            recorder::set_mount_speed_bytes_per_second(gated);
+            recorder::set_mount_speed_details(gated, result.max_stall);
             if gated > 0 && !recorder::state().drive_speed_ok() {
                 fluid_setup::lcd_show_drive_too_slow();
                 let state = recorder::state();
@@ -1474,13 +1462,54 @@ fn refresh_mount_speed(catalog: &DriveCatalog, options: &CatalogOpenOptions) {
                 );
             }
         }
-        Err(error) => {
-            recorder::set_mount_speed_bytes_per_second(0);
-            set_output(
-                "status_message",
-                &format!("Mount speed test failed: {error}"),
-            );
+        Err(message) => {
+            recorder::reset_mount_speed();
+            set_output("status_message", &message);
         }
+    }
+}
+
+/// Run the mount probe on a worker thread so the progress bar can follow
+/// wall-clock time rather than the blocking write and flush cadence.
+fn run_mount_speed_probe(
+    catalog: &DriveCatalog,
+    label: &str,
+) -> Result<hd24_rust::MountSpeedResult, String> {
+    let window = hd24_rust::SPEED_TEST_WINDOW;
+    let catalog = catalog.clone();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("mount-speed-probe".to_owned())
+        .spawn(move || {
+            let mut no_progress = |_percent: u8| {};
+            let result = hd24_rust::measure_catalog_write_speed_detailed(
+                &catalog,
+                hd24_rust::SpeedProbeOptions::default(),
+                &mut no_progress,
+            );
+            let _ = sender.send(result);
+        })
+        .map_err(|error| format!("Mount speed test could not start: {error}"))?;
+    let started = std::time::Instant::now();
+    let mut reported_percent = 0u8;
+    loop {
+        match receiver.try_recv() {
+            Ok(result) => {
+                fluid_setup::lcd_show_mount_progress(label, 100);
+                return result.map_err(|error| format!("Mount speed test failed: {error}"));
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                return Err("Mount speed test stopped unexpectedly".to_owned());
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+        }
+        let percent = hd24_rust::mount_progress_percent(started.elapsed(), window);
+        if percent != reported_percent {
+            reported_percent = percent;
+            fluid_setup::lcd_show_mount_progress(label, percent.saturating_add(1));
+        }
+        app::check();
+        std::thread::sleep(std::time::Duration::from_millis(15));
     }
 }
 
@@ -5702,6 +5731,8 @@ fn snapshot_from_widgets() -> Snapshot {
         set_locate: recorder::set_locate_mode_active(),
         auto_input: recorder::auto_input(),
         auto_rec: recorder::auto_rec(),
+        auto_play: recorder_state.auto_play,
+        auto_return: recorder_state.auto_return,
         all_input: recorder::all_input(),
         record_ready: recorder_state.record_ready,
         recording: recorder_state.recording,
@@ -5721,6 +5752,8 @@ fn snapshot_from_widgets() -> Snapshot {
         drive_bytes_per_second: recorder_state.drive_bytes_per_second(),
         capture_bytes_per_second: recorder_state.capture_bytes_per_second(),
         drive_speed_ok: recorder_state.drive_speed_ok(),
+        drive_max_stall_ms: u64::try_from(recorder_state.drive_max_stall().as_millis())
+            .unwrap_or(u64::MAX),
         peak_mode: recorder::peak_mode(),
         peak_track_mode: recorder::peak_track_mode(0),
         selected_channel: mixer::selected_channel(),

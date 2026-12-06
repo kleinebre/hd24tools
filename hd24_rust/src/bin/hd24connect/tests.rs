@@ -1666,6 +1666,31 @@ fn rec_and_rehearse_buttons_update_recording_state() {
 }
 
 #[test]
+fn rehearse_button_toggles_rehearse_led() {
+    on_gui_thread(|| {
+        fluid_setup::reset_visual_cache();
+        let _app = app::App::default();
+        let _window = build_window(&gui_test_catalog());
+        apply_command(Command::SelectSong(1));
+        apply_command(parse_command("rec-rehearse off").unwrap());
+        assert!(!fluid_setup::led_visible("recorder_visual_rehearseled"));
+
+        let receiver = app::channel::<Command>().1;
+        let mut rehearse =
+            app::widget_from_id::<button::Button>("recorder_visual_rehearse").unwrap();
+        rehearse.set_value(true);
+        rehearse.do_callback();
+        apply_command(recv_control_command(&receiver));
+        assert!(fluid_setup::led_visible("recorder_visual_rehearseled"));
+
+        rehearse.set_value(false);
+        rehearse.do_callback();
+        apply_command(recv_control_command(&receiver));
+        assert!(!fluid_setup::led_visible("recorder_visual_rehearseled"));
+    });
+}
+
+#[test]
 fn input_leds_follow_armed_auto_and_all_input_matrix() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
@@ -6710,6 +6735,31 @@ fn mount_speed_update_affects_current_recorder_state() {
         recorder::set_mount_speed_bytes_per_second(fast);
         assert_eq!(recorder::state().drive_bytes_per_second(), fast);
         assert!(recorder::state().drive_speed_ok());
+    });
+}
+
+#[test]
+fn mount_speed_stall_reaches_recorder_and_snapshot() {
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        let _window = build_window(&gui_test_catalog());
+        let fast = required_capture_bytes_per_second(96_000, MAX_TRACKS);
+
+        recorder::set_mount_speed_details(fast, std::time::Duration::from_millis(250));
+        recorder::set_song("stall", 48_000, 48_000, 1, 2, false);
+
+        assert_eq!(
+            recorder::state().drive_max_stall(),
+            std::time::Duration::from_millis(250)
+        );
+        let snapshot = snapshot_from_widgets();
+        assert_eq!(snapshot.drive_max_stall_ms, 250);
+
+        recorder::reset_mount_speed();
+        assert_eq!(
+            recorder::state().drive_max_stall(),
+            std::time::Duration::ZERO
+        );
     });
 }
 

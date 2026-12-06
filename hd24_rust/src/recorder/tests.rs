@@ -15,6 +15,20 @@ fn new_state_starts_stopped_at_zero() {
 }
 
 #[test]
+fn drive_max_stall_round_trips_through_state() {
+    let mut recorder = RecorderState::new(2, 48_000);
+
+    assert_eq!(recorder.drive_max_stall(), std::time::Duration::ZERO);
+
+    recorder.set_drive_max_stall(std::time::Duration::from_millis(250));
+
+    assert_eq!(
+        recorder.drive_max_stall(),
+        std::time::Duration::from_millis(250)
+    );
+}
+
+#[test]
 fn play_and_seek_clamp_position_to_song() {
     let mut recorder = RecorderState::new(2, 48_000);
 
