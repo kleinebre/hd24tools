@@ -900,6 +900,11 @@ fn playback_start() {
         set_output("status_message", "Transfer in progress");
         return;
     }
+    let state = recorder::state();
+    if state.record_ready && !state.any_armed() {
+        fluid_setup::lcd_show_no_tracks_armed();
+        return;
+    }
     recorder::play();
     if playback_is_playing() {
         playback_sync_recorder();
@@ -5482,6 +5487,27 @@ fn apply_input_monitoring(setter: fn(bool), enabled: bool) {
     playback_sync_recorder();
 }
 
+fn apply_loop_enabled(enabled: bool) {
+    let state = recorder::state();
+    if enabled && state.loop_start > state.loop_end {
+        fluid_setup::lcd_show_loop_range_error();
+        recorder::set_loop_enabled(false);
+        return;
+    }
+    recorder::set_loop_enabled(enabled);
+}
+
+fn apply_auto_rec_enabled(enabled: bool) {
+    let state = recorder::state();
+    if enabled && state.punch_in_wample > state.punch_out_wample {
+        fluid_setup::lcd_show_punch_range_error();
+        fluid_setup::force_visual_button("recorder_visual_auto_rec", false);
+        recorder::set_auto_rec(false);
+        return;
+    }
+    recorder::set_auto_rec(enabled);
+}
+
 fn apply_recorder_command(command: RecorderCommand) {
     match command {
         RecorderCommand::Play => playback_start(),
@@ -5498,7 +5524,12 @@ fn apply_recorder_command(command: RecorderCommand) {
             playback_seek(wample);
         }
         RecorderCommand::Loop(enabled) => {
-            recorder::set_loop_enabled(enabled);
+            apply_loop_enabled(enabled);
+            playback_sync_recorder();
+        }
+        RecorderCommand::LoopToggle => {
+            let enabled = !recorder::loop_enabled();
+            apply_loop_enabled(enabled);
             playback_sync_recorder();
         }
         RecorderCommand::Rewind => {
@@ -5509,7 +5540,11 @@ fn apply_recorder_command(command: RecorderCommand) {
             recorder::fast_forward();
             playback_seek(recorder::position_wample());
         }
-        RecorderCommand::SetLocate(enabled) => recorder::set_locate_mode(enabled),
+        RecorderCommand::SetLocate(action) => match action {
+            control::SetLocateAction::Hold => recorder::set_locate_mode(true),
+            control::SetLocateAction::ClickRelease => recorder::set_locate_click_release(),
+            control::SetLocateAction::Off => recorder::set_locate_mode(false),
+        },
         RecorderCommand::Locate(point) => apply_recorder_locate_point(point),
         RecorderCommand::Arm(track, armed) => {
             if let Err(error) = recorder::set_arm(track as usize - 1, armed) {
@@ -5539,7 +5574,7 @@ fn apply_recorder_command(command: RecorderCommand) {
             apply_input_monitoring(recorder::set_auto_input, enabled)
         }
         RecorderCommand::AutoRec(enabled) => {
-            recorder::set_auto_rec(enabled);
+            apply_auto_rec_enabled(enabled);
             playback_sync_recorder();
         }
         RecorderCommand::AllInput(enabled) => {
@@ -5552,6 +5587,11 @@ fn apply_recorder_command(command: RecorderCommand) {
             playback_sync_recorder();
         }
         RecorderCommand::Rehearse(enabled) => {
+            recorder::set_rehearsal(enabled);
+            playback_sync_recorder();
+        }
+        RecorderCommand::RehearseToggle => {
+            let enabled = !recorder::rehearsal();
             recorder::set_rehearsal(enabled);
             playback_sync_recorder();
         }

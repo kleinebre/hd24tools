@@ -96,6 +96,31 @@ impl PeakMode {
     }
 }
 
+/// Set-locate gesture kind for socket/GUI control.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SetLocateAction {
+    /// Hold/latch set-locate mode (right-click equivalent).
+    Hold,
+    /// Momentary click-and-release (left-click equivalent).
+    ClickRelease,
+    /// Explicitly clear held/latched mode.
+    Off,
+}
+
+impl SetLocateAction {
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "hold" => Some(Self::Hold),
+            "click-release" | "click_and_release" | "click" => Some(Self::ClickRelease),
+            "off" | "release" => Some(Self::Off),
+            // Backward-compatible aliases.
+            "on" | "true" | "1" => Some(Self::Hold),
+            "false" | "0" => Some(Self::Off),
+            _ => None,
+        }
+    }
+}
+
 /// Locate buttons whose function is toggled by `SET LOC`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecorderLocatePoint {
@@ -134,12 +159,14 @@ pub enum RecorderCommand {
     Seek(u32),
     /// Enable or disable looping.
     Loop(bool),
+    /// Toggle the current loop state (used by the momentary AUTO LOOP button).
+    LoopToggle,
     /// Rewind by five seconds of wamples.
     Rewind,
     /// Fast-forward by five seconds of wamples.
     FastForward,
-    /// Enable or disable set-locate mode.
-    SetLocate(bool),
+    /// Set-locate gesture (hold/click-and-release).
+    SetLocate(SetLocateAction),
     /// Set or seek one locate point, depending on set-locate mode.
     Locate(RecorderLocatePoint),
     /// Set a one-based track's record-arm flag.
@@ -153,6 +180,8 @@ pub enum RecorderCommand {
     AllInput(bool),
     Record(bool),
     Rehearse(bool),
+    /// Toggle the current rehearsal state (used by the momentary REHEARSE button).
+    RehearseToggle,
     Punch(bool),
     Route(InputRoutingPreset),
     /// Cycle the Recorder peak-hold mode.
@@ -365,8 +394,9 @@ pub fn parse_command(line: &str) -> Result<Command, String> {
             true => Ok(Command::Recorder(RecorderCommand::FastForward)),
             false => Err(format!("invalid rec-ffwd arguments: {argument}")),
         },
-        "rec-setloc" => parse_bool(argument, "rec-setloc")
-            .map(|enabled| Command::Recorder(RecorderCommand::SetLocate(enabled))),
+        "rec-setloc" => SetLocateAction::from_name(argument)
+            .map(|action| Command::Recorder(RecorderCommand::SetLocate(action)))
+            .ok_or_else(|| format!("invalid rec-setloc action: {argument}")),
         "rec-locate" => match argument {
             "loopstart" => Ok(Command::Recorder(RecorderCommand::Locate(
                 RecorderLocatePoint::LoopStart,

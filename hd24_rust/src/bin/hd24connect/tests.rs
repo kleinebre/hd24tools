@@ -58,6 +58,14 @@ where
     }
 }
 
+struct LcdRestoreGuard;
+
+impl Drop for LcdRestoreGuard {
+    fn drop(&mut self) {
+        fluid_setup::lcd_restore_song_info();
+    }
+}
+
 fn function_body<'a>(source: &'a str, signature: &str) -> &'a str {
     let start = source
         .find(signature)
@@ -1218,9 +1226,10 @@ fn recorder_buttons_drive_playback_through_control_layer() {
         let receiver = app::channel::<Command>().1;
 
         let mut play = app::widget_from_id::<button::Button>("recorder_visual_play").unwrap();
-        play.do_callback();
+        assert!(play.handle_event(enums::Event::Push));
         let command = recv_control_command(&receiver);
         assert_eq!(command, parse_command("play").unwrap());
+        assert!(play.handle_event(enums::Event::Released));
         apply_command(command);
         assert!(current_snapshot().audio_running);
 
@@ -1250,17 +1259,34 @@ fn recorder_buttons_drive_playback_through_control_layer() {
 
         let mut loopmode =
             app::widget_from_id::<button::Button>("recorder_visual_loopmode").unwrap();
-        loopmode.set_value(true);
-        loopmode.do_callback();
+        assert!(!loopmode.value(), "AUTO LOOP must start up");
+        assert!(loopmode.handle_event(enums::Event::Push));
         assert_eq!(
-            recv_control_command(&receiver),
-            parse_command("rec-loop on").unwrap()
+            fluid_setup::visual_gif("recorder_visual_loopmode").as_deref(),
+            Some("button_lrc_dn.gif"),
+            "AUTO LOOP must show the down image while the mouse is down"
         );
+        let command = recv_control_command(&receiver);
+        assert_eq!(command, Command::Recorder(RecorderCommand::LoopToggle));
+        apply_command(command);
+        assert!(recorder::loop_enabled());
+        assert!(loopmode.handle_event(enums::Event::Released));
+        assert!(!loopmode.value(), "AUTO LOOP must spring back up");
+        assert_eq!(
+            fluid_setup::visual_gif("recorder_visual_loopmode").as_deref(),
+            Some("button_lrc.gif"),
+            "AUTO LOOP must show the up image after release"
+        );
+        assert!(loopmode.handle_event(enums::Event::Push));
+        let command = recv_control_command(&receiver);
+        assert_eq!(command, Command::Recorder(RecorderCommand::LoopToggle));
+        apply_command(command);
+        assert!(!recorder::loop_enabled());
+        assert!(loopmode.handle_event(enums::Event::Released));
+        assert!(!loopmode.value(), "AUTO LOOP must spring back up");
+        assert!(receiver.recv().is_none(), "release must not toggle loop");
 
-        let mut setlocate =
-            app::widget_from_id::<button::Button>("recorder_visual_setlocate").unwrap();
-        setlocate.set_value(true);
-        setlocate.do_callback();
+        recorder::set_locate_mode(true);
         assert!(recorder::set_locate_mode_active());
         std::thread::sleep(Duration::from_millis(50));
         assert!(
@@ -1271,55 +1297,196 @@ fn recorder_buttons_drive_playback_through_control_layer() {
 }
 
 #[test]
-fn record_button_emits_rec_commands() {
-    on_gui_thread(|| {
-        let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
-        apply_command(Command::Recorder(RecorderCommand::Stop));
-        let receiver = app::channel::<Command>().1;
-        while receiver.recv().is_some() {}
-
-        let mut record = app::widget_from_id::<button::Button>("recorder_visual_rec").unwrap();
-        record.set_value(true);
-        record.do_callback();
-        std::thread::sleep(Duration::from_millis(50));
-        assert_eq!(
-            receiver.recv(),
-            Some(Command::Recorder(RecorderCommand::Record(true)))
-        );
-
-        record.set_value(false);
-        record.do_callback();
-        std::thread::sleep(Duration::from_millis(50));
-        assert_eq!(
-            receiver.recv(),
-            Some(Command::Recorder(RecorderCommand::Record(false)))
-        );
-        assert_eq!(recorder::transport_label(), "STOP");
-    });
-}
-
-#[test]
-fn rec_button_artwork_follows_its_own_toggle_value() {
+fn auto_loop_button_is_momentary_and_toggles_on_press() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
         let _window = build_window(&gui_test_catalog());
-        apply_command(Command::DriveSafety(true));
-        recorder::set_song("Three", 48_000, 96_000, 1, 2, false);
+        apply_command(Command::SelectSong(1));
+        apply_command(Command::Recorder(RecorderCommand::Loop(false)));
+        let receiver = app::channel::<Command>().1;
+        let mut loopmode =
+            app::widget_from_id::<button::Button>("recorder_visual_loopmode").unwrap();
 
-        apply_command(Command::Recorder(RecorderCommand::Record(true)));
+        assert!(!loopmode.value(), "AUTO LOOP must start up");
+        assert!(loopmode.handle_event(enums::Event::Push));
+        assert_eq!(
+            fluid_setup::visual_gif("recorder_visual_loopmode").as_deref(),
+            Some("button_lrc_dn.gif"),
+            "AUTO LOOP must show its down image while pressed"
+        );
+        let command = recv_control_command(&receiver);
+        assert_eq!(command, Command::Recorder(RecorderCommand::LoopToggle));
+        apply_command(command);
+        assert!(recorder::loop_enabled());
+        assert!(!loopmode.value(), "AUTO LOOP must not latch its value");
 
+        assert!(loopmode.handle_event(enums::Event::Released));
+        assert_eq!(
+            fluid_setup::visual_gif("recorder_visual_loopmode").as_deref(),
+            Some("button_lrc.gif"),
+            "AUTO LOOP must spring back to its up image"
+        );
+        assert!(!loopmode.value(), "AUTO LOOP must not latch its value");
+        assert!(receiver.recv().is_none(), "release must not toggle loop");
+
+        assert!(loopmode.handle_event(enums::Event::Push));
+        let command = recv_control_command(&receiver);
+        assert_eq!(command, Command::Recorder(RecorderCommand::LoopToggle));
+        apply_command(command);
+        assert!(!recorder::loop_enabled());
+        assert!(loopmode.handle_event(enums::Event::Released));
+        assert!(!loopmode.value());
+    });
+}
+
+#[test]
+fn locate_zero_button_is_momentary() {
+    on_gui_thread(|| {
+        fluid_setup::reset_visual_cache();
+        let _app = app::App::default();
+        let _window = build_window(&gui_test_catalog());
+        apply_command(Command::SelectSong(1));
+        let receiver = app::channel::<Command>().1;
+        let mut locate0 = app::widget_from_id::<button::Button>("recorder_visual_locate0").unwrap();
+
+        assert!(!locate0.value(), "LOC 0 must start up");
+        assert!(locate0.handle_event(enums::Event::Push));
+        assert_eq!(
+            fluid_setup::visual_gif("recorder_visual_locate0").as_deref(),
+            Some("button_lrc_dn.gif"),
+            "LOC 0 must show its down image while pressed"
+        );
+        assert_eq!(
+            recv_control_command(&receiver),
+            Command::Recorder(RecorderCommand::Seek(0))
+        );
+        assert!(!locate0.value(), "LOC 0 must not latch its value");
+
+        assert!(locate0.handle_event(enums::Event::Released));
+        assert_eq!(
+            fluid_setup::visual_gif("recorder_visual_locate0").as_deref(),
+            Some("button_lrc.gif"),
+            "LOC 0 must spring back to its up image"
+        );
+        assert!(!locate0.value(), "LOC 0 must not latch its value");
+        assert!(receiver.recv().is_none(), "release must not seek again");
+    });
+}
+
+#[test]
+fn lone_rec_left_click_carries_out_no_action() {
+    on_gui_thread(|| {
+        fluid_setup::reset_visual_cache();
+        let _app = app::App::default();
+        let _window = build_window(&gui_test_catalog());
+        apply_command(Command::Recorder(RecorderCommand::Stop));
+        recorder::set_held_button(recorder::HeldButton::None);
+        let receiver = app::channel::<Command>().1;
+        while receiver.recv().is_some() {}
+
+        let before = recorder::state();
+        let mut record = app::widget_from_id::<button::Button>("recorder_visual_rec").unwrap();
+        assert!(record.handle_event(enums::Event::Push));
+        record.set_value(!record.value());
+        record.do_callback();
+        assert!(record.handle_event(enums::Event::Released));
+
+        assert!(
+            receiver.recv().is_none(),
+            "lone REC left-click must not send a record command"
+        );
+        assert_eq!(
+            recorder::state(),
+            before,
+            "lone REC left-click must not change the record state"
+        );
+        assert!(!recorder::state().record_ready);
+        assert!(!recorder::state().recording);
+        recorder::set_held_button(recorder::HeldButton::None);
+    });
+}
+
+#[test]
+fn right_click_rec_without_armed_tracks_sets_no_record_state() {
+    on_gui_thread(|| {
+        fluid_setup::reset_visual_cache();
+        let _app = app::App::default();
+        let _window = build_window(&gui_test_catalog());
+        recorder::set_song("Empty", 48_000, 96_000, 1, 2, false);
+        apply_command(Command::Recorder(RecorderCommand::Stop));
+        recorder::set_held_button(recorder::HeldButton::None);
+        let receiver = app::channel::<Command>().1;
+        while receiver.recv().is_some() {}
+
+        let before = recorder::state();
+        recorder::toggle_hold(recorder::HeldButton::Record);
+        let mut record = app::widget_from_id::<button::Button>("recorder_visual_rec").unwrap();
+        record.set_value(true);
+        record.do_callback();
+
+        assert!(
+            receiver.recv().is_none(),
+            "right-click REC must not send a record command"
+        );
+        assert_eq!(
+            recorder::state(),
+            before,
+            "right-click REC must not change the record state"
+        );
+        assert!(!recorder::state().record_ready);
+        assert!(!recorder::state().recording);
+
+        recorder::play_button_press();
+
+        assert!(
+            receiver.recv().is_none(),
+            "unarmed REC+PLAY pair must not send a record command"
+        );
+        assert_eq!(
+            recorder::state(),
+            before,
+            "unarmed REC+PLAY pair must not change the record state"
+        );
+        assert!(!recorder::state().record_ready);
+        assert!(!recorder::state().recording);
+        assert_eq!(recorder::held_button(), recorder::HeldButton::None);
+        recorder::set_held_button(recorder::HeldButton::None);
+    });
+}
+
+#[test]
+fn rec_button_artwork_only_lights_when_recording() {
+    on_gui_thread(|| {
+        fluid_setup::reset_visual_cache();
+        let _app = app::App::default();
+        let _window = build_window(&gui_test_catalog());
         let rec = app::widget_from_id::<button::Button>("recorder_visual_rec")
             .unwrap_or_else(|| panic!("no rec button"));
+
+        let mut state = recorder::state();
+        state.record_ready = true;
+        state.recording = false;
+        recorder::apply_state(state);
+        assert!(
+            !rec.value(),
+            "armed but not recording must leave the LED off"
+        );
+        assert_state_gif("recorder_visual_rec", "button_rec_up_off.gif");
+
+        let mut state = recorder::state();
+        state.record_ready = true;
+        state.recording = true;
+        recorder::apply_state(state);
         assert!(rec.value());
-        assert_state_gif("recorder_visual_rec", "button_rec_dn.gif");
+        assert_state_gif("recorder_visual_rec", "button_rec_dn_on.gif");
 
-        apply_command(Command::Recorder(RecorderCommand::Record(false)));
-        fluid_setup::sync_recorder();
-
+        let mut state = recorder::state();
+        state.record_ready = false;
+        state.recording = false;
+        recorder::apply_state(state);
         assert!(!rec.value());
-        assert_state_gif("recorder_visual_rec", "button_rec.gif");
+        assert_state_gif("recorder_visual_rec", "button_rec_up_off.gif");
     });
 }
 
@@ -1633,6 +1800,82 @@ fn auto_rec_button_toggles_state_and_visual_independently() {
 }
 
 #[test]
+fn auto_rec_rejects_inverted_punch_window_and_stays_off() {
+    on_gui_thread(|| {
+        fluid_setup::reset_visual_cache();
+        let _app = app::App::default();
+        let _window = build_window(&gui_test_catalog());
+        recorder::set_song("Punch", 48_000, 96_000, 1, 2, false);
+        apply_command(Command::Recorder(RecorderCommand::AutoRec(false)));
+        let receiver = app::channel::<Command>().1;
+        while receiver.recv().is_some() {}
+
+        recorder::set_punch_out(2_000);
+        recorder::set_punch_in(3_000);
+        assert!(
+            recorder::state().punch_in_wample > recorder::state().punch_out_wample,
+            "test must start with an inverted punch window"
+        );
+
+        let mut auto_rec =
+            app::widget_from_id::<button::Button>("recorder_visual_auto_rec").unwrap();
+        auto_rec.set_value(true);
+        auto_rec.do_callback();
+        apply_command(recv_control_command(&receiver));
+
+        assert!(!recorder::auto_rec());
+        assert!(!current_snapshot().auto_rec);
+        assert!(!auto_rec.value(), "AUTO REC must not stay lit");
+        assert_eq!(
+            fluid_setup::visual_button_value("recorder_visual_auto_rec"),
+            Some(false)
+        );
+        assert_eq!(
+            recorder_lcd_text(),
+            "Error: PunchIn  > PunchOut      ",
+            "inverted punch window must be reported on the LCD"
+        );
+
+        recorder::set_punch_in(1_000);
+        apply_command(Command::Recorder(RecorderCommand::AutoRec(true)));
+        assert!(recorder::auto_rec());
+        apply_command(Command::Recorder(RecorderCommand::AutoRec(false)));
+    });
+}
+
+#[test]
+fn auto_loop_rejects_inverted_loop_bounds_and_stays_off() {
+    on_gui_thread(|| {
+        fluid_setup::reset_visual_cache();
+        let _app = app::App::default();
+        let _window = build_window(&gui_test_catalog());
+        recorder::set_song("Loop", 48_000, 96_000, 1, 2, false);
+        apply_command(Command::Recorder(RecorderCommand::Loop(false)));
+
+        recorder::set_loop_end(2_000);
+        recorder::set_loop_start(3_000);
+        assert!(
+            recorder::state().loop_start > recorder::state().loop_end,
+            "test must start with inverted loop bounds"
+        );
+
+        apply_command(Command::Recorder(RecorderCommand::LoopToggle));
+        assert!(!recorder::loop_enabled());
+        assert!(!current_snapshot().loop_enabled);
+        assert_eq!(
+            recorder_lcd_text(),
+            "Error: LoopStart> LoopEnd       ",
+            "inverted loop bounds must be reported on the LCD"
+        );
+
+        recorder::set_loop_start(1_000);
+        apply_command(Command::Recorder(RecorderCommand::LoopToggle));
+        assert!(recorder::loop_enabled());
+        apply_command(Command::Recorder(RecorderCommand::Loop(false)));
+    });
+}
+
+#[test]
 fn rec_and_rehearse_buttons_update_recording_state() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
@@ -1647,21 +1890,34 @@ fn rec_and_rehearse_buttons_update_recording_state() {
         let mut record = app::widget_from_id::<button::Button>("recorder_visual_rec").unwrap();
         record.set_value(true);
         record.do_callback();
-        apply_command(recv_control_command(&receiver));
+        assert!(
+            receiver.recv().is_none(),
+            "lone REC click must not arm recording"
+        );
+        assert!(!recorder::state().record_ready);
+
+        recorder::set_arm(0, true).unwrap();
+        recorder::set_held_button(recorder::HeldButton::Record);
+        recorder::play_button_press();
+        let record_command = recv_control_command(&receiver);
+        let play_command = recv_control_command(&receiver);
+        assert_eq!(
+            record_command,
+            Command::Recorder(RecorderCommand::Record(true))
+        );
+        assert_eq!(play_command, Command::Recorder(RecorderCommand::Play));
+        apply_command(record_command);
         assert!(recorder::state().record_ready);
         assert!(current_snapshot().record_ready);
 
         let mut rehearse =
             app::widget_from_id::<button::Button>("recorder_visual_rehearse").unwrap();
-        rehearse.set_value(true);
-        rehearse.do_callback();
+        assert!(rehearse.handle_event(enums::Event::Push));
         apply_command(recv_control_command(&receiver));
         assert!(recorder::state().rehearsal);
         assert!(current_snapshot().rehearse);
-        assert_eq!(
-            fluid_setup::visual_button_value("recorder_visual_rehearse"),
-            Some(true)
-        );
+        assert!(!rehearse.value(), "REHEARSE must not latch its value");
+        assert!(rehearse.handle_event(enums::Event::Released));
     });
 }
 
@@ -1678,15 +1934,20 @@ fn rehearse_button_toggles_rehearse_led() {
         let receiver = app::channel::<Command>().1;
         let mut rehearse =
             app::widget_from_id::<button::Button>("recorder_visual_rehearse").unwrap();
-        rehearse.set_value(true);
-        rehearse.do_callback();
-        apply_command(recv_control_command(&receiver));
+        assert!(rehearse.handle_event(enums::Event::Push));
+        let command = recv_control_command(&receiver);
+        assert_eq!(command, Command::Recorder(RecorderCommand::RehearseToggle));
+        apply_command(command);
+        assert!(fluid_setup::led_visible("recorder_visual_rehearseled"));
+        assert!(rehearse.handle_event(enums::Event::Released));
         assert!(fluid_setup::led_visible("recorder_visual_rehearseled"));
 
-        rehearse.set_value(false);
-        rehearse.do_callback();
-        apply_command(recv_control_command(&receiver));
+        assert!(rehearse.handle_event(enums::Event::Push));
+        let command = recv_control_command(&receiver);
+        assert_eq!(command, Command::Recorder(RecorderCommand::RehearseToggle));
+        apply_command(command);
         assert!(!fluid_setup::led_visible("recorder_visual_rehearseled"));
+        assert!(rehearse.handle_event(enums::Event::Released));
     });
 }
 
@@ -2666,20 +2927,18 @@ fn socket_commands_update_button_layouts_like_cpp() {
 
         assert_state_gif("recorder_visual_stop", "button_stop_uplit.gif");
         assert_state_gif("recorder_visual_play", "button_play.gif");
-        assert_state_gif("recorder_visual_rec", "button_rec.gif");
+        assert_state_gif("recorder_visual_rec", "button_rec_up_off.gif");
 
         apply_command(parse_command("play").unwrap());
         assert_state_gif("recorder_visual_play", "button_play_dn.gif");
         assert_state_gif("recorder_visual_stop", "button_stop.gif");
 
         apply_command(parse_command("rec-loop on").unwrap());
-        assert_eq!(
-            fluid_setup::visual_gif("recorder_visual_loopmode").as_deref(),
-            Some("button_lrc_dn.gif")
-        );
-        assert_eq!(
-            fluid_setup::visual_button_value("recorder_visual_loopmode"),
-            Some(true)
+        assert!(recorder::loop_enabled());
+        let loopmode = app::widget_from_id::<button::Button>("recorder_visual_loopmode").unwrap();
+        assert!(
+            !loopmode.value(),
+            "AUTO LOOP must not latch down when loop is enabled"
         );
 
         apply_command(parse_command("rec-arm 1 on").unwrap());
@@ -2687,7 +2946,7 @@ fn socket_commands_update_button_layouts_like_cpp() {
             fluid_setup::visual_gif("recorder_visual_arm_01").as_deref(),
             Some("button_small.gif")
         );
-        assert_state_gif("recorder_visual_rec", "button_rec.gif");
+        assert_state_gif("recorder_visual_rec", "button_rec_up_off.gif");
 
         apply_command(parse_command("mix-solo 1 on").unwrap());
         assert_eq!(
@@ -2723,39 +2982,71 @@ fn socket_commands_update_button_layouts_like_cpp() {
 }
 
 #[test]
-fn rehearse_button_is_active_and_follows_its_toggle_like_auto_loop() {
+fn rehearse_button_is_momentary_and_toggles_on_press() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
         let _window = build_window(&gui_test_catalog());
         apply_command(Command::SelectSong(1));
+        apply_command(parse_command("rec-rehearse off").unwrap());
 
-        let rehearse = app::widget_from_id::<button::Button>("recorder_visual_rehearse")
+        let mut rehearse = app::widget_from_id::<button::Button>("recorder_visual_rehearse")
             .unwrap_or_else(|| panic!("no rehearse button"));
         assert!(rehearse.active(), "rehearse button is deactivated");
-
-        apply_command(parse_command("rec-rehearse off").unwrap());
-        assert_state_gif("recorder_visual_rehearse", "button_lrc.gif");
+        assert!(!rehearse.value(), "REHEARSE must start up");
 
         apply_command(parse_command("rec-rehearse on").unwrap());
-        assert_eq!(
+        assert!(recorder::rehearsal());
+        assert!(fluid_setup::led_visible("recorder_visual_rehearseled"));
+        assert!(
+            !rehearse.value(),
+            "socket state must not latch the REHEARSE button"
+        );
+        assert_ne!(
             fluid_setup::visual_gif("recorder_visual_rehearse").as_deref(),
             Some("button_lrc_dn.gif")
         );
-        assert_eq!(
-            fluid_setup::visual_button_value("recorder_visual_rehearse"),
-            Some(true)
-        );
 
         apply_command(parse_command("rec-rehearse off").unwrap());
+        assert!(!recorder::rehearsal());
+        assert!(!fluid_setup::led_visible("recorder_visual_rehearseled"));
+        assert_ne!(
+            fluid_setup::visual_gif("recorder_visual_rehearse").as_deref(),
+            Some("button_lrc_dn.gif")
+        );
+
+        let receiver = app::channel::<Command>().1;
+        assert!(rehearse.handle_event(enums::Event::Push));
         assert_eq!(
             fluid_setup::visual_gif("recorder_visual_rehearse").as_deref(),
-            Some("button_lrc.gif")
+            Some("button_lrc_dn.gif"),
+            "REHEARSE must show its down image while pressed"
         );
+        let command = recv_control_command(&receiver);
+        assert_eq!(command, Command::Recorder(RecorderCommand::RehearseToggle));
+        apply_command(command);
+        assert!(recorder::rehearsal());
+        assert!(!rehearse.value(), "REHEARSE must not latch its value");
+
+        assert!(rehearse.handle_event(enums::Event::Released));
         assert_eq!(
-            fluid_setup::visual_button_value("recorder_visual_rehearse"),
-            Some(false)
+            fluid_setup::visual_gif("recorder_visual_rehearse").as_deref(),
+            Some("button_lrc.gif"),
+            "REHEARSE must spring back to its up image"
         );
+        assert!(!rehearse.value(), "REHEARSE must not latch its value");
+        assert!(
+            receiver.recv().is_none(),
+            "release must not toggle rehearse"
+        );
+
+        assert!(rehearse.handle_event(enums::Event::Push));
+        let command = recv_control_command(&receiver);
+        assert_eq!(command, Command::Recorder(RecorderCommand::RehearseToggle));
+        apply_command(command);
+        assert!(!recorder::rehearsal());
+        assert!(rehearse.handle_event(enums::Event::Released));
+        assert!(!rehearse.value());
     });
 }
 
@@ -4521,34 +4812,83 @@ fn rewind_and_forward_buttons_emit_recorder_commands() {
 }
 
 #[test]
-fn setlocate_button_only_toggles_highlight_like_cpp() {
+fn setlocate_button_right_click_holds_and_left_click_shows_hint() {
     on_gui_thread(|| {
         let _app = app::App::default();
         let _window = build_window(&DriveCatalog::empty());
+        recorder::set_locate_mode(false);
         let receiver = app::channel::<Command>().1;
         while receiver.recv().is_some() {}
 
-        let mut setlocate =
-            app::widget_from_id::<button::Button>("recorder_visual_setlocate").unwrap();
-        setlocate.set_value(true);
-        setlocate.do_callback();
+        // Left press previews LEDs but does not latch mode.
+        recorder::set_locate_preview(true);
+        assert!(!recorder::set_locate_mode_active());
+        assert_eq!(
+            fluid_setup::visual_gif("recorder_visual_loopstart"),
+            Some("button_lrc_led_on.gif".to_owned())
+        );
+        recorder::set_locate_preview(false);
+        fluid_setup::lcd_show_set_locate_hint();
+        assert!(!recorder::set_locate_mode_active());
+        assert_eq!(
+            fluid_setup::visual_gif("recorder_visual_loopstart"),
+            Some("button_lrc_led.gif".to_owned())
+        );
+
+        // Right-click hold latches until next right click / locate store.
+        recorder::set_locate_mode(true);
         assert!(recorder::set_locate_mode_active());
         assert_eq!(
             fluid_setup::visual_gif("recorder_visual_loopstart"),
             Some("button_lrc_led_on.gif".to_owned())
         );
+        recorder::set_locate_mode(false);
+        assert!(!recorder::set_locate_mode_active());
         std::thread::sleep(Duration::from_millis(50));
         assert!(
             receiver.recv().is_none(),
             "SET LOC emitted a control command"
         );
+    });
+}
 
-        setlocate.set_value(false);
-        setlocate.do_callback();
-        assert!(!recorder::set_locate_mode_active());
+#[test]
+fn setlocate_button_shows_down_image_while_depressed_or_held() {
+    on_gui_thread(|| {
+        fluid_setup::reset_visual_cache();
+        let _app = app::App::default();
+        let _window = build_window(&DriveCatalog::empty());
+        recorder::set_locate_mode(false);
         assert_eq!(
-            fluid_setup::visual_gif("recorder_visual_loopstart"),
-            Some("button_lrc_led.gif".to_owned())
+            fluid_setup::visual_gif("recorder_visual_setlocate").as_deref(),
+            Some("button_lrc.gif")
+        );
+
+        // Left mouse down previews locate LEDs and shows the down image.
+        recorder::set_locate_preview(true);
+        assert_eq!(
+            fluid_setup::visual_gif("recorder_visual_setlocate").as_deref(),
+            Some("button_lrc_dn.gif")
+        );
+
+        // Left mouse up restores the up image.
+        recorder::set_locate_preview(false);
+        assert_eq!(
+            fluid_setup::visual_gif("recorder_visual_setlocate").as_deref(),
+            Some("button_lrc.gif")
+        );
+
+        // Right-click hold keeps the down image for the latched mode.
+        recorder::set_locate_mode(true);
+        assert_eq!(
+            fluid_setup::visual_gif("recorder_visual_setlocate").as_deref(),
+            Some("button_lrc_dn.gif")
+        );
+
+        recorder::set_locate_mode(false);
+        assert_eq!(
+            fluid_setup::visual_gif("recorder_visual_setlocate").as_deref(),
+            Some("button_lrc.gif")
         );
     });
 }
@@ -4577,7 +4917,9 @@ fn recorder_locate_commands_set_and_seek_like_cpp() {
         ];
 
         for (point, index, position) in cases {
-            apply_command(Command::Recorder(RecorderCommand::SetLocate(true)));
+            apply_command(Command::Recorder(RecorderCommand::SetLocate(
+                super::control::SetLocateAction::Hold,
+            )));
             recorder::seek(position);
             apply_command(Command::Recorder(RecorderCommand::Locate(point)));
             assert!(!recorder::set_locate_mode_active());
@@ -4602,6 +4944,641 @@ fn recorder_locate_commands_set_and_seek_like_cpp() {
             assert_eq!(recorder::position_wample(), position);
             assert_eq!(recorder::locate_point(index), Some(position));
         }
+    });
+}
+
+#[test]
+fn rec_setloc_click_release_shows_hint_and_does_not_latch() {
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        let _window = build_window(&DriveCatalog::empty());
+        let _restore = LcdRestoreGuard;
+        fluid_setup::lcd_restore_song_info();
+        recorder::set_locate_mode(false);
+        apply_command(Command::Recorder(RecorderCommand::SetLocate(
+            super::control::SetLocateAction::ClickRelease,
+        )));
+        assert!(!recorder::set_locate_mode_active());
+        assert_eq!(
+            fluid_setup::visual_gif("recorder_visual_loopstart"),
+            Some("button_lrc_led.gif".to_owned())
+        );
+        assert_eq!(
+            fluid_setup::visual_gif("recorder_visual_lcd_l1c2"),
+            Some(fluid_setup::lcd_gif_name(b'R'))
+        );
+    });
+}
+
+#[test]
+fn rec_setloc_click_release_releases_held_mode_without_hint() {
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        let _window = build_window(&DriveCatalog::empty());
+        let _restore = LcdRestoreGuard;
+        fluid_setup::lcd_restore_song_info();
+        recorder::set_locate_mode(true);
+        apply_command(Command::Recorder(RecorderCommand::SetLocate(
+            super::control::SetLocateAction::ClickRelease,
+        )));
+        assert!(!recorder::set_locate_mode_active());
+        assert_eq!(
+            fluid_setup::visual_gif("recorder_visual_loopstart"),
+            Some("button_lrc_led.gif".to_owned())
+        );
+        assert_eq!(
+            fluid_setup::visual_gif("recorder_visual_lcd_l1c2"),
+            Some("HD24_matrix_32.gif".to_owned())
+        );
+    });
+}
+
+#[test]
+fn setlocate_left_click_releases_held_mode_without_hint() {
+    on_gui_thread(|| {
+        fluid_setup::reset_visual_cache();
+        let _app = app::App::default();
+        let _window = build_window(&DriveCatalog::empty());
+        let _restore = LcdRestoreGuard;
+        fluid_setup::lcd_restore_song_info();
+        recorder::set_locate_mode(true);
+        let mut setlocate =
+            app::widget_from_id::<button::Button>("recorder_visual_setlocate").unwrap();
+
+        assert!(setlocate.handle_event(enums::Event::Push));
+        assert!(
+            recorder::set_locate_mode_active(),
+            "left press must keep the hold active"
+        );
+        assert_eq!(
+            fluid_setup::visual_gif("recorder_visual_setlocate").as_deref(),
+            Some("button_lrc_dn.gif")
+        );
+
+        assert!(setlocate.handle_event(enums::Event::Released));
+        assert!(
+            !recorder::set_locate_mode_active(),
+            "left click must release the hold"
+        );
+        assert_eq!(
+            fluid_setup::visual_gif("recorder_visual_setlocate").as_deref(),
+            Some("button_lrc.gif")
+        );
+        assert_eq!(
+            fluid_setup::visual_gif("recorder_visual_lcd_l1c2"),
+            Some("HD24_matrix_32.gif".to_owned())
+        );
+    });
+}
+
+#[test]
+fn rec_setloc_hold_latches_mode() {
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        let _window = build_window(&DriveCatalog::empty());
+        recorder::set_locate_mode(false);
+        apply_command(Command::Recorder(RecorderCommand::SetLocate(
+            super::control::SetLocateAction::Hold,
+        )));
+        assert!(recorder::set_locate_mode_active());
+        assert_eq!(
+            fluid_setup::visual_gif("recorder_visual_loopstart"),
+            Some("button_lrc_led_on.gif".to_owned())
+        );
+        recorder::set_locate_mode(false);
+    });
+}
+
+#[test]
+fn rec_left_click_while_stopped_shows_hold_hint_without_arming() {
+    on_gui_thread(|| {
+        fluid_setup::reset_visual_cache();
+        let _app = app::App::default();
+        let _window = build_window(&gui_test_catalog());
+        let _restore = LcdRestoreGuard;
+        fluid_setup::lcd_restore_song_info();
+        apply_command(Command::Recorder(RecorderCommand::Stop));
+        recorder::set_held_button(recorder::HeldButton::None);
+        let receiver = app::channel::<Command>().1;
+        while receiver.recv().is_some() {}
+
+        let mut record = app::widget_from_id::<button::Button>("recorder_visual_rec").unwrap();
+        assert!(record.handle_event(enums::Event::Push));
+        assert_eq!(
+            fluid_setup::visual_gif("recorder_visual_rec").as_deref(),
+            Some("button_rec_dn_off.gif"),
+            "lone REC press must show the down image with the LED off"
+        );
+        assert!(!recorder::state().record_ready);
+        assert!(
+            receiver.recv().is_none(),
+            "lone REC press must not arm or record"
+        );
+
+        assert!(record.handle_event(enums::Event::Released));
+        assert_eq!(
+            fluid_setup::visual_gif("recorder_visual_rec").as_deref(),
+            Some("button_rec_up_off.gif")
+        );
+        assert!(!recorder::state().record_ready);
+        assert_eq!(
+            fluid_setup::visual_gif("recorder_visual_lcd_l1c2"),
+            Some(fluid_setup::lcd_gif_name(b'R'))
+        );
+        recorder::set_held_button(recorder::HeldButton::None);
+    });
+}
+
+#[test]
+fn rec_left_click_while_playing_does_not_record() {
+    on_gui_thread(|| {
+        fluid_setup::reset_visual_cache();
+        let _app = app::App::default();
+        let _window = build_window(&gui_test_catalog());
+        recorder::set_held_button(recorder::HeldButton::None);
+        let mut state = recorder::state();
+        state.transport = TransportState::Playing;
+        state.record_ready = false;
+        state.recording = false;
+        recorder::apply_state(state);
+        let receiver = app::channel::<Command>().1;
+        while receiver.recv().is_some() {}
+
+        let mut record = app::widget_from_id::<button::Button>("recorder_visual_rec").unwrap();
+        assert!(record.handle_event(enums::Event::Push));
+        assert_eq!(
+            fluid_setup::visual_gif("recorder_visual_rec").as_deref(),
+            Some("button_rec_dn_off.gif")
+        );
+        assert!(
+            receiver.recv().is_none(),
+            "lone REC press while playing must not start recording"
+        );
+        assert!(record.handle_event(enums::Event::Released));
+        assert_eq!(
+            fluid_setup::visual_gif("recorder_visual_rec").as_deref(),
+            Some("button_rec_up_off.gif")
+        );
+        assert!(receiver.recv().is_none());
+        recorder::set_held_button(recorder::HeldButton::None);
+    });
+}
+
+#[test]
+fn paired_rec_and_play_both_orders_emit_record_then_play() {
+    for first in [recorder::HeldButton::Record, recorder::HeldButton::Play] {
+        on_gui_thread(move || {
+            fluid_setup::reset_visual_cache();
+            let _app = app::App::default();
+            let _window = build_window(&gui_test_catalog());
+            recorder::set_song("Pair", 48_000, 96_000, 1, 2, false);
+            recorder::set_arm(0, true).unwrap();
+            apply_command(Command::Recorder(RecorderCommand::Stop));
+            recorder::set_held_button(first);
+            let receiver = app::channel::<Command>().1;
+            while receiver.recv().is_some() {}
+
+            if first == recorder::HeldButton::Record {
+                recorder::play_button_press();
+            } else {
+                recorder::rec_button_press();
+            }
+
+            assert_eq!(
+                receiver.recv(),
+                Some(Command::Recorder(RecorderCommand::Record(true)))
+            );
+            assert_eq!(
+                receiver.recv(),
+                Some(Command::Recorder(RecorderCommand::Play))
+            );
+            assert_eq!(recorder::held_button(), recorder::HeldButton::None);
+            assert!(receiver.recv().is_none());
+            recorder::set_held_button(recorder::HeldButton::None);
+        });
+    }
+}
+
+#[test]
+fn paired_record_without_armed_tracks_shows_message() {
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        let _window = build_window(&gui_test_catalog());
+        let _restore = LcdRestoreGuard;
+        fluid_setup::lcd_restore_song_info();
+        recorder::set_song("Empty", 48_000, 96_000, 1, 2, false);
+        apply_command(Command::Recorder(RecorderCommand::Stop));
+        recorder::set_held_button(recorder::HeldButton::Record);
+        let receiver = app::channel::<Command>().1;
+        while receiver.recv().is_some() {}
+
+        recorder::play_button_press();
+
+        assert!(
+            receiver.recv().is_none(),
+            "pair must not start without an armed track"
+        );
+        assert_eq!(recorder::held_button(), recorder::HeldButton::None);
+        assert_eq!(
+            fluid_setup::visual_gif("recorder_visual_lcd_l1c0"),
+            Some(fluid_setup::lcd_gif_name(b'N'))
+        );
+        recorder::set_held_button(recorder::HeldButton::None);
+    });
+}
+
+#[test]
+fn record_pair_without_armed_keeps_transport_unchanged() {
+    for transport in [TransportState::Stopped, TransportState::Playing] {
+        for first in [recorder::HeldButton::Record, recorder::HeldButton::Play] {
+            on_gui_thread(move || {
+                let _app = app::App::default();
+                let _window = build_window(&gui_test_catalog());
+                let _restore = LcdRestoreGuard;
+                fluid_setup::lcd_restore_song_info();
+                recorder::set_song("Empty", 48_000, 96_000, 1, 2, false);
+                let mut state = recorder::state();
+                state.transport = transport;
+                state.record_ready = false;
+                state.recording = false;
+                recorder::apply_state(state);
+                recorder::set_held_button(first);
+                let receiver = app::channel::<Command>().1;
+                while receiver.recv().is_some() {}
+
+                if first == recorder::HeldButton::Record {
+                    recorder::play_button_press();
+                } else {
+                    recorder::rec_button_press();
+                }
+
+                assert!(
+                    receiver.recv().is_none(),
+                    "failed pair must not send a transport command"
+                );
+                let state = recorder::state();
+                assert_eq!(
+                    state.transport, transport,
+                    "failed pair must not change the transport state"
+                );
+                assert!(!state.record_ready);
+                assert!(!state.recording);
+                assert_eq!(recorder::held_button(), recorder::HeldButton::None);
+                assert_eq!(
+                    fluid_setup::visual_gif("recorder_visual_lcd_l1c0"),
+                    Some(fluid_setup::lcd_gif_name(b'N'))
+                );
+                recorder::set_held_button(recorder::HeldButton::None);
+            });
+        }
+    }
+}
+
+#[test]
+fn rec_right_click_then_play_left_click_no_armed_preserves_state() {
+    fn lcd_snapshot() -> Vec<Option<String>> {
+        let mut cells = Vec::with_capacity(32);
+        for line in 1..=2 {
+            for column in 0..16 {
+                cells.push(fluid_setup::visual_gif(&format!(
+                    "recorder_visual_lcd_l{line}c{column:x}"
+                )));
+            }
+        }
+        cells
+    }
+    fn visual_snapshot(ids: &[&'static str]) -> Vec<(&'static str, Option<String>)> {
+        ids.iter()
+            .map(|id| (*id, fluid_setup::visual_gif(id)))
+            .collect()
+    }
+    fn locate_snapshot() -> Vec<Option<u32>> {
+        (0..LOCATE_POINT_COUNT)
+            .map(recorder::locate_point)
+            .collect()
+    }
+    fn peak_snapshot() -> (control::PeakMode, bool, Vec<control::PeakMode>) {
+        let tracks = (0..MAX_TRACKS).map(recorder::peak_track_mode).collect();
+        (
+            recorder::peak_mode(),
+            recorder::peak_hold_decay_pending(),
+            tracks,
+        )
+    }
+
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        let _window = build_window(&gui_test_catalog());
+        let _restore = LcdRestoreGuard;
+        fluid_setup::lcd_restore_song_info();
+        recorder::set_song("Empty", 48_000, 96_000, 1, 2, false);
+        apply_command(Command::Recorder(RecorderCommand::Stop));
+        let receiver = app::channel::<Command>().1;
+        while receiver.recv().is_some() {}
+
+        let started = recorder::state();
+        assert_eq!(
+            started.transport,
+            TransportState::Stopped,
+            "precondition: transport must be stopped"
+        );
+        assert!(
+            started.armed.iter().all(|armed| !armed),
+            "precondition: no tracks must be armed"
+        );
+
+        let watched = [
+            "recorder_visual_rec",
+            "recorder_visual_play",
+            "recorder_visual_stop",
+            "recorder_visual_ffwd",
+            "recorder_visual_rew",
+            "recorder_visual_setlocate",
+            "recorder_visual_loopstart",
+            "recorder_visual_loopend",
+            "recorder_visual_punchin",
+            "recorder_visual_punchout",
+        ];
+
+        let before_state = recorder::state();
+        let before_held = recorder::held_button();
+        let before_pressed = recorder::pressed_button();
+        let before_lcd = lcd_snapshot();
+        let before_visuals = visual_snapshot(&watched);
+        let before_song = recorder::lcd_song_info();
+        let before_locates = locate_snapshot();
+        let before_last_arm = recorder::last_arm_track();
+        let before_arm_markers = recorder::arm_range_markers();
+        let before_mount_speed = recorder::mount_speed_bytes_per_second();
+        let before_peaks = peak_snapshot();
+
+        recorder::toggle_hold(recorder::HeldButton::Record);
+        let mut play = app::widget_from_id::<button::Button>("recorder_visual_play").unwrap();
+        assert!(play.handle_event(enums::Event::Push));
+        assert!(play.handle_event(enums::Event::Released));
+        play.do_callback();
+
+        let message_lcd = lcd_snapshot();
+        assert_eq!(
+            message_lcd[0],
+            Some(fluid_setup::lcd_gif_name(b'N')),
+            "No Tracks Armed must be shown"
+        );
+        assert!(
+            receiver.recv().is_none(),
+            "no transport command must be sent"
+        );
+        assert_eq!(
+            recorder::state().transport,
+            TransportState::Stopped,
+            "transport must not start playing"
+        );
+        assert!(
+            !recorder::state().recording,
+            "recorder must not enter recording"
+        );
+
+        // While/after message is displayed, all non-LCD system state must be unchanged.
+        assert_eq!(recorder::state(), before_state, "RecorderState changed");
+        assert_eq!(recorder::held_button(), before_held, "held button changed");
+        assert_eq!(
+            recorder::pressed_button(),
+            before_pressed,
+            "pressed button changed"
+        );
+        assert_eq!(
+            visual_snapshot(&watched),
+            before_visuals,
+            "transport/locate visuals changed"
+        );
+        assert_eq!(
+            recorder::lcd_song_info(),
+            before_song,
+            "song display changed"
+        );
+        assert_eq!(locate_snapshot(), before_locates, "locate points changed");
+        assert_eq!(
+            recorder::last_arm_track(),
+            before_last_arm,
+            "last arm track changed"
+        );
+        assert_eq!(
+            recorder::arm_range_markers(),
+            before_arm_markers,
+            "arm range markers changed"
+        );
+        assert_eq!(
+            recorder::mount_speed_bytes_per_second(),
+            before_mount_speed,
+            "mount speed changed"
+        );
+        assert_eq!(peak_snapshot(), before_peaks, "peak state changed");
+
+        fluid_setup::lcd_cancel_timed();
+        fluid_setup::lcd_restore_song_info();
+        assert_eq!(
+            lcd_snapshot(),
+            before_lcd,
+            "LCD state did not restore to pre-click state"
+        );
+    });
+}
+
+#[test]
+fn play_with_pending_record_without_armed_leaves_transport_stopped() {
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        let _window = build_window(&gui_test_catalog());
+        let _restore = LcdRestoreGuard;
+        fluid_setup::lcd_restore_song_info();
+        recorder::set_song("Empty", 48_000, 96_000, 1, 2, false);
+        let mut state = recorder::state();
+        state.transport = TransportState::Stopped;
+        state.record_ready = true;
+        state.recording = false;
+        recorder::apply_state(state);
+
+        apply_command(Command::Recorder(RecorderCommand::Play));
+
+        let state = recorder::state();
+        assert_eq!(state.transport, TransportState::Stopped);
+        assert!(!state.recording);
+        assert_eq!(
+            fluid_setup::visual_gif("recorder_visual_lcd_l1c0"),
+            Some(fluid_setup::lcd_gif_name(b'N'))
+        );
+    });
+}
+
+#[test]
+fn right_click_hold_is_exclusive_and_toggles_off() {
+    on_gui_thread(|| {
+        fluid_setup::reset_visual_cache();
+        let _app = app::App::default();
+        let _window = build_window(&gui_test_catalog());
+        apply_command(Command::Recorder(RecorderCommand::Stop));
+        recorder::set_held_button(recorder::HeldButton::SetLocate);
+        assert!(recorder::set_locate_mode_active());
+
+        recorder::toggle_hold(recorder::HeldButton::Record);
+        assert_eq!(recorder::held_button(), recorder::HeldButton::Record);
+        assert!(!recorder::set_locate_mode_active());
+        assert_eq!(
+            fluid_setup::visual_gif("recorder_visual_setlocate").as_deref(),
+            Some("button_lrc.gif")
+        );
+        assert_eq!(
+            fluid_setup::visual_gif("recorder_visual_rec").as_deref(),
+            Some("button_rec_dn_off.gif")
+        );
+
+        recorder::toggle_hold(recorder::HeldButton::Record);
+        assert_eq!(recorder::held_button(), recorder::HeldButton::None);
+        assert_eq!(
+            fluid_setup::visual_gif("recorder_visual_rec").as_deref(),
+            Some("button_rec_up_off.gif")
+        );
+
+        recorder::toggle_hold(recorder::HeldButton::Play);
+        assert_eq!(recorder::held_button(), recorder::HeldButton::Play);
+        assert_eq!(
+            fluid_setup::visual_gif("recorder_visual_play").as_deref(),
+            Some("button_play_dn.gif")
+        );
+        recorder::set_held_button(recorder::HeldButton::None);
+    });
+}
+
+#[test]
+fn lone_play_click_while_recording_cancels_record() {
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        let _window = build_window(&gui_test_catalog());
+        recorder::set_held_button(recorder::HeldButton::None);
+        let mut state = recorder::state();
+        state.transport = TransportState::Playing;
+        state.record_ready = true;
+        state.recording = true;
+        recorder::apply_state(state);
+        let receiver = app::channel::<Command>().1;
+        while receiver.recv().is_some() {}
+
+        recorder::play_button_press();
+
+        assert_eq!(
+            receiver.recv(),
+            Some(Command::Recorder(RecorderCommand::Record(false)))
+        );
+        recorder::set_held_button(recorder::HeldButton::None);
+    });
+}
+
+#[test]
+fn right_click_play_with_nothing_held_starts_transport_and_latches() {
+    on_gui_thread(|| {
+        fluid_setup::reset_visual_cache();
+        let _app = app::App::default();
+        let _window = build_window(&gui_test_catalog());
+        apply_command(Command::Recorder(RecorderCommand::Stop));
+        recorder::set_held_button(recorder::HeldButton::None);
+        let receiver = app::channel::<Command>().1;
+        while receiver.recv().is_some() {}
+
+        recorder::play_button_right_press();
+
+        assert_eq!(
+            receiver.recv(),
+            Some(Command::Recorder(RecorderCommand::Play)),
+            "right-click PLAY must start transport on mouse-down"
+        );
+        assert_eq!(recorder::held_button(), recorder::HeldButton::Play);
+        assert_eq!(recorder::pressed_button(), recorder::HeldButton::None);
+        assert_eq!(
+            fluid_setup::visual_gif("recorder_visual_play").as_deref(),
+            Some("button_play_dn.gif")
+        );
+
+        recorder::play_button_right_press();
+
+        assert_eq!(recorder::held_button(), recorder::HeldButton::None);
+        assert!(receiver.recv().is_none());
+        recorder::set_held_button(recorder::HeldButton::None);
+    });
+}
+
+#[test]
+fn left_click_latched_play_unlatches_on_release_without_transport() {
+    on_gui_thread(|| {
+        fluid_setup::reset_visual_cache();
+        let _app = app::App::default();
+        let _window = build_window(&gui_test_catalog());
+        apply_command(Command::Recorder(RecorderCommand::Stop));
+        recorder::set_held_button(recorder::HeldButton::None);
+        let receiver = app::channel::<Command>().1;
+        while receiver.recv().is_some() {}
+
+        recorder::play_button_right_press();
+        assert_eq!(
+            receiver.recv(),
+            Some(Command::Recorder(RecorderCommand::Play))
+        );
+        assert_eq!(recorder::held_button(), recorder::HeldButton::Play);
+
+        recorder::play_button_press();
+        assert!(receiver.recv().is_none(), "press must not send transport");
+        assert_eq!(recorder::held_button(), recorder::HeldButton::Play);
+        assert_eq!(recorder::pressed_button(), recorder::HeldButton::Play);
+        assert_eq!(
+            fluid_setup::visual_gif("recorder_visual_play").as_deref(),
+            Some("button_play_dn.gif")
+        );
+
+        recorder::play_button_release();
+        assert!(receiver.recv().is_none(), "release must not send transport");
+        assert_eq!(recorder::held_button(), recorder::HeldButton::None);
+        assert_eq!(recorder::pressed_button(), recorder::HeldButton::None);
+        assert_eq!(
+            fluid_setup::visual_gif("recorder_visual_play").as_deref(),
+            Some("button_play.gif")
+        );
+        recorder::set_held_button(recorder::HeldButton::None);
+    });
+}
+
+#[test]
+fn lone_rec_click_while_recording_keeps_led_on_and_does_not_cancel() {
+    on_gui_thread(|| {
+        fluid_setup::reset_visual_cache();
+        let _app = app::App::default();
+        let _window = build_window(&gui_test_catalog());
+        recorder::set_held_button(recorder::HeldButton::None);
+        let mut state = recorder::state();
+        state.transport = TransportState::Playing;
+        state.record_ready = true;
+        state.recording = true;
+        recorder::apply_state(state);
+        let receiver = app::channel::<Command>().1;
+        while receiver.recv().is_some() {}
+
+        recorder::rec_button_press();
+        assert!(
+            receiver.recv().is_none(),
+            "lone REC left-click must not cancel recording"
+        );
+        assert_eq!(
+            fluid_setup::visual_gif("recorder_visual_rec").as_deref(),
+            Some("button_rec_dn_on.gif"),
+            "REC left-click must keep the LED lit"
+        );
+
+        recorder::rec_button_release();
+        assert!(receiver.recv().is_none());
+        assert_eq!(
+            fluid_setup::visual_gif("recorder_visual_rec").as_deref(),
+            Some("button_rec_dn_on.gif"),
+            "REC must still show the lit down image after release"
+        );
+        recorder::set_held_button(recorder::HeldButton::None);
     });
 }
 
@@ -4681,16 +5658,9 @@ fn mount_progress_artwork_files_exist() {
 
 #[test]
 fn mount_progress_renders_label_bar_and_percentage_on_the_lcd() {
-    struct RestoreSongInfo;
-    impl Drop for RestoreSongInfo {
-        fn drop(&mut self) {
-            fluid_setup::lcd_restore_song_info();
-        }
-    }
-
     on_gui_thread(|| {
         let _window = build_window(&DriveCatalog::empty());
-        let _restore = RestoreSongInfo;
+        let _restore = LcdRestoreGuard;
 
         fluid_setup::lcd_show_mount_progress("Selecting Image ", 50);
 
@@ -6455,7 +7425,8 @@ fn rec_visual_syncs_from_recorder_state() {
         assert!(recorder::state().record_ready);
         assert_eq!(
             fluid_setup::visual_button_value("recorder_visual_rec"),
-            Some(true)
+            Some(false),
+            "armed but not recording must leave the LED off"
         );
 
         apply_command(Command::Recorder(RecorderCommand::Stop));

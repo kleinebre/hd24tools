@@ -526,7 +526,9 @@ impl RecorderState {
             self.recording = self.can_capture();
             return Ok(());
         }
-        self.record_ready = true;
+        // set_record should not set this to true unless paired with play push and tracks are armed.
+        // If paired with play push but no tracks are armed, "No Tracks Armed" must be displayed on info display.
+        self.record_ready = true; // This is likely wrong
         self.auto_engaged = self.auto_rec;
         self.recording = false;
         Ok(())

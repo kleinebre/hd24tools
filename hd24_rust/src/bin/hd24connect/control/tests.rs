@@ -391,12 +391,20 @@ fn parses_recorder_commands() {
         Command::Recorder(RecorderCommand::FastForward)
     );
     assert_eq!(
+        parse_command("rec-setloc hold").unwrap(),
+        Command::Recorder(RecorderCommand::SetLocate(SetLocateAction::Hold))
+    );
+    assert_eq!(
+        parse_command("rec-setloc click-release").unwrap(),
+        Command::Recorder(RecorderCommand::SetLocate(SetLocateAction::ClickRelease))
+    );
+    assert_eq!(
         parse_command("rec-setloc on").unwrap(),
-        Command::Recorder(RecorderCommand::SetLocate(true))
+        Command::Recorder(RecorderCommand::SetLocate(SetLocateAction::Hold))
     );
     assert_eq!(
         parse_command("rec-setloc off").unwrap(),
-        Command::Recorder(RecorderCommand::SetLocate(false))
+        Command::Recorder(RecorderCommand::SetLocate(SetLocateAction::Off))
     );
     assert_eq!(
         parse_command("rec-locate loopstart").unwrap(),

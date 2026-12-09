@@ -12,7 +12,20 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 static RECORDER: OnceLock<Mutex<RecorderState>> = OnceLock::new();
-static SET_LOCATE: OnceLock<Mutex<bool>> = OnceLock::new();
+
+/// A transport/LRC button that can be latched by a right-click so that a
+/// following left-click on another button forms a pair.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum HeldButton {
+    #[default]
+    None,
+    SetLocate,
+    Record,
+    Play,
+}
+
+static HELD_BUTTON: OnceLock<Mutex<HeldButton>> = OnceLock::new();
+static PRESSED_BUTTON: OnceLock<Mutex<HeldButton>> = OnceLock::new();
 static LOCATE_WAMPLES: OnceLock<Mutex<Vec<u32>>> = OnceLock::new();
 static LAST_ARM_TRACK: OnceLock<Mutex<Option<usize>>> = OnceLock::new();
 static ARM_RANGE_MARKERS: OnceLock<Mutex<Option<(usize, usize)>>> = OnceLock::new();
@@ -165,8 +178,16 @@ pub fn mount_speed_bytes_per_second() -> u64 {
     *mount_speed_bytes()
 }
 
-fn set_locate_state() -> MutexGuard<'static, bool> {
-    let mutex = SET_LOCATE.get_or_init(|| Mutex::new(false));
+fn held_state() -> MutexGuard<'static, HeldButton> {
+    let mutex = HELD_BUTTON.get_or_init(|| Mutex::new(HeldButton::None));
+    match mutex.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+fn pressed_state() -> MutexGuard<'static, HeldButton> {
+    let mutex = PRESSED_BUTTON.get_or_init(|| Mutex::new(HeldButton::None));
     match mutex.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
@@ -232,16 +253,173 @@ pub fn state() -> RecorderState {
 }
 
 pub fn set_locate_mode(active: bool) {
-    {
-        let mut mode = set_locate_state();
-        *mode = active;
+    if active {
+        set_held_button(HeldButton::SetLocate);
+        return;
     }
-    super::fluid_setup::apply_set_locate_highlight(active);
-    refresh();
+    if held_button() == HeldButton::SetLocate {
+        set_held_button(HeldButton::None);
+    }
+}
+
+pub fn set_locate_preview(active: bool) {
+    match held_button() {
+        HeldButton::SetLocate => super::fluid_setup::apply_set_locate_highlight(true),
+        HeldButton::None => super::fluid_setup::apply_set_locate_highlight(active),
+        _ => super::fluid_setup::apply_set_locate_highlight(false),
+    }
+}
+
+/// Finish a momentary left-click gesture on SET LOC.
+///
+/// A click while the button is held releases the latch so the button springs
+/// back up; otherwise the preview is cleared and the right-click hint is shown.
+pub fn set_locate_click_release() {
+    let was_held = set_locate_mode_active();
+    set_locate_preview(false);
+    if was_held {
+        set_locate_mode(false);
+        return;
+    }
+    super::fluid_setup::lcd_show_set_locate_hint();
 }
 
 pub fn set_locate_mode_active() -> bool {
-    *set_locate_state()
+    held_button() == HeldButton::SetLocate
+}
+
+/// The button currently latched by a right-click, if any.
+pub fn held_button() -> HeldButton {
+    *held_state()
+}
+
+/// The button currently shown pressed by a left mouse-down, if any.
+pub fn pressed_button() -> HeldButton {
+    *pressed_state()
+}
+
+fn store_held(button: HeldButton) {
+    *held_state() = button;
+}
+
+fn store_pressed(button: HeldButton) {
+    *pressed_state() = button;
+}
+
+fn reset_holds() {
+    store_held(HeldButton::None);
+    store_pressed(HeldButton::None);
+    super::fluid_setup::apply_set_locate_highlight(false);
+}
+
+/// Latch a button for pairing, replacing any previously held button.
+pub fn set_held_button(button: HeldButton) {
+    store_held(button);
+    super::fluid_setup::apply_set_locate_highlight(button == HeldButton::SetLocate);
+    refresh();
+}
+
+/// Right-click behaviour: latch the button, or release it if already held.
+pub fn toggle_hold(button: HeldButton) {
+    if held_button() == button {
+        set_held_button(HeldButton::None);
+        return;
+    }
+    set_pressed_button(HeldButton::None);
+    set_held_button(button);
+}
+
+fn set_pressed_button(button: HeldButton) {
+    store_pressed(button);
+    refresh();
+}
+
+fn complete_record_pair() {
+    set_held_button(HeldButton::None);
+    set_pressed_button(HeldButton::None);
+    let armed = recorder().any_armed();
+    if !armed {
+        super::fluid_setup::lcd_show_no_tracks_armed();
+        return;
+    }
+    send_command(Command::Recorder(RecorderCommand::Record(true)));
+    send_command(Command::Recorder(RecorderCommand::Play));
+}
+
+/// Left mouse press on the REC transport button.
+pub fn rec_button_press() {
+    match held_button() {
+        HeldButton::Play => {
+            complete_record_pair();
+            return;
+        }
+        HeldButton::Record => {
+            set_held_button(HeldButton::None);
+            return;
+        }
+        _ => {}
+    }
+    set_pressed_button(HeldButton::Record);
+}
+
+/// Left mouse release on the REC transport button.
+pub fn rec_button_release() {
+    if pressed_button() != HeldButton::Record {
+        return;
+    }
+    set_pressed_button(HeldButton::None);
+    let stopped = recorder().transport == TransportState::Stopped;
+    if stopped {
+        super::fluid_setup::lcd_show_set_locate_hint();
+    }
+}
+
+/// Right mouse press on the PLAY transport button.
+///
+/// With nothing else held, start the transport as a left-click would and keep
+/// PLAY latched so it stays shown pressed for pairing. If a button is already
+/// held, fall back to toggling the latch.
+pub fn play_button_right_press() {
+    if held_button() != HeldButton::None {
+        toggle_hold(HeldButton::Play);
+        return;
+    }
+    play_button_press();
+    set_pressed_button(HeldButton::None);
+    set_held_button(HeldButton::Play);
+}
+
+/// Left mouse press on the PLAY transport button.
+pub fn play_button_press() {
+    match held_button() {
+        HeldButton::Record => {
+            complete_record_pair();
+            return;
+        }
+        HeldButton::Play => {
+            set_pressed_button(HeldButton::Play);
+            return;
+        }
+        _ => {}
+    }
+    let recording = recorder().recording;
+    if recording {
+        send_command(Command::Recorder(RecorderCommand::Record(false)));
+        return;
+    }
+    set_pressed_button(HeldButton::Play);
+    send_command(Command::Recorder(RecorderCommand::Play));
+}
+
+/// Left mouse release on the PLAY transport button.
+pub fn play_button_release() {
+    if pressed_button() == HeldButton::Play {
+        let was_latched = held_button() == HeldButton::Play;
+        set_pressed_button(HeldButton::None);
+        if was_latched {
+            set_held_button(HeldButton::None);
+        }
+    }
 }
 
 pub fn set_locate_points(points: &[u32]) {
@@ -459,11 +637,7 @@ pub fn set_song_with_locate_points(
     set_input("recorder_loop_start", &start.to_string());
     set_input("recorder_loop_end", &end.to_string());
     set_locate_points(locate_points);
-    {
-        let mut mode = set_locate_state();
-        *mode = false;
-    }
-    super::fluid_setup::apply_set_locate_highlight(false);
+    reset_holds();
     super::fluid_setup::lcd_cancel_timed();
     refresh();
 }
@@ -490,11 +664,7 @@ pub fn clear_song() {
     *song_display() = SongDisplay::default();
     set_output("recorder_song", "");
     set_locate_points(&[]);
-    {
-        let mut mode = set_locate_state();
-        *mode = false;
-    }
-    super::fluid_setup::apply_set_locate_highlight(false);
+    reset_holds();
     super::fluid_setup::lcd_cancel_timed();
     refresh();
 }
@@ -513,6 +683,7 @@ pub fn pause() {
 
 /// Stop playback.
 pub fn stop() {
+    set_held_button(HeldButton::None);
     recorder().stop();
     refresh();
 }
@@ -545,24 +716,29 @@ pub fn set_loop_enabled(enabled: bool) {
     refresh();
 }
 
-/// Set the loop start point, preserving the end point and enabled flag.
-pub fn set_loop_start(start: u32) {
-    let (end, enabled) = {
-        let state = recorder();
-        (state.loop_end, state.loop_enabled)
-    };
-    let _ = recorder().set_loop(start, end, enabled);
+fn update_loop_bounds(start: Option<u32>, end: Option<u32>) {
+    let mut state = recorder();
+    if let Some(start) = start {
+        state.loop_start = start.min(state.song_wamples);
+    }
+    if let Some(end) = end {
+        state.loop_end = end.min(state.song_wamples);
+    }
+    drop(state);
     refresh();
+}
+
+/// Set the loop start point, preserving the end point and enabled flag.
+///
+/// Points are stored independently so AUTO LOOP can validate the pair when it
+/// is pressed; an inverted pair is reported rather than silently reordered.
+pub fn set_loop_start(start: u32) {
+    update_loop_bounds(Some(start), None);
 }
 
 /// Set the loop end point, preserving the start point and enabled flag.
 pub fn set_loop_end(end: u32) {
-    let (start, enabled) = {
-        let state = recorder();
-        (state.loop_start, state.loop_enabled)
-    };
-    let _ = recorder().set_loop(start, end, enabled);
-    refresh();
+    update_loop_bounds(None, Some(end));
 }
 
 /// Return the loop start point.
@@ -657,6 +833,10 @@ pub fn set_record(enabled: bool) -> Result<(), RecorderError> {
 pub fn set_rehearsal(enabled: bool) {
     recorder().set_rehearsal(enabled);
     refresh();
+}
+
+pub fn rehearsal() -> bool {
+    recorder().rehearsal
 }
 
 pub fn set_punch_enabled(enabled: bool) {
@@ -809,9 +989,7 @@ fn apply_loop_inputs() {
     let end = super::input_value("recorder_loop_end")
         .parse::<u32>()
         .unwrap_or(0);
-    let enabled = recorder().loop_enabled;
-    let _ = recorder().set_loop(start, end, enabled);
-    refresh();
+    update_loop_bounds(Some(start), Some(end));
 }
 
 fn preview_dialog() {

@@ -742,6 +742,13 @@ pub fn visual_button_value(id: &str) -> Option<bool> {
     cache.get(id).copied()
 }
 
+pub fn force_visual_button(id: &str, value: bool) {
+    if let Ok(mut cache) = visual_button_cache().lock() {
+        cache.remove(id);
+    }
+    set_visual_button(id, value);
+}
+
 #[cfg(test)]
 pub fn reset_visual_cache() {
     if let Ok(mut cache) = visual_gif_cache().lock() {
@@ -854,6 +861,14 @@ fn sync_toggle_button(id: &str, up_gif: &'static str, down_gif: &'static str, li
 
 pub(crate) fn apply_set_locate_highlight(value: bool) {
     set_visual_button("recorder_visual_setlocate", value);
+    set_visual_gif::<button::Button>(
+        "recorder_visual_setlocate",
+        if value {
+            "button_lrc_dn.gif"
+        } else {
+            "button_lrc.gif"
+        },
+    );
     for id in [
         "recorder_visual_loopstart",
         "recorder_visual_loopend",
@@ -876,12 +891,33 @@ fn align_lrc_button<W: WidgetExt>(widget: &mut W, align: enums::Align) {
 }
 
 fn setup_recorder_layout(layout: &mut fluid_ui::RecorderLayout) {
-    wire_recorder_transport(
-        &mut layout.button_play,
-        "recorder_visual_play",
-        "button_play.gif",
-        Command::Recorder(RecorderCommand::Play),
-    );
+    // Buttons with a custom `.handle()` must not use `wire_recorder_transport`:
+    // fltk runs the callback in addition to the custom handler. Give them an id
+    // and gif only, then dispatch from the handler.
+    set_id(&mut layout.button_play, "recorder_visual_play");
+    set_gif(&mut layout.button_play, "button_play.gif");
+    layout.button_play.set_type(button::ButtonType::Normal);
+    layout.button_play.handle(|_, event| match event {
+        enums::Event::Push => {
+            if app::event_button() == app::MouseButton::Right as i32 {
+                recorder::play_button_right_press();
+            } else {
+                recorder::play_button_press();
+            }
+            true
+        }
+        enums::Event::Released => {
+            if app::event_button() != app::MouseButton::Right as i32 {
+                recorder::play_button_release();
+            }
+            true
+        }
+        enums::Event::Leave => {
+            recorder::play_button_release();
+            true
+        }
+        _ => false,
+    });
     wire_recorder_transport(
         &mut layout.button_stop,
         "recorder_visual_stop",
@@ -901,9 +937,27 @@ fn setup_recorder_layout(layout: &mut fluid_ui::RecorderLayout) {
         Command::Recorder(RecorderCommand::FastForward),
     );
     set_id(&mut layout.button_rec, "recorder_visual_rec");
-    set_gif(&mut layout.button_rec, "button_rec.gif");
-    layout.button_rec.set_callback(|widget| {
-        send_command(Command::Recorder(RecorderCommand::Record(widget.value())));
+    set_gif(&mut layout.button_rec, "button_rec_up_off.gif");
+    layout.button_rec.handle(|_, event| match event {
+        enums::Event::Push => {
+            if app::event_button() == app::MouseButton::Right as i32 {
+                recorder::toggle_hold(recorder::HeldButton::Record);
+            } else {
+                recorder::rec_button_press();
+            }
+            true
+        }
+        enums::Event::Released => {
+            if app::event_button() != app::MouseButton::Right as i32 {
+                recorder::rec_button_release();
+            }
+            true
+        }
+        enums::Event::Leave => {
+            recorder::rec_button_release();
+            true
+        }
+        _ => false,
     });
     set_id(&mut layout.button_autoinput, "recorder_visual_auto_input");
     layout.button_autoinput.set_callback(|widget| {
@@ -973,14 +1027,36 @@ fn wire_recorder_locate_loop(layout: &mut fluid_ui::RecorderLayout) {
     set_id(&mut layout.button_locate0, "recorder_visual_locate0");
     set_gif(&mut layout.button_locate0, "button_lrc.gif");
     align_lrc_button(&mut layout.button_locate0, enums::Align::TopLeft);
-    layout
-        .button_locate0
-        .set_callback(|_| send_command(Command::Recorder(RecorderCommand::Seek(0))));
+    layout.button_locate0.set_type(button::ButtonType::Normal);
+    layout.button_locate0.handle(|_, event| {
+        match event {
+            enums::Event::Push => {
+                send_command(Command::Recorder(RecorderCommand::Seek(0)));
+                set_visual_gif::<button::Button>("recorder_visual_locate0", "button_lrc_dn.gif");
+            }
+            enums::Event::Released | enums::Event::Leave => {
+                set_visual_gif::<button::Button>("recorder_visual_locate0", "button_lrc.gif");
+            }
+            _ => {}
+        }
+        false
+    });
     set_id(&mut layout.button_loopmode, "recorder_visual_loopmode");
     set_gif(&mut layout.button_loopmode, "button_lrc.gif");
     align_lrc_button(&mut layout.button_loopmode, enums::Align::TopLeft);
-    layout.button_loopmode.set_callback(|widget| {
-        send_command(Command::Recorder(RecorderCommand::Loop(widget.value())));
+    layout.button_loopmode.set_type(button::ButtonType::Normal);
+    layout.button_loopmode.handle(|_, event| {
+        match event {
+            enums::Event::Push => {
+                send_command(Command::Recorder(RecorderCommand::LoopToggle));
+                set_visual_gif::<button::Button>("recorder_visual_loopmode", "button_lrc_dn.gif");
+            }
+            enums::Event::Released | enums::Event::Leave => {
+                set_visual_gif::<button::Button>("recorder_visual_loopmode", "button_lrc.gif");
+            }
+            _ => {}
+        }
+        false
     });
     set_id(&mut layout.button_loopstart, "recorder_visual_loopstart");
     set_gif(&mut layout.button_loopstart, "button_lrc_led.gif");
@@ -997,14 +1073,41 @@ fn wire_recorder_locate_loop(layout: &mut fluid_ui::RecorderLayout) {
     set_id(&mut layout.button_setlocate, "recorder_visual_setlocate");
     set_gif(&mut layout.button_setlocate, "button_lrc.gif");
     align_lrc_button(&mut layout.button_setlocate, enums::Align::TopLeft);
-    layout
-        .button_setlocate
-        .set_callback(|widget| recorder::set_locate_mode(widget.value()));
+    layout.button_setlocate.handle(|_, event| match event {
+        enums::Event::Push => {
+            if app::event_button() == app::MouseButton::Right as i32 {
+                let active = recorder::set_locate_mode_active();
+                recorder::set_locate_mode(!active);
+            } else {
+                recorder::set_locate_preview(true);
+            }
+            true
+        }
+        enums::Event::Released => {
+            if app::event_button() == app::MouseButton::Right as i32 {
+                return true;
+            }
+            recorder::set_locate_click_release();
+            true
+        }
+        _ => false,
+    });
     set_id(&mut layout.button_rehearse, "recorder_visual_rehearse");
     set_gif(&mut layout.button_rehearse, "button_lrc.gif");
     align_lrc_button(&mut layout.button_rehearse, enums::Align::TopLeft);
-    layout.button_rehearse.set_callback(|widget| {
-        send_command(Command::Recorder(RecorderCommand::Rehearse(widget.value())));
+    layout.button_rehearse.set_type(button::ButtonType::Normal);
+    layout.button_rehearse.handle(|_, event| {
+        match event {
+            enums::Event::Push => {
+                send_command(Command::Recorder(RecorderCommand::RehearseToggle));
+                set_visual_gif::<button::Button>("recorder_visual_rehearse", "button_lrc_dn.gif");
+            }
+            enums::Event::Released | enums::Event::Leave => {
+                set_visual_gif::<button::Button>("recorder_visual_rehearse", "button_lrc.gif");
+            }
+            _ => {}
+        }
+        false
     });
     set_id(&mut layout.rehearseled, "recorder_visual_rehearseled");
     layout.rehearseled.hide();
@@ -1334,6 +1437,22 @@ pub fn lcd_show_peak_mode(mode: PeakMode) {
     }
 }
 
+pub fn lcd_show_set_locate_hint() {
+    lcd_show_timed("  Right click       to hold     ");
+}
+
+pub fn lcd_show_no_tracks_armed() {
+    lcd_show_timed("No Tracks Armed ");
+}
+
+pub fn lcd_show_punch_range_error() {
+    lcd_show_timed("Error: PunchIn  > PunchOut      ");
+}
+
+pub fn lcd_show_loop_range_error() {
+    lcd_show_timed("Error: LoopStart> LoopEnd       ");
+}
+
 pub fn lcd_show_drive_too_slow() {
     lcd_show_timed(" HD Is Too Slow                 ");
 }
@@ -1504,6 +1623,13 @@ pub fn sync_copy_track_leds(peaks: &[f32]) {
     }
 }
 
+/// Wire a transport button that relies solely on its FLTK callback.
+///
+/// Do not use this for a widget that also gets a custom `.handle()`: fltk-rs
+/// runs the built-in handler (and therefore this callback) in addition to the
+/// custom handler, so the button action fires twice or bypasses paired-button
+/// logic. Custom-handled transport buttons must use `set_id` + `set_gif` and
+/// send their command from the custom handler instead.
 fn wire_recorder_transport<W>(widget: &mut W, id: &str, gif: &str, command: Command)
 where
     W: WidgetExt + fltk::app::WidgetId<W> + Clone + Send + Sync + 'static,
@@ -2130,22 +2256,30 @@ fn add_mixer_channel_bridges(track: usize) {
 }
 
 fn sync_transport_images(state: &hd24_rust::RecorderState) {
+    let held = recorder::held_button();
+    let pressed = recorder::pressed_button();
     let playing = state.transport == TransportState::Playing;
     let stopped = state.transport == TransportState::Stopped;
+    let play_down =
+        playing || held == recorder::HeldButton::Play || pressed == recorder::HeldButton::Play;
     set_state_gif::<button::Button>(
         "recorder_visual_play",
-        playing,
+        play_down,
         "button_play.gif",
         "button_play_dn.gif",
     );
-    let rec_lit = state.record_ready || state.recording;
+    let rec_lit = state.recording;
+    let rec_down = held == recorder::HeldButton::Record || pressed == recorder::HeldButton::Record;
     set_visual_button("recorder_visual_rec", rec_lit);
-    set_state_gif::<button::Button>(
-        "recorder_visual_rec",
-        rec_lit,
-        "button_rec.gif",
-        "button_rec_dn.gif",
-    );
+    let rec_gif = if rec_lit {
+        "button_rec_dn_on.gif"
+    } else if rec_down {
+        "button_rec_dn_off.gif"
+    } else {
+        "button_rec_up_off.gif"
+    };
+    set_visual_gif::<button::Button>("recorder_visual_rec", rec_gif);
+    set_visual_deimage::<button::Button>("recorder_visual_rec", rec_gif);
     set_state_gif::<button::Button>(
         "recorder_visual_stop",
         stopped,
@@ -2202,7 +2336,6 @@ pub fn sync_recorder() {
     }
     set_visual_button("recorder_visual_auto_input", state.auto_input);
     set_visual_button("recorder_visual_auto_rec", state.auto_rec);
-    set_visual_button("recorder_visual_rehearse", state.rehearsal);
     set_led_visible("recorder_visual_rehearseled", state.rehearsal);
     set_led_visible("recorder_visual_auto_rec_led", state.auto_rec);
     set_led_visible("recorder_visual_auto_play", state.auto_play);
@@ -2211,12 +2344,6 @@ pub fn sync_recorder() {
         "recorder_visual_auto_anything",
         state.auto_rec || state.auto_play || state.auto_return,
     );
-    set_state_gif::<button::Button>(
-        "recorder_visual_rehearse",
-        state.rehearsal,
-        "button_lrc.gif",
-        "button_lrc_dn.gif",
-    );
     set_visual_button("recorder_visual_all_input", state.all_input);
     if let Some(mut choice) = app::widget_from_id::<menu::Choice>("recorder_stereo_input_mapping") {
         let index = state.input_routing.ui_index();
@@ -2224,13 +2351,6 @@ pub fn sync_recorder() {
             choice.set_value(index);
         }
     }
-    set_visual_button("recorder_visual_loopmode", state.loop_enabled);
-    set_state_gif::<button::Button>(
-        "recorder_visual_loopmode",
-        state.loop_enabled,
-        "button_lrc.gif",
-        "button_lrc_dn.gif",
-    );
     super::set_input("recorder_loop_start", &state.loop_start.to_string());
     super::set_input("recorder_loop_end", &state.loop_end.to_string());
     sync_recorder_lcd();

@@ -1846,3 +1846,32 @@ fn capture_write_error_stops_take_and_prevents_further_writes() {
             .is_some_and(|error| error.contains("injected"))
     );
 }
+
+#[test]
+fn zero_length_song_can_be_recorded_into() {
+    let (mut renderer, sink) = capture_renderer(2, 0, |recorder| {
+        armed_for_capture(recorder);
+    });
+
+    assert!(
+        renderer.recorder().recording,
+        "a zero-length song should still arm capture"
+    );
+
+    render_capture(&mut renderer, 4, 0.25, 0.25);
+
+    let captured: Vec<u32> = sink
+        .writes()
+        .into_iter()
+        .map(|write| write.wample)
+        .collect();
+    assert_eq!(
+        captured,
+        vec![0, 0, 1, 1, 2, 2, 3, 3],
+        "a zero-length song should capture audio past its end"
+    );
+    assert!(
+        renderer.recorder().recording,
+        "recording should continue past the end of a zero-length song"
+    );
+}
