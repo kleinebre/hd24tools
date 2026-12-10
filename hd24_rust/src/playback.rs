@@ -870,7 +870,7 @@ impl PlaybackRenderer {
             }
             self.apply_record_event(rendered, buffer_start);
             let position = self.recorder.position_wample;
-            if position >= self.recorder.song_wamples {
+            if !self.recorder.recording && position >= self.recorder.song_wamples {
                 self.recorder.stop();
                 break;
             }

@@ -1,5 +1,5 @@
 # data file for the Fltk User Interface Designer (fluid)
-version 1.0107
+version 1.0308
 header_name {.h}
 code_name {.cxx}
 class RecorderLayout {open
@@ -7,10 +7,10 @@ class RecorderLayout {open
   Function {make_window()} {open
   } {
     Fl_Window recordergroup {open
-      xywh {152 118 615 440} type Double
+      xywh {152 118 615 440} type Double visible
     } {
       Fl_Group resources {open
-        xywh {25 62 560 423} hide deactivate
+        xywh {25 28 620 457} hide deactivate
       } {
         Fl_Button button_play_up {
           tooltip Play xywh {25 75 50 30} labelsize 11 align 16 deactivate
@@ -113,7 +113,7 @@ class RecorderLayout {open
         }
         Fl_Group dispfontgroup {
           label font open
-          xywh {565 28 70 52} hide deactivate
+          xywh {565 28 80 62} hide deactivate
         } {
           Fl_Box {} {
             label label
@@ -870,7 +870,7 @@ class RecorderLayout {open
         tooltip Mute xywh {10 191 15 14} color 1 selection_color 1 labelfont 1 labelsize 12
       }
       Fl_Group infodisplay {open
-        xywh {10 225 295 150} box DOWN_BOX color 0
+        xywh {10 225 295 150} box DOWN_BOX color 0 labelsize 9
       } {
         Fl_Box ho1 {
           xywh {12 234 16 26}
@@ -1010,32 +1010,53 @@ class RecorderLayout {open
         }
         Fl_Box autoanythingled {
           label AUTO
-          xywh {193 233 65 8} box FLAT_BOX color 93 labelfont 1 labelsize 8 hide
+          xywh {190 233 65 8} box FLAT_BOX color 93 labelfont 1 labelsize 8 hide
         }
         Fl_Box autoplayled {
           label PLAY
-          xywh {215 242 24 8} box FLAT_BOX color 93 labelfont 1 labelsize 8 hide
+          xywh {212 242 24 8} box FLAT_BOX color 93 labelfont 1 labelsize 8 hide
         }
         Fl_Box autortnled {
           label RTN
-          xywh {240 242 18 8} box FLAT_BOX color 93 labelfont 1 labelsize 8 hide
+          xywh {237 242 18 8} box FLAT_BOX color 93 labelfont 1 labelsize 8 hide
         }
         Fl_Box autorecled {
           label REC
-          xywh {193 242 21 8} box FLAT_BOX color 1 labelfont 1 labelsize 8 align 16 hide
+          xywh {190 242 21 8} box FLAT_BOX color 1 labelfont 1 labelsize 8 align 16 hide
         }
         Fl_Box rehearseled {
           label REHEARSE
-          xywh {193 251 65 8} box FLAT_BOX color 1 labelfont 1 labelsize 8
+          xywh {190 251 65 8} box FLAT_BOX color 1 labelfont 1 labelsize 8
         }
         Fl_Box pitchled {
-          label PITCH
-          xywh {260 242 40 8} box FLAT_BOX color 6 labelfont 1 labelsize 8 hide
+          label PITCH selected
+          xywh {257 242 40 8} box FLAT_BOX color 6 labelfont 1 labelsize 8 hide
+        }
+        Fl_Box {} {
+          label {HD FREE SPACE}
+          xywh {250 229 55 13} labelfont 3 labelsize 6 labelcolor 6
+        }
+        Fl_Box freespace1 {
+          xywh {269 239 12 18}
+        }
+        Fl_Box freespace_dot {
+          xywh {278 249 6 8}
+        }
+        Fl_Box freespace2 {
+          xywh {279 239 12 18}
+        }
+        Fl_Box freespace_h {
+          label H
+          xywh {290 246 12 14} labelfont 3 labelsize 8 labelcolor 6
+        }
+        Fl_Box freespace_m {
+          label M
+          xywh {290 236 12 14} labelfont 3 labelsize 8 labelcolor 6
         }
       }
       Fl_Button button_rehearse {
         label REHEARSE
-        tooltip {Rehearse} xywh {310 290 50 20} type Toggle box FLAT_BOX down_box FLAT_BOX color 47 selection_color 18 labelfont 1 labelsize 9 labelcolor 7 align 5
+        tooltip Rehearse xywh {310 290 50 20} type Toggle box FLAT_BOX down_box FLAT_BOX color 47 selection_color 18 labelfont 1 labelsize 9 labelcolor 7 align 5
       }
       Fl_Button button_punchin {
         label {PUNCH IN}

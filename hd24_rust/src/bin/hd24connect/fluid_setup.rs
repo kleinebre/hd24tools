@@ -631,6 +631,15 @@ fn recorder_blink_counter() -> &'static Mutex<u32> {
 const RECORDER_BLINK_RATE: u32 = 25;
 const RECORDER_BLINK_ON: u32 = 8;
 
+fn armed_rec_led_visible(
+    armed: bool,
+    state: &hd24_rust::RecorderState,
+    blink_counter: u32,
+) -> bool {
+    let solid = state.recording && !state.rehearsal;
+    armed && (solid || blink_counter >= RECORDER_BLINK_ON)
+}
+
 fn next_recorder_blink_counter() -> u32 {
     let mut counter = match recorder_blink_counter().lock() {
         Ok(counter) => counter,
@@ -774,6 +783,36 @@ pub fn reset_visual_cache() {
     state.countdown = 0;
     drop(state);
     recorder::reset_peak_state();
+}
+
+/// Set a recorder seven-segment image through the shared visual cache.
+pub fn set_recorder_visual_gif(id: &str, gif: &str) {
+    set_visual_gif::<frame::Frame>(id, gif);
+}
+
+const SEG_DASH_GIF: &str = "7seg_-.gif";
+const SMALL_SEG_DASH_GIF: &str = "7seg_small_-.gif";
+const TIMECODE_SEGMENT_IDS: [(&str, usize); 8] = [
+    ("recorder_visual_ho1", 0),
+    ("recorder_visual_ho2", 1),
+    ("recorder_visual_mi1", 2),
+    ("recorder_visual_mi2", 3),
+    ("recorder_visual_se1", 4),
+    ("recorder_visual_se2", 5),
+    ("recorder_visual_fr1", 6),
+    ("recorder_visual_fr2", 7),
+];
+const FREESPACE_SEGMENT_IDS: [&str; 2] =
+    ["recorder_visual_freespace1", "recorder_visual_freespace2"];
+
+/// Blank all timecode and free-space seven-segment displays with dashes.
+pub fn dash_7seg_chars() {
+    for (id, _) in TIMECODE_SEGMENT_IDS {
+        set_recorder_visual_gif(id, SEG_DASH_GIF);
+    }
+    for id in FREESPACE_SEGMENT_IDS {
+        set_recorder_visual_gif(id, SMALL_SEG_DASH_GIF);
+    }
 }
 
 fn set_visual_gif<W>(id: &str, gif: &str)
@@ -1020,6 +1059,7 @@ fn setup_recorder_layout(layout: &mut fluid_ui::RecorderLayout) {
     add_recorder_track_channels(layout);
     add_recorder_track_info(layout);
     setup_recorder_lcd(layout);
+    setup_recorder_freespace(layout);
     add_recorder_arm_controls(layout);
 }
 
@@ -1304,6 +1344,33 @@ fn add_recorder_track_channel(channel: &mut group::Group, number: usize) {
     inputled.hide();
 }
 
+fn setup_recorder_freespace(layout: &mut fluid_ui::RecorderLayout) {
+    set_id(&mut layout.freespace1, "recorder_visual_freespace1");
+    set_gif(&mut layout.freespace1, SMALL_SEG_DASH_GIF);
+    set_id(&mut layout.freespace2, "recorder_visual_freespace2");
+    set_gif(&mut layout.freespace2, SMALL_SEG_DASH_GIF);
+    set_id(&mut layout.freespace_dot, "recorder_visual_freespace_dot");
+    set_id(&mut layout.freespace_h, "recorder_visual_freespace_h");
+    set_id(&mut layout.freespace_m, "recorder_visual_freespace_m");
+    layout.freespace_dot.draw(|widget| {
+        fltk::draw::set_draw_color(enums::Color::from_rgbi(6));
+        fltk::draw::draw_pie(
+            widget.x() + widget.w() - 4,
+            widget.y() + widget.h() - 5,
+            4,
+            4,
+            0.0,
+            360.0,
+        );
+    });
+    layout.freespace_dot.hide();
+    layout.freespace_h.hide();
+    layout.freespace_m.hide();
+    // Locate-point display (not implemented yet): two small seven-segment
+    // digits at the bottom right of the recorder display.
+    // setup_recorder_locate_segments(layout);
+}
+
 fn setup_recorder_lcd(layout: &mut fluid_ui::RecorderLayout) {
     macro_rules! cell {
         ($($field:ident, $line:expr, $idx:expr);+ $(;)?) => {
@@ -1334,8 +1401,20 @@ fn setup_recorder_lcd(layout: &mut fluid_ui::RecorderLayout) {
         (&mut layout.fr2, "recorder_visual_fr2"),
     ] {
         set_id(field, id);
-        set_gif(field, "7seg_0.gif");
+        set_gif(field, SEG_DASH_GIF);
     }
+    layout.l2cc.handle(|_, event| {
+        if event != enums::Event::Push {
+            return false;
+        }
+        let showing_message =
+            lcd_state().countdown > 0 || MOUNT_PROGRESS_ACTIVE.load(Ordering::Relaxed);
+        if showing_message {
+            return true;
+        }
+        super::toggle_song_write_protection_from_display();
+        true
+    });
 }
 
 pub fn lcd_gif_name(code: u8) -> String {
@@ -1491,6 +1570,7 @@ pub(crate) fn lcd_progress_bar(percent: u8) -> ([u8; LCD_PROGRESS_CELLS], String
 
 pub fn lcd_show_mount_progress(label: &str, percent: u8) {
     MOUNT_PROGRESS_ACTIVE.store(true, Ordering::Relaxed);
+    dash_7seg_chars();
     let (cells, text) = lcd_progress_bar(percent);
     lcd_write_raw(1, &lcd_line16(label), false);
     for (column, pixels) in cells.iter().copied().enumerate() {
@@ -1505,6 +1585,8 @@ pub fn lcd_show_mount_progress(label: &str, percent: u8) {
 
 pub fn lcd_restore_song_info() {
     MOUNT_PROGRESS_ACTIVE.store(false, Ordering::Relaxed);
+    sync_timecode_segments();
+    sync_recorder_freespace();
     lcd_write_song_info();
 }
 
@@ -1534,24 +1616,53 @@ fn lcd_tick() {
     }
 }
 
-fn sync_recorder_lcd() {
-    if MOUNT_PROGRESS_ACTIVE.load(Ordering::Relaxed) {
+fn sync_recorder_freespace() {
+    if MOUNT_PROGRESS_ACTIVE.load(Ordering::Relaxed) || !recorder::song_present() {
+        return;
+    }
+    let Some(catalog) = super::stored_catalog() else {
+        return;
+    };
+    let state = recorder::state();
+    let tracks = if state.logical_channels == 0 {
+        24
+    } else {
+        state.logical_channels as u32
+    };
+    let rate = state.sample_rate.max(1);
+    let free_bytes = catalog
+        .free_bytes()
+        .saturating_sub(super::recording_free_bytes_used());
+    let display = freespace::FreeSpaceDisplay::from_free_bytes(free_bytes, rate, tracks);
+    for (id, digit) in FREESPACE_SEGMENT_IDS
+        .into_iter()
+        .zip([display.left, display.right])
+    {
+        set_recorder_visual_gif(id, &format!("7seg_small_{digit}.gif"));
+    }
+    set_led_visible("recorder_visual_freespace_dot", display.decimal_point);
+    let hours = display.unit == freespace::FreeSpaceUnit::Hours;
+    set_led_visible("recorder_visual_freespace_h", hours);
+    set_led_visible("recorder_visual_freespace_m", !hours);
+}
+
+fn sync_timecode_segments() {
+    if MOUNT_PROGRESS_ACTIVE.load(Ordering::Relaxed) || !recorder::song_present() {
+        dash_7seg_chars();
         return;
     }
     let timecode = recorder::timecode();
     let digits: Vec<char> = timecode.chars().filter(char::is_ascii_digit).collect();
-    for (id, digit) in [
-        ("recorder_visual_ho1", 0),
-        ("recorder_visual_ho2", 1),
-        ("recorder_visual_mi1", 2),
-        ("recorder_visual_mi2", 3),
-        ("recorder_visual_se1", 4),
-        ("recorder_visual_se2", 5),
-        ("recorder_visual_fr1", 6),
-        ("recorder_visual_fr2", 7),
-    ] {
+    for (id, digit) in TIMECODE_SEGMENT_IDS {
         let value = digits.get(digit).copied().unwrap_or('0');
-        set_visual_gif::<frame::Frame>(id, &format!("7seg_{value}.gif"));
+        set_recorder_visual_gif(id, &format!("7seg_{value}.gif"));
+    }
+}
+
+fn sync_recorder_lcd() {
+    sync_timecode_segments();
+    if MOUNT_PROGRESS_ACTIVE.load(Ordering::Relaxed) {
+        return;
     }
     if lcd_state().countdown > 0 {
         return;
@@ -2300,7 +2411,7 @@ pub fn tick_recorder_indicators() {
     for (index, armed) in state.armed.iter().enumerate() {
         set_led_visible(
             &format!("recorder_visual_recled_{:02}", index + 1),
-            *armed && blink_counter >= RECORDER_BLINK_ON,
+            armed_rec_led_visible(*armed, &state, blink_counter),
         );
     }
 }
@@ -2327,7 +2438,7 @@ pub fn sync_recorder() {
         set_visual_gif::<button::Button>(&format!("recorder_visual_arm_{track:02}"), arm_gif);
         set_led_visible(
             &format!("recorder_visual_recled_{track:02}"),
-            armed && blink_counter >= RECORDER_BLINK_ON,
+            armed_rec_led_visible(armed, &state, blink_counter),
         );
         set_led_visible(
             &format!("recorder_visual_inputled_{track:02}"),
@@ -2354,6 +2465,7 @@ pub fn sync_recorder() {
     super::set_input("recorder_loop_start", &state.loop_start.to_string());
     super::set_input("recorder_loop_end", &state.loop_end.to_string());
     sync_recorder_lcd();
+    sync_recorder_freespace();
 }
 
 pub fn sync_mixer() {

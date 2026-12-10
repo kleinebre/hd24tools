@@ -291,7 +291,7 @@ fn stop_commit_drains_audio_before_admin_mirrors() {
 }
 
 #[test]
-fn first_pass_commits_final_wamples_later_passes_keep_song_length() {
+fn recording_commits_extended_length_and_keeps_existing_when_shorter() {
     let mut first = RecordingSession::begin(true, 0);
     first.record_wample(0, 0, 1);
     first.mirror_song_wamples(1_500);
@@ -300,7 +300,12 @@ fn first_pass_commits_final_wamples_later_passes_keep_song_length() {
     let mut overdub = RecordingSession::begin(false, 1_500);
     overdub.record_wample(400, 0, 2);
     overdub.mirror_song_wamples(4_800);
-    assert_eq!(overdub.commit().final_wamples, 1_500);
+    assert_eq!(overdub.commit().final_wamples, 4_800);
+
+    let mut punch = RecordingSession::begin(false, 1_500);
+    punch.record_wample(400, 0, 2);
+    punch.mirror_song_wamples(400);
+    assert_eq!(punch.commit().final_wamples, 1_500);
 }
 
 #[test]

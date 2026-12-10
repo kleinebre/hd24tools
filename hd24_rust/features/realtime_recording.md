@@ -332,8 +332,9 @@ workflow, error stop, or user cancel). The stop path becomes a commit barrier.
 
 ### Admin updates deferred until stop
 
-- Song length/wamples: defined by the first recording pass; later passes do not
-  extend the song.
+- Song length/wamples: starts from the existing song length; the playhead may
+  move past the current end during the take, and STOP commits the extended
+  length rounded by `actual_wamples`.
 - Drive-usage bits for the newly used clusters.
 - Allocation runs linking those clusters to the song.
 - Manual/rehearse punch locate edits made during the take; auto punches leave the
@@ -341,12 +342,14 @@ workflow, error stop, or user cancel). The stop path becomes a commit barrier.
 
 ### Song length rule
 
-- If this is the first pass, STOP commits the playhead position as the song
-  length, rounded by `actual_wamples`.
-- If the song already has committed audio, a punch inside the song leaves the
-  length unchanged; HD24 does not extend a song after its first pass.
-- "Record end" therefore means final playhead at STOP, but it replaces
-  `SongEntry::wamples` only on the first pass.
+- Real-time recording may run past the current song end while free audio
+  blocks remain, including recording into a zero-length song.
+- STOP commits the final playhead position as the song length, rounded by
+  `actual_wamples`, for both the first and later passes. A later pass whose
+  final playhead is shorter than the existing length keeps the existing length.
+- When the drive runs full the capture sink reports `HD_IS_FULL`, stops
+  accepting writes, and the STOP commit still writes the RAM admin mirrors for
+  the audio that fitted in the reserved free clusters.
 - Tail cleanup follows the maximum recorded song length: at STOP, reserved
   clusters beyond the furthest recorded playhead are released; no silence is
   committed past that point.
@@ -472,9 +475,11 @@ enabled, punch in/out, routing, armed tracks, capture rate and rate mismatch.
 - **Track slip**: disable the track-slip buttons and UI while a take is active,
   and reject socket edits too; no pending track-slip state is needed for recording.
   Playback-only edits still use the existing flush-at-stop behavior.
-- **Invalid punch window**: a punch-out at or before punch-in is ignored, leaving
-  the stored point unchanged; Auto Rec must not capture with an empty or inverted
-  window (HD24 reports `PunchIn > PunchOut`).
+- **Invalid punch window**: Auto Rec refuses to enable when punch-in is after
+  punch-out and the LCD reports `Error: PunchIn > PunchOut`; capture never runs
+  with an empty or inverted window.
+- **Invalid loop bounds**: Auto Loop refuses to enable when loop start is after
+  loop end and the LCD reports `Error: LoopStart > LoopEnd`.
 - **Stale punch guard**: punch in/out points are persistent locate points; they
   must never cause capture by themselves. Capture requires explicit active modes
   (`REC` Ready / active recording, and `AUTO REC`/punch gate when used). After any

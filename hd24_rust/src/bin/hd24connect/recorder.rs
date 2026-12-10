@@ -109,6 +109,11 @@ pub fn lcd_song_info() -> (u32, String, u32, bool, bool) {
     )
 }
 
+/// Whether recorder currently has a loaded song selection.
+pub fn song_present() -> bool {
+    song_display().present
+}
+
 /// Build the first LCD line, mirroring the C++ `song()` display.
 pub fn lcd_song_line1(id: u32, name: &str) -> String {
     let short: String = name.chars().take(10).collect();

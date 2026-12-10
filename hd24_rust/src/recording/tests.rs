@@ -2,7 +2,7 @@ use super::*;
 use crate::DriveCatalog;
 use crate::OpenMode;
 use crate::error::SectorError;
-use crate::format::MIN_TOTAL_SECTORS;
+use crate::format::{AUDIO_BLOCK_SECTORS, MIN_TOTAL_SECTORS};
 use crate::fst::commit::commit_ok_sectors;
 use crate::fst::{LOCATE_PUNCH_IN, LOCATE_PUNCH_OUT};
 use crate::pcm::decode_be_sample;
@@ -121,6 +121,32 @@ fn song_capture_sink_writes_past_first_audio_block() {
     let (_, mut source) = sink.into_parts();
     let bytes = source.block_mut(4, 3);
     assert_eq!(decode_be_sample(&bytes[3..6], 24), Some(-4_000_000));
+}
+
+#[test]
+fn song_capture_sink_counts_only_new_audio_blocks_as_free_space_used() {
+    let audio = SongAudio::new(
+        superblock(3),
+        song(2, 48_000, 24, 512),
+        allocation(&[(1, 2)]),
+    )
+    .unwrap();
+    let wamples_per_block = audio.wamples_per_block();
+    let block_bytes = audio.block_bytes() as u64;
+    let mut sink = SongCaptureSink::new(audio, MemorySource::with_sectors(8));
+    sink.set_baseline_blocks(1);
+
+    sink.write(0, 0, 1);
+    sink.flush();
+    assert_eq!(sink.free_bytes_used(), 0);
+
+    sink.write(wamples_per_block + 1, 0, 2);
+    sink.flush();
+    assert_eq!(sink.free_bytes_used(), block_bytes);
+
+    sink.write(wamples_per_block + 1, 1, 3);
+    sink.flush();
+    assert_eq!(sink.free_bytes_used(), block_bytes);
 }
 
 #[test]
@@ -267,4 +293,75 @@ fn recording_capture_commits_staged_punch_locate_edits() {
     let points = &catalog.projects[0].songs[0].locate_point_wamples;
     assert_eq!(points[LOCATE_PUNCH_IN], 1_000);
     assert_eq!(points[LOCATE_PUNCH_OUT], 2_000);
+}
+
+#[test]
+fn recording_capture_extends_existing_song_beyond_its_end() {
+    let temp = TempPath::new();
+    let sectors = u64::from(MIN_TOTAL_SECTORS) + 2 * u64::from(AUDIO_BLOCK_SECTORS);
+    let file = std::fs::File::create(temp.path()).unwrap();
+    file.set_len(sectors * SECTOR_SIZE as u64).unwrap();
+    drop(file);
+    format_image(temp.path(), "Capture", "Project").unwrap();
+    let song_index = create_song(temp.path(), 1, "Take", 48_000, 2).unwrap();
+    let (preview, _) = SongAudio::open(temp.path(), 1, song_index).unwrap();
+    let wamples_per_block = preview
+        .song()
+        .wamples_per_block(preview.superblock().audio_block_sectors)
+        .unwrap();
+    set_song_length(temp.path(), 1, song_index, wamples_per_block, true).unwrap();
+
+    let mut capture = RecordingCapture::open(temp.path(), 1, song_index).unwrap();
+    let beyond_end = wamples_per_block;
+    capture.write(beyond_end, 0, 765_432);
+    capture.flush();
+    assert_eq!(capture.take_error(), None);
+
+    let commit = capture.commit(beyond_end * 2).unwrap();
+    assert!(commit.final_wamples >= beyond_end * 2);
+    assert!(!commit.used_clusters.is_empty());
+
+    let (audio, mut source) = SongAudio::open(temp.path(), 1, song_index).unwrap();
+    assert!(audio.song().wamples >= beyond_end * 2);
+    assert!(audio.song().audio_blocks >= 2);
+    let samples = audio
+        .read_track_wamples(source.inner_mut(), 0, beyond_end, 1)
+        .unwrap();
+    assert_eq!(decode_be_sample(&samples[0..3], 24), Some(765_432));
+}
+
+#[test]
+fn recording_capture_commits_when_drive_runs_full() {
+    let temp = TempPath::new();
+    let file = std::fs::File::create(temp.path()).unwrap();
+    file.set_len(u64::from(MIN_TOTAL_SECTORS) * SECTOR_SIZE as u64)
+        .unwrap();
+    drop(file);
+    format_image(temp.path(), "Capture", "Project").unwrap();
+    let song_index = create_song(temp.path(), 1, "Take", 48_000, 2).unwrap();
+    let (preview, _) = SongAudio::open(temp.path(), 1, song_index).unwrap();
+    let wamples_per_block = preview
+        .song()
+        .wamples_per_block(preview.superblock().audio_block_sectors)
+        .unwrap();
+    drop(preview);
+
+    let mut capture = RecordingCapture::open(temp.path(), 1, song_index).unwrap();
+    capture.write(0, 0, 111_111);
+    capture.write(wamples_per_block, 0, 222_222);
+    capture.flush();
+
+    assert!(capture.is_full());
+
+    let commit = capture.commit(wamples_per_block * 2).unwrap();
+    assert_eq!(commit.final_wamples, wamples_per_block);
+    assert_eq!(commit.used_clusters, vec![0]);
+
+    let (audio, mut source) = SongAudio::open(temp.path(), 1, song_index).unwrap();
+    assert_eq!(audio.song().wamples, wamples_per_block);
+    assert_eq!(audio.song().audio_blocks, 1);
+    let samples = audio
+        .read_track_wamples(source.inner_mut(), 0, 0, 1)
+        .unwrap();
+    assert_eq!(decode_be_sample(&samples[0..3], 24), Some(111_111));
 }

@@ -254,9 +254,8 @@ fn catalog_text_with_options_omits_locate_points_and_sizes_when_disabled() {
     assert!(!text.contains("size:"));
 }
 
-#[test]
-fn free_space_preview_rejects_zero_rate_or_tracks() {
-    let catalog = DriveCatalog {
+fn free_space_catalog() -> DriveCatalog {
+    DriveCatalog {
         path: PathBuf::from("memory"),
         volume_name: "Volume".to_owned(),
         fs_version: "1.10".to_owned(),
@@ -266,11 +265,28 @@ fn free_space_preview_rejects_zero_rate_or_tracks() {
         header_path: None,
         forced: false,
         projects: Vec::new(),
-    };
+    }
+}
+
+#[test]
+fn free_space_preview_rejects_zero_rate_or_tracks() {
+    let catalog = free_space_catalog();
 
     assert_eq!(catalog.free_space_string(0, 24), "0 hr 00 min 00 sec");
     assert_eq!(catalog.free_space_string(48_000, 0), "0 hr 00 min 00 sec");
     assert_ne!(catalog.free_space_string(48_000, 24), "0 hr 00 min 00 sec");
+}
+
+#[test]
+fn free_space_helpers_match_cluster_geometry_and_time_formula() {
+    let catalog = free_space_catalog();
+
+    assert_eq!(catalog.free_bytes(), 5_120_000_000);
+    assert_eq!(
+        DriveCatalog::free_seconds_for_bytes(3 * 48_000 * 2 * 3600, 48_000, 2),
+        3600
+    );
+    assert_eq!(catalog.free_seconds(48_000, 24), 1481);
 }
 
 #[test]

@@ -1392,7 +1392,7 @@ fn recording_commit_writes_admin_mirrors_and_releases_tail_clusters() {
 }
 
 #[test]
-fn recording_commit_keeps_song_length_on_later_passes() {
+fn recording_commit_extends_song_length_on_later_passes() {
     let path = TempPath::new("mutation_commit_overdub");
     let total_sectors = MIN_TOTAL_SECTORS + AUDIO_BLOCK_SECTORS * 3;
     create_smart_hd24_image(path.path(), &FormatParams::new(total_sectors), false).unwrap();
@@ -1407,16 +1407,16 @@ fn recording_commit_keeps_song_length_on_later_passes() {
 
     let commit = commit_recording(path.path(), 1, 1, false, wamples_per_block * 2, &[1]).unwrap();
 
-    assert_eq!(commit.final_wamples, wamples_per_block);
-    assert!(commit.used_clusters.is_empty());
-    assert_eq!(commit.released_clusters, vec![1]);
+    assert_eq!(commit.final_wamples, wamples_per_block * 2);
+    assert_eq!(commit.used_clusters, vec![1]);
+    assert!(commit.released_clusters.is_empty());
 
     let (superblock, song, allocation, usage) = song_metadata(path.path(), 1);
-    assert_eq!(song.wamples, wamples_per_block);
-    assert_eq!(song.audio_blocks, 1);
-    assert_eq!(allocation.entries().len(), 1);
-    assert_eq!(usage.get(1), Some(false));
-    assert_eq!(superblock.free_clusters, 3);
+    assert_eq!(song.wamples, wamples_per_block * 2);
+    assert_eq!(song.audio_blocks, 2);
+    assert_eq!(allocation.entries().len(), 2);
+    assert_eq!(usage.get(1), Some(true));
+    assert_eq!(superblock.free_clusters, 2);
 }
 
 #[test]

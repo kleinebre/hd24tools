@@ -242,6 +242,11 @@ impl RecorderState {
             self.refresh_capture();
             return;
         }
+        if self.recording {
+            self.position_wample = self.position_wample.saturating_add(wamples);
+            self.refresh_capture();
+            return;
+        }
         self.position_wample = self
             .position_wample
             .saturating_add(wamples)

@@ -189,21 +189,35 @@ impl DriveCatalog {
         }
     }
 
+    /// Approximate number of free bytes in this drive catalog.
+    pub fn free_bytes(&self) -> u64 {
+        self.free_clusters
+            .saturating_mul(self.cluster_size_sectors)
+            .saturating_mul(SECTOR_SIZE as u64)
+    }
+
     /// Approximate recording time left at `rate` and `tracks`.
     ///
     /// This mirrors the original `hd24fs::freespace` estimate: free bytes are
     /// divided by three bytes per sample, then by the requested rate and track
     /// count. It is a preview, not a guarantee.
-    pub fn free_space_string(&self, rate: u32, tracks: u32) -> String {
+    pub fn free_seconds(&self, rate: u32, tracks: u32) -> u64 {
+        Self::free_seconds_for_bytes(self.free_bytes(), rate, tracks)
+    }
+
+    /// Convert free bytes to recording seconds for the requested sample rate
+    /// and track count. Zero rates or track counts report no available time.
+    pub fn free_seconds_for_bytes(free_bytes: u64, rate: u32, tracks: u32) -> u64 {
         if rate == 0 || tracks == 0 {
-            return "0 hr 00 min 00 sec".to_owned();
+            return 0;
         }
-        let free_bytes = self
-            .free_clusters
-            .saturating_mul(self.cluster_size_sectors)
-            .saturating_mul(SECTOR_SIZE as u64);
         let samples = free_bytes / 3;
-        let seconds = samples / u64::from(rate) / u64::from(tracks);
+        samples / u64::from(rate) / u64::from(tracks)
+    }
+
+    /// Approximate recording time left formatted for the drive tab.
+    pub fn free_space_string(&self, rate: u32, tracks: u32) -> String {
+        let seconds = self.free_seconds(rate, tracks);
         let hours = seconds / 3600;
         let minutes = (seconds % 3600) / 60;
         let secs = seconds % 60;

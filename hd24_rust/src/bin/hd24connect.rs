@@ -17,7 +17,7 @@ use hd24_rust::devices::{detect_fst_drives, system_block_devices};
 use hd24_rust::format::{FormatParams, create_smart_hd24_image, sectors_for_size};
 use hd24_rust::playback::PlaybackRenderer;
 use hd24_rust::recorder::TransportState;
-use hd24_rust::recording::{RecordingCapture, SharedRecordingSink};
+use hd24_rust::recording::{DRIVE_FULL_ERROR, RecordingCapture, SharedRecordingSink};
 use hd24_rust::{CaptureWriter, FrameRing, RingCaptureSink};
 use hd24_rust::{
     CopyFormat, CopyOptions, DEFAULT_SPLIT_BYTES, ImportError, ImportListOptions, ImportWarning,
@@ -199,6 +199,15 @@ fn take_recording_capture() -> Option<RecordingCapture> {
     recording_capture_lock(&slot).take()
 }
 
+/// Bytes allocated to new audio blocks by the active recording take.
+pub(crate) fn recording_free_bytes_used() -> u64 {
+    let slot = recording_capture_slot().clone();
+    let capture = recording_capture_lock(&slot);
+    capture
+        .as_ref()
+        .map_or(0, RecordingCapture::free_bytes_used)
+}
+
 fn stop_renderer_capture_writer() {
     let sessions = playback_sessions();
     let Some(session) = sessions.as_ref() else {
@@ -226,7 +235,9 @@ fn finalize_recording_capture(final_wamples: u32) {
         capture.cancel();
         return;
     }
-    if let Some(error) = capture.take_error() {
+    if let Some(error) = capture.take_error()
+        && error != DRIVE_FULL_ERROR
+    {
         capture.cancel();
         set_output("status_message", &format!("Recording write error: {error}"));
         update_snapshot();
@@ -560,6 +571,12 @@ fn playback_is_active() -> bool {
 
 fn recording_is_active() -> bool {
     recorder::state().recording || playback_renderer_state().is_some_and(|state| state.recording)
+}
+
+fn recorder_is_idle() -> bool {
+    recorder::state().transport == TransportState::Stopped
+        && !recording_is_active()
+        && !playback_is_active()
 }
 
 fn stop_renderer(session: &PlaybackSession) {
@@ -1143,6 +1160,8 @@ fn handle_capture_failure(error: &str) {
     if error == "HD_IS_TOO_SLOW" {
         fluid_setup::lcd_show_drive_too_slow();
         set_output("status_message", "HD Is Too Slow");
+    } else if error == DRIVE_FULL_ERROR {
+        set_output("status_message", "HD24 drive is full");
     } else {
         set_output("status_message", &format!("Recording write error: {error}"));
     }
@@ -4949,6 +4968,28 @@ fn set_track_slip(track: usize, samples: i32) {
     }
     update_snapshot();
 }
+fn padlock_toggle_target() -> Option<bool> {
+    if !recorder_is_idle() {
+        return None;
+    }
+    let widget = app::widget_from_id::<button::CheckButton>("song_write_protected")?;
+    if !widget.active() {
+        return None;
+    }
+    Some(!widget.value())
+}
+
+fn toggle_song_write_protection_from_display() {
+    let Some(target) = padlock_toggle_target() else {
+        return;
+    };
+    let Some(widget) = app::widget_from_id::<button::CheckButton>("song_write_protected") else {
+        return;
+    };
+    widget.set_checked(target);
+    update_song_write_protection();
+}
+
 fn update_song_write_protection() {
     let Some(widget) = app::widget_from_id::<button::CheckButton>("song_write_protected") else {
         return;
@@ -5984,6 +6025,8 @@ mod control;
 mod fluid_setup;
 #[path = "hd24connect/fluid_ui.rs"]
 mod fluid_ui;
+#[path = "hd24connect/freespace.rs"]
+mod freespace;
 #[path = "hd24connect/locate_edit.rs"]
 mod locate_edit;
 #[path = "hd24connect/mixer.rs"]

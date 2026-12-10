@@ -13,6 +13,9 @@ use crate::fst::LOCATE_POINT_COUNT;
 use crate::playback::{CAPTURE_BLOCK_WAMPLES, CaptureSink};
 use crate::sector::SectorSource;
 
+/// Sink error reported once recording reaches the end of the free audio blocks.
+pub const DRIVE_FULL_ERROR: &str = "HD_IS_FULL";
+
 pub const ADMIN_COMMIT_ORDER: &[&str] = &[
     "audio",
     "song_entry",
@@ -47,7 +50,6 @@ pub struct RecordingCommit {
 
 #[derive(Debug)]
 pub struct RecordingSession {
-    first_pass: bool,
     committed_wamples: u32,
     final_wamples: u32,
     reservations: BTreeSet<u32>,
@@ -57,9 +59,8 @@ pub struct RecordingSession {
 }
 
 impl RecordingSession {
-    pub fn begin(first_pass: bool, committed_wamples: u32) -> Self {
+    pub fn begin(_first_pass: bool, committed_wamples: u32) -> Self {
         Self {
-            first_pass,
             committed_wamples,
             final_wamples: committed_wamples,
             reservations: BTreeSet::new(),
@@ -121,11 +122,7 @@ impl RecordingSession {
     }
 
     pub fn commit(self) -> RecordingCommit {
-        let final_wamples = if self.first_pass {
-            self.final_wamples
-        } else {
-            self.committed_wamples
-        };
+        let final_wamples = self.final_wamples.max(self.committed_wamples);
         let admin_writes = self.pending_admin_writes();
         let locate_edits = self
             .locate_edits
@@ -147,6 +144,9 @@ pub struct SongCaptureSink<S: SectorSource = Box<dyn SectorSource>> {
     source: S,
     pending: BTreeMap<(u32, usize), i32>,
     last_error: Option<String>,
+    full: bool,
+    baseline_blocks: u32,
+    used_new_blocks: BTreeSet<u32>,
 }
 
 impl SongCaptureSink {
@@ -166,7 +166,28 @@ impl<S: SectorSource> SongCaptureSink<S> {
             source,
             pending: BTreeMap::new(),
             last_error: None,
+            full: false,
+            baseline_blocks: 0,
+            used_new_blocks: BTreeSet::new(),
         }
+    }
+
+    /// Set how many audio blocks already belonged to the song before this
+    /// take started. Blocks at or beyond this count consume free drive space.
+    pub fn set_baseline_blocks(&mut self, blocks: u32) {
+        self.baseline_blocks = blocks;
+        self.used_new_blocks.clear();
+    }
+
+    /// Bytes occupied by audio blocks allocated during this take.
+    pub fn free_bytes_used(&self) -> u64 {
+        let blocks = u64::try_from(self.used_new_blocks.len()).unwrap_or(u64::MAX);
+        blocks.saturating_mul(self.audio.block_bytes() as u64)
+    }
+
+    /// Whether the take ran out of free audio blocks.
+    pub fn is_full(&self) -> bool {
+        self.full
     }
 
     pub fn into_parts(self) -> (SongAudio, S) {
@@ -247,8 +268,21 @@ impl<S: SectorSource> SongCaptureSink<S> {
                 self.audio
                     .write_block_wamples(&mut self.source, block_index, &write_refs)
             {
-                self.last_error.get_or_insert_with(|| error.to_string());
-                failed.extend(block_original);
+                if matches!(
+                    error,
+                    AudioError::BlockOutOfRange { .. } | AudioError::RangeOutOfRange { .. }
+                ) {
+                    self.full = true;
+                    self.last_error
+                        .get_or_insert_with(|| DRIVE_FULL_ERROR.to_owned());
+                } else {
+                    self.last_error.get_or_insert_with(|| error.to_string());
+                    failed.extend(block_original);
+                }
+                continue;
+            }
+            if block_index >= self.baseline_blocks {
+                self.used_new_blocks.insert(block_index);
             }
         }
 
@@ -337,14 +371,22 @@ impl RecordingCapture {
         let mut preview_song = target.song.clone();
         preview_song.audio_blocks = capacity_blocks;
         preview_song.wamples = target.song.wamples.max(capacity_wamples);
+        let baseline_blocks =
+            u32::try_from(target.allocation.total_audio_blocks()).map_err(|_| {
+                AudioError::Sector(SectorError::InvalidMetadata(
+                    "existing audio block count overflows",
+                ))
+            })?;
         let audio = SongAudio::new(target.superblock, preview_song, allocation)?;
+        let mut sink = SongCaptureSink::new(audio, target.source.into_inner());
+        sink.set_baseline_blocks(baseline_blocks);
         Ok(Self {
             path: image.to_path_buf(),
             project,
             song,
             first_pass: target.first_pass,
             clusters,
-            sink: SongCaptureSink::new(audio, target.source.into_inner()),
+            sink,
             session: RecordingSession::begin(target.first_pass, target.song.wamples),
         })
     }
@@ -370,13 +412,25 @@ impl RecordingCapture {
         self.session.recorded_wamples > 0 || !self.session.locate_edits.is_empty()
     }
 
+    /// Bytes occupied by audio blocks allocated during this take.
+    pub fn free_bytes_used(&self) -> u64 {
+        self.sink.free_bytes_used()
+    }
+
+    /// Whether the take ran out of free audio blocks.
+    pub fn is_full(&self) -> bool {
+        self.sink.is_full()
+    }
+
     pub fn commit(
         self,
         final_wamples: u32,
     ) -> Result<crate::mutation::RecordingCommitResult, SectorError> {
         let mut this = self;
         this.sink.flush();
-        if let Some(error) = this.sink.take_error() {
+        if let Some(error) = this.sink.take_error()
+            && error != DRIVE_FULL_ERROR
+        {
             release_recording_reservations(&this.path, &this.clusters);
             return Err(SectorError::Io(io::Error::other(error)));
         }

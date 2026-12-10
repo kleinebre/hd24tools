@@ -1524,12 +1524,20 @@ fn full_capture_block_flushes_at_boundary_and_partial_block_flushes_at_stop() {
     assert_eq!(sink.flush_count(), 1);
 
     render_capture(&mut renderer, 4, 0.25, 0.25);
-    assert_eq!(sink.flush_count(), 2);
+    assert_eq!(
+        sink.flush_count(),
+        1,
+        "recording past the song end should not stop the take"
+    );
 
     let mut state = renderer.recorder();
     state.stop();
     renderer.set_recorder_state(state);
-    assert_eq!(sink.flush_count(), 2);
+    assert_eq!(
+        sink.flush_count(),
+        2,
+        "the partial block should flush when the take stops"
+    );
 }
 
 #[test]

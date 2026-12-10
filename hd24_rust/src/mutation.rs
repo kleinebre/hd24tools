@@ -1317,15 +1317,11 @@ pub fn commit_recording_with_locate_edits(
 
 fn recording_cluster_allocation(
     song: &WritableSong,
-    first_pass: bool,
+    _first_pass: bool,
     final_wamples: u32,
     reserved_clusters: &[u32],
 ) -> Result<(u32, u32, Vec<u32>, Vec<u32>), SectorError> {
-    let target_wamples = if first_pass {
-        final_wamples
-    } else {
-        song.song.wamples
-    };
+    let target_wamples = song.song.wamples.max(final_wamples);
     let blocks_per_cluster = song.superblock.audio_blocks_per_cluster;
     if blocks_per_cluster == 0 {
         return Err(SectorError::InvalidMetadata(

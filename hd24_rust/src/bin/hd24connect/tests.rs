@@ -988,6 +988,129 @@ fn song_write_protected_checkbox_callback_is_wired() {
 }
 
 #[test]
+fn recorder_is_idle_only_when_stopped_and_not_recording() {
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        let _window = build_window(&gui_test_catalog());
+        recorder::set_song("Idle", 48_000, 96_000, 1, 2, false);
+
+        let mut state = recorder::state();
+        state.transport = TransportState::Stopped;
+        state.recording = false;
+        recorder::apply_state(state);
+        assert!(recorder_is_idle());
+
+        let mut state = recorder::state();
+        state.transport = TransportState::Playing;
+        recorder::apply_state(state);
+        assert!(!recorder_is_idle());
+
+        let mut state = recorder::state();
+        state.transport = TransportState::Stopped;
+        state.recording = true;
+        recorder::apply_state(state);
+        assert!(!recorder_is_idle());
+    });
+}
+
+#[test]
+fn padlock_toggle_target_requires_idle_and_selected_song() {
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        let mut win = build_window(&DriveCatalog::empty());
+        win.show();
+        app::flush();
+
+        assert_eq!(padlock_toggle_target(), None);
+
+        let catalog = DriveCatalog {
+            projects: vec![ProjectCatalog {
+                name: "Project".to_owned(),
+                songs: vec![song("Lockable")],
+            }],
+            ..DriveCatalog::empty()
+        };
+        store_catalog(catalog);
+        refresh_song_choice();
+        assert_eq!(padlock_toggle_target(), Some(true));
+
+        let mut state = recorder::state();
+        state.transport = TransportState::Playing;
+        recorder::apply_state(state);
+        assert_eq!(padlock_toggle_target(), None);
+    });
+}
+
+#[test]
+fn padlock_click_consumes_event_and_ignores_non_idle_state() {
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        let mut win = build_window(&DriveCatalog::empty());
+        win.show();
+        app::flush();
+
+        let catalog = DriveCatalog {
+            projects: vec![ProjectCatalog {
+                name: "Project".to_owned(),
+                songs: vec![song("Lockable")],
+            }],
+            ..DriveCatalog::empty()
+        };
+        store_catalog(catalog);
+        refresh_song_choice();
+        let before = app::widget_from_id::<button::CheckButton>("song_write_protected")
+            .unwrap()
+            .value();
+
+        let mut state = recorder::state();
+        state.transport = TransportState::Playing;
+        recorder::apply_state(state);
+
+        let mut padlock = app::widget_from_id::<frame::Frame>("recorder_visual_lcd_l2cc").unwrap();
+        assert!(padlock.handle_event(enums::Event::Push));
+
+        let after = app::widget_from_id::<button::CheckButton>("song_write_protected")
+            .unwrap()
+            .value();
+        assert_eq!(after, before);
+    });
+}
+
+#[test]
+fn padlock_click_is_ignored_while_message_displayed() {
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        let mut win = build_window(&DriveCatalog::empty());
+        win.show();
+        app::flush();
+
+        let catalog = DriveCatalog {
+            projects: vec![ProjectCatalog {
+                name: "Project".to_owned(),
+                songs: vec![song("Lockable")],
+            }],
+            ..DriveCatalog::empty()
+        };
+        store_catalog(catalog);
+        refresh_song_choice();
+        let before = app::widget_from_id::<button::CheckButton>("song_write_protected")
+            .unwrap()
+            .value();
+
+        fluid_setup::lcd_show_timed("Please wait");
+        let mut padlock = app::widget_from_id::<frame::Frame>("recorder_visual_lcd_l2cc").unwrap();
+        assert!(padlock.handle_event(enums::Event::Push));
+
+        let after = app::widget_from_id::<button::CheckButton>("song_write_protected")
+            .unwrap()
+            .value();
+        assert_eq!(after, before);
+        fluid_setup::lcd_cancel_timed();
+        fluid_setup::lcd_restore_song_info();
+    });
+}
+
+#[test]
 fn last_project_dir_preferences_round_trip() {
     let vendor = format!("HD24-test-{}", COUNTER.fetch_add(1, Ordering::Relaxed));
     let mut prefs = settings::preferences(Root::MEMORY, &vendor, "hd24connect").unwrap();
@@ -1685,6 +1808,49 @@ fn armed_track_rec_led_blinks_like_cpp() {
 }
 
 #[test]
+fn armed_track_rec_led_is_solid_while_recording() {
+    on_gui_thread(|| {
+        fluid_setup::reset_visual_cache();
+        let _app = app::App::default();
+        let _window = build_window(&gui_test_catalog());
+        recorder::set_song("One", 48_000, 96_000, 1, 1, false);
+        apply_command(Command::Recorder(RecorderCommand::Arm(1, true)));
+
+        let mut state = recorder::state();
+        state.recording = true;
+        recorder::apply_state(state);
+
+        fluid_setup::set_recorder_blink_counter_for_test(0);
+        fluid_setup::sync_recorder();
+        assert!(fluid_setup::led_visible("recorder_visual_recled_01"));
+    });
+}
+
+#[test]
+fn armed_track_rec_led_keeps_blinking_while_rehearsing() {
+    on_gui_thread(|| {
+        fluid_setup::reset_visual_cache();
+        let _app = app::App::default();
+        let _window = build_window(&gui_test_catalog());
+        recorder::set_song("One", 48_000, 96_000, 1, 1, false);
+        apply_command(Command::Recorder(RecorderCommand::Arm(1, true)));
+
+        let mut state = recorder::state();
+        state.recording = true;
+        state.rehearsal = true;
+        recorder::apply_state(state);
+
+        fluid_setup::set_recorder_blink_counter_for_test(0);
+        fluid_setup::sync_recorder();
+        assert!(!fluid_setup::led_visible("recorder_visual_recled_01"));
+
+        fluid_setup::set_recorder_blink_counter_for_test(8);
+        fluid_setup::sync_recorder();
+        assert!(fluid_setup::led_visible("recorder_visual_recled_01"));
+    });
+}
+
+#[test]
 fn jog_drag_tracks_pointer_deltas() {
     on_gui_thread(|| {
         fluid_setup::set_jog_last_x(120);
@@ -2006,6 +2172,113 @@ fn recorder_segment_follows_playback_and_lcd_shows_song_length() {
             fluid_setup::visual_gif("recorder_visual_lcd_l2cc").as_deref(),
             Some("HD24_matrix_writeenabled.gif")
         );
+
+        recorder::clear_song();
+    });
+}
+
+#[test]
+fn seven_segment_displays_dash_without_song_or_during_speed_test() {
+    on_gui_thread(|| {
+        fluid_setup::reset_visual_cache();
+        let _app = app::App::default();
+        let _window = build_window(&DriveCatalog::empty());
+        recorder::clear_song();
+        fluid_setup::sync_recorder();
+
+        for id in [
+            "recorder_visual_ho1",
+            "recorder_visual_ho2",
+            "recorder_visual_mi1",
+            "recorder_visual_mi2",
+            "recorder_visual_se1",
+            "recorder_visual_se2",
+            "recorder_visual_fr1",
+            "recorder_visual_fr2",
+        ] {
+            assert_eq!(fluid_setup::visual_gif(id).as_deref(), Some("7seg_-.gif"));
+        }
+        assert_eq!(
+            fluid_setup::visual_gif("recorder_visual_freespace1").as_deref(),
+            Some("7seg_small_-.gif")
+        );
+        assert_eq!(
+            fluid_setup::visual_gif("recorder_visual_freespace2").as_deref(),
+            Some("7seg_small_-.gif")
+        );
+
+        recorder::set_song("Speed", 48_000, 96_000, 1, 2, false);
+        fluid_setup::lcd_show_mount_progress("SPEED TEST", 50);
+        assert_eq!(
+            fluid_setup::visual_gif("recorder_visual_ho1").as_deref(),
+            Some("7seg_-.gif")
+        );
+        assert_eq!(
+            fluid_setup::visual_gif("recorder_visual_freespace1").as_deref(),
+            Some("7seg_small_-.gif")
+        );
+        fluid_setup::sync_recorder();
+        assert_eq!(
+            fluid_setup::visual_gif("recorder_visual_ho1").as_deref(),
+            Some("7seg_-.gif")
+        );
+        assert_eq!(
+            fluid_setup::visual_gif("recorder_visual_freespace1").as_deref(),
+            Some("7seg_small_-.gif")
+        );
+        fluid_setup::lcd_restore_song_info();
+        assert_ne!(
+            fluid_setup::visual_gif("recorder_visual_freespace1").as_deref(),
+            Some("7seg_small_-.gif")
+        );
+        recorder::clear_song();
+    });
+}
+
+#[test]
+fn recorder_free_space_display_uses_catalog_and_song_metrics() {
+    on_gui_thread(|| {
+        fluid_setup::reset_visual_cache();
+        let _app = app::App::default();
+        let _window = build_window(&DriveCatalog::empty());
+        recorder::set_song("Free space", 48_000, 96_000, 1, 2, false);
+
+        for free_clusters in [1_000_000, 3_000_000, 25_000_000] {
+            let catalog = DriveCatalog {
+                free_clusters,
+                cluster_size_sectors: 1,
+                ..DriveCatalog::empty()
+            };
+            let display = crate::freespace::FreeSpaceDisplay::from_free_bytes(
+                catalog.free_bytes(),
+                48_000,
+                2,
+            );
+            store_catalog(catalog);
+            fluid_setup::sync_recorder();
+
+            assert_eq!(
+                fluid_setup::visual_gif("recorder_visual_freespace1"),
+                Some(format!("7seg_small_{}.gif", display.left))
+            );
+            assert_eq!(
+                fluid_setup::visual_gif("recorder_visual_freespace2"),
+                Some(format!("7seg_small_{}.gif", display.right))
+            );
+            assert_eq!(
+                fluid_setup::led_visible("recorder_visual_freespace_dot"),
+                display.decimal_point
+            );
+            let hours = display.unit == crate::freespace::FreeSpaceUnit::Hours;
+            assert_eq!(
+                fluid_setup::led_visible("recorder_visual_freespace_h"),
+                hours
+            );
+            assert_eq!(
+                fluid_setup::led_visible("recorder_visual_freespace_m"),
+                !hours
+            );
+        }
 
         recorder::clear_song();
     });
