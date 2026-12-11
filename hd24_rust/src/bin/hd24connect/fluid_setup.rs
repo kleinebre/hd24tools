@@ -2,7 +2,7 @@ use super::control::PeakMode;
 use super::*;
 use hd24_rust::{InputRoutingPreset, MIXER_CHANNELS};
 use std::collections::HashMap;
-use std::os::unix::fs::FileTypeExt;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -452,9 +452,7 @@ pub fn drive_info_text(catalog: Option<&DriveCatalog>) -> String {
     if catalog.path.as_os_str().is_empty() {
         return "No device is currently selected.".to_owned();
     }
-    let physical = std::fs::metadata(&catalog.path)
-        .map(|metadata| metadata.file_type().is_block_device())
-        .unwrap_or(false);
+    let physical = is_block_device_path(&catalog.path);
     let volume = if physical {
         "Volume is a physical device. "
     } else {
@@ -465,6 +463,21 @@ pub fn drive_info_text(catalog: Option<&DriveCatalog>) -> String {
         catalog.path.display(),
         volume
     )
+}
+
+fn is_block_device_path(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileTypeExt;
+        std::fs::metadata(path)
+            .map(|metadata| metadata.file_type().is_block_device())
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        false
+    }
 }
 
 pub fn set_id<W>(widget: &mut W, id: &str)
@@ -2366,7 +2379,7 @@ fn add_mixer_channel_bridges(track: usize) {
     });
 }
 
-fn sync_transport_images(state: &hd24_rust::RecorderState) {
+fn sync_transport_images(state: &hd24_rust::RecorderState, blink_counter: u32) {
     let held = recorder::held_button();
     let pressed = recorder::pressed_button();
     let playing = state.transport == TransportState::Playing;
@@ -2379,12 +2392,18 @@ fn sync_transport_images(state: &hd24_rust::RecorderState) {
         "button_play.gif",
         "button_play_dn.gif",
     );
-    let rec_lit = state.recording;
-    let rec_down = held == recorder::HeldButton::Record || pressed == recorder::HeldButton::Record;
-    set_visual_button("recorder_visual_rec", rec_lit);
-    let rec_gif = if rec_lit {
+    let auto_rec_capture = state.recording && state.auto_rec;
+    let manual_rec_capture = state.recording && !state.auto_rec;
+    let auto_rec_ready = state.auto_rec && state.record_ready && !state.recording;
+    let rec_held = held == recorder::HeldButton::Record || pressed == recorder::HeldButton::Record;
+    let auto_rec_led_lit = auto_rec_ready && blink_counter >= RECORDER_BLINK_ON;
+    let rec_button_down = manual_rec_capture || (rec_held && !auto_rec_capture && !auto_rec_ready);
+    set_visual_button("recorder_visual_rec", rec_button_down);
+    let rec_gif = if manual_rec_capture {
         "button_rec_dn_on.gif"
-    } else if rec_down {
+    } else if auto_rec_capture || auto_rec_led_lit {
+        "button_rec_up_on.gif"
+    } else if rec_held && !auto_rec_ready {
         "button_rec_dn_off.gif"
     } else {
         "button_rec_up_off.gif"
@@ -2425,8 +2444,8 @@ pub fn sync_recorder() {
         slider.set_range(0.0, length.max(1) as f64);
         slider.set_value(state.position_wample as f64);
     }
-    sync_transport_images(&state);
     let blink_counter = next_recorder_blink_counter();
+    sync_transport_images(&state, blink_counter);
     let arm_markers = recorder::arm_range_markers();
     for index in 0..MAX_TRACKS {
         let track = index + 1;

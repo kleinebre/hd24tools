@@ -7728,6 +7728,205 @@ fn punch_points_load_with_song_metadata() {
 }
 
 #[test]
+fn zero_punch_points_load_as_an_empty_window() {
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        let mut points = vec![0; LOCATE_POINT_COUNT];
+        points[LOCATE_LOOP_END] = 10_000;
+
+        recorder::set_song_with_locate_points("Empty", 48_000, 10_000, 1, 2, false, &points);
+
+        let state = recorder::state();
+        assert_eq!(state.punch_in_wample, 0);
+        assert_eq!(state.punch_out_wample, 0);
+    });
+}
+
+#[test]
+fn auto_rec_reaching_punch_in_with_play_only_does_not_start_capture() {
+    on_gui_thread(|| {
+        fluid_setup::reset_visual_cache();
+        let (_temp, catalog) = writable_recording_catalog("auto_rec_play_only");
+        let _app = app::App::default();
+        let _window = build_window(&catalog);
+        enable_drive_write_mode();
+        apply_command(Command::SelectProject(1));
+        apply_command(Command::SelectSong(1));
+        recorder::set_arm(0, true).unwrap();
+        apply_command(Command::Recorder(RecorderCommand::Stop));
+        apply_command(Command::Recorder(RecorderCommand::AutoRec(true)));
+        recorder::set_punch_in(1);
+        recorder::seek(0);
+
+        let receiver = app::channel::<Command>().1;
+        while receiver.recv().is_some() {}
+        recorder::play_button_press();
+        assert_eq!(
+            receiver.recv(),
+            Some(Command::Recorder(RecorderCommand::Play)),
+            "PLAY alone must start the transport"
+        );
+        assert!(
+            receiver.recv().is_none(),
+            "PLAY alone must not emit a record command"
+        );
+
+        apply_command(Command::Recorder(RecorderCommand::Play));
+        assert_eq!(recorder::state().transport, TransportState::Playing);
+        assert!(!recorder::state().record_ready);
+        assert!(!recorder::state().recording);
+
+        drive_playback_render(10);
+        sync_playback_position();
+
+        let state = recorder::state();
+        assert!(
+            state.position_wample >= 1,
+            "transport must reach the punch-in point"
+        );
+        assert!(!state.record_ready, "REC must not self-enable");
+        assert!(
+            !state.recording,
+            "auto rec must not capture without a REC+PLAY pair"
+        );
+        assert!(!fluid_setup::visual_button_value("recorder_visual_rec").unwrap_or(false));
+
+        apply_command(Command::Recorder(RecorderCommand::Stop));
+        apply_command(Command::DriveSafety(false));
+    });
+}
+
+#[test]
+fn auto_rec_capture_lights_led_without_pressing_the_rec_button() {
+    on_gui_thread(|| {
+        fluid_setup::reset_visual_cache();
+        let _app = app::App::default();
+        let _window = build_window(&gui_test_catalog());
+        let mut state = recorder::state();
+        state.transport = TransportState::Playing;
+        state.auto_rec = true;
+        state.record_ready = true;
+        state.recording = true;
+        recorder::apply_state(state);
+
+        assert_eq!(
+            fluid_setup::visual_button_value("recorder_visual_rec"),
+            Some(false),
+            "auto rec must leave the REC button in the up position"
+        );
+        assert_state_gif("recorder_visual_rec", "button_rec_up_on.gif");
+        recorder::set_held_button(recorder::HeldButton::None);
+    });
+}
+
+fn auto_rec_visual_state(
+    record_ready: bool,
+    recording: bool,
+    position_wample: u32,
+) -> hd24_rust::RecorderState {
+    let mut state = recorder::state();
+    state.transport = TransportState::Playing;
+    state.auto_rec = true;
+    state.record_ready = record_ready;
+    state.recording = recording;
+    state.position_wample = position_wample;
+    state.punch_in_wample = 1_000;
+    state.punch_out_wample = 2_000;
+    for armed in state.armed.iter_mut().take(2) {
+        *armed = true;
+    }
+    recorder::set_held_button(recorder::HeldButton::None);
+    state
+}
+
+#[test]
+fn auto_rec_record_led_flashes_while_waiting_for_punch_in() {
+    on_gui_thread(|| {
+        fluid_setup::reset_visual_cache();
+        let _app = app::App::default();
+        let _window = build_window(&gui_test_catalog());
+        let state = auto_rec_visual_state(true, false, 500);
+
+        fluid_setup::set_recorder_blink_counter_for_test(7);
+        recorder::apply_state(state.clone());
+        assert_state_gif("recorder_visual_rec", "button_rec_up_on.gif");
+        assert_eq!(
+            fluid_setup::visual_button_value("recorder_visual_rec"),
+            Some(false),
+            "auto rec must never press the REC button down"
+        );
+        assert!(
+            fluid_setup::led_visible("recorder_visual_recled_01"),
+            "armed track REC LED must be lit on the blink-on phase"
+        );
+        assert_state_gif("recorder_visual_play", "button_play_dn.gif");
+
+        fluid_setup::set_recorder_blink_counter_for_test(0);
+        recorder::apply_state(state);
+        assert_state_gif("recorder_visual_rec", "button_rec_up_off.gif");
+        assert!(
+            !fluid_setup::led_visible("recorder_visual_recled_01"),
+            "armed track REC LED must be off on the blink-off phase"
+        );
+        assert_state_gif("recorder_visual_play", "button_play_dn.gif");
+    });
+}
+
+#[test]
+fn auto_rec_record_and_track_leds_remain_lit_during_capture() {
+    on_gui_thread(|| {
+        fluid_setup::reset_visual_cache();
+        let _app = app::App::default();
+        let _window = build_window(&gui_test_catalog());
+        let state = auto_rec_visual_state(true, true, 1_500);
+
+        for blink_counter in [0, 7] {
+            fluid_setup::set_recorder_blink_counter_for_test(blink_counter);
+            recorder::apply_state(state.clone());
+            assert_state_gif("recorder_visual_rec", "button_rec_up_on.gif");
+            assert_eq!(
+                fluid_setup::visual_button_value("recorder_visual_rec"),
+                Some(false),
+                "auto rec must never press the REC button down"
+            );
+            assert!(
+                fluid_setup::led_visible("recorder_visual_recled_01"),
+                "track REC LED must stay lit while capturing"
+            );
+            assert_state_gif("recorder_visual_play", "button_play_dn.gif");
+        }
+    });
+}
+
+#[test]
+fn auto_rec_punch_out_returns_to_play_with_record_led_off() {
+    on_gui_thread(|| {
+        fluid_setup::reset_visual_cache();
+        let _app = app::App::default();
+        let _window = build_window(&gui_test_catalog());
+        let state = auto_rec_visual_state(false, false, 2_000);
+
+        fluid_setup::set_recorder_blink_counter_for_test(7);
+        recorder::apply_state(state.clone());
+        assert_state_gif("recorder_visual_rec", "button_rec_up_off.gif");
+        assert!(
+            fluid_setup::led_visible("recorder_visual_recled_01"),
+            "armed track REC LED must flash after punch-out"
+        );
+        assert_state_gif("recorder_visual_play", "button_play_dn.gif");
+
+        fluid_setup::set_recorder_blink_counter_for_test(0);
+        recorder::apply_state(state);
+        assert_state_gif("recorder_visual_rec", "button_rec_up_off.gif");
+        assert!(
+            !fluid_setup::led_visible("recorder_visual_recled_01"),
+            "armed track REC LED must continue flashing after punch-out"
+        );
+        assert_state_gif("recorder_visual_play", "button_play_dn.gif");
+    });
+}
+
+#[test]
 fn recording_is_refused_for_write_protected_or_read_only_drives() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();

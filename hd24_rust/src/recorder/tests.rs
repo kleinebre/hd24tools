@@ -512,14 +512,72 @@ fn auto_rec_with_loop_uses_intersection_of_loop_and_punch_windows() {
 }
 
 #[test]
-fn punch_out_at_or_before_punch_in_is_ignored() {
+fn punch_out_before_punch_in_is_ignored() {
     let mut recorder = recording_state();
     recorder.set_punch_in(100);
-    assert!(!recorder.set_punch_out(100));
+    assert!(!recorder.set_punch_out(99));
 
     assert_eq!(recorder.punch_out_wample, 48_000);
-    assert!(!recorder.set_punch_out(99));
-    assert_eq!(recorder.punch_out_wample, 48_000);
+}
+
+#[test]
+fn punch_out_at_punch_in_empties_the_window() {
+    let mut recorder = recording_state();
+    recorder.set_punch_in(100);
+
+    assert!(recorder.set_punch_out(100));
+    assert_eq!(recorder.punch_out_wample, 100);
+}
+
+#[test]
+fn auto_rec_play_without_record_never_starts_capture() {
+    let mut recorder = recording_state();
+    recorder.set_punch_in(1);
+    recorder.set_punch_out(200);
+    recorder.set_auto_rec(true);
+    recorder.seek(0);
+
+    recorder.play();
+
+    assert!(!recorder.record_ready);
+    assert!(!recorder.recording);
+
+    recorder.advance(1);
+
+    assert!(!recorder.record_ready);
+    assert!(!recorder.recording);
+}
+
+#[test]
+fn auto_rec_with_equal_punch_points_never_starts_capture() {
+    let mut recorder = recording_state();
+    recorder.punch_in_wample = 0;
+    recorder.punch_out_wample = 0;
+    recorder.set_auto_rec(true);
+    recorder.set_record(true).unwrap();
+    recorder.play();
+
+    recorder.advance(10);
+
+    assert!(!recorder.recording);
+}
+
+#[test]
+fn auto_rec_stops_capture_at_punch_out_while_transport_keeps_rolling() {
+    let mut recorder = recording_state();
+    recorder.set_punch_in(100);
+    recorder.set_punch_out(200);
+    recorder.set_auto_rec(true);
+    recorder.set_record(true).unwrap();
+    recorder.seek(150);
+    recorder.play();
+    assert!(recorder.recording);
+
+    recorder.advance(50);
+
+    assert!(!recorder.recording);
+    assert_eq!(recorder.transport, TransportState::Playing);
+    assert_eq!(recorder.position_wample, 200);
 }
 
 #[test]

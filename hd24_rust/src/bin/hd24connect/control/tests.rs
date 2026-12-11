@@ -1,3 +1,5 @@
+#![cfg(unix)]
+
 use super::*;
 use hd24_rust::{CopyFormat, DEFAULT_SPLIT_BYTES};
 use std::io::{BufRead, BufReader, Write};

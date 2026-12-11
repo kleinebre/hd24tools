@@ -554,7 +554,7 @@ impl RecorderState {
 
     pub fn set_punch_out(&mut self, wample: u32) -> bool {
         let wample = wample.min(self.song_wamples);
-        if wample <= self.punch_in_wample {
+        if wample < self.punch_in_wample {
             return false;
         }
         self.punch_out_wample = wample;

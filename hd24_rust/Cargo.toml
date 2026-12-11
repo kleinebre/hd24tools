@@ -1,6 +1,6 @@
 [package]
 name = "hd24_rust"
-version = "0.1.0"
+version = "2.0"
 edition = "2024"
 default-run = "hd24connect"
 
@@ -14,6 +14,7 @@ jiff = "0.2"
 libc = "0.2.191"
 
 [build-dependencies]
+cc = "1"
 fl2rust = "0.7"
 
 [[bin]]

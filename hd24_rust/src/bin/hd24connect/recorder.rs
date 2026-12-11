@@ -626,7 +626,7 @@ pub fn set_song_with_locate_points(
     if let Some(wample) = locate_points.get(LOCATE_PUNCH_OUT)
         && !state.set_punch_out(*wample)
     {
-        state.punch_out_wample = wamples;
+        state.punch_out_wample = state.punch_in_wample;
     }
     let _ = state.set_loop(start, end, false);
     drop(state);

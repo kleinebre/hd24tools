@@ -1,7 +1,11 @@
+#[cfg(unix)]
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::thread;
+
+#[cfg(unix)]
+use std::os::unix::net::{UnixListener, UnixStream};
 
 use hd24_rust::{CopyFormat, InputRoutingPreset};
 
@@ -715,12 +719,14 @@ fn path_text(path: Option<&Path>) -> String {
     )
 }
 
-/// A running Unix-socket control server.
+/// A running control server.
 #[derive(Debug)]
 pub struct SocketServer {
+    #[cfg(unix)]
     path: PathBuf,
 }
 
+#[cfg(unix)]
 impl Drop for SocketServer {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.path);
@@ -728,6 +734,7 @@ impl Drop for SocketServer {
 }
 
 /// Start a control server that forwards commands to the UI thread.
+#[cfg(unix)]
 pub fn start_socket_server<S, C, T>(
     path: impl AsRef<Path>,
     send: S,
@@ -750,6 +757,26 @@ where
     Ok(SocketServer { path })
 }
 
+#[cfg(not(unix))]
+pub fn start_socket_server<S, C, T>(
+    path: impl AsRef<Path>,
+    _send: S,
+    _cancel: C,
+    _snapshot: T,
+) -> Result<SocketServer, String>
+where
+    S: Fn(Command) + Send + 'static,
+    C: Fn() + Send + 'static,
+    T: Fn() -> Snapshot + Send + 'static,
+{
+    let path = path.as_ref();
+    Err(format!(
+        "control socket is not supported on this platform: {}",
+        path.display()
+    ))
+}
+
+#[cfg(unix)]
 fn handle_client<S, C, T>(mut stream: UnixStream, send: &S, cancel: &C, snapshot: &T)
 where
     S: Fn(Command),

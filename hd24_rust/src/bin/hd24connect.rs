@@ -407,6 +407,8 @@ fn choose_auto_backend(jack_available: bool) -> AudioBackendKind {
     if jack_available {
         return AudioBackendKind::Jack;
     }
+    #[cfg(not(jack))]
+    let _ = jack_available;
     AudioBackendKind::PortAudio
 }
 
@@ -6019,6 +6021,9 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Options, String> {
     Ok(options)
 }
 
+// The control socket parser is Unix-only; on other platforms many of its
+// types are only reached through the (stubbed) socket API.
+#[cfg_attr(not(unix), allow(dead_code))]
 #[path = "hd24connect/control.rs"]
 mod control;
 #[path = "hd24connect/fluid_setup.rs"]
