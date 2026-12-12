@@ -61,6 +61,43 @@ fn drive_write_enabled_round_trips_through_preferences() {
 }
 
 #[test]
+fn last_active_drive_defaults_to_unset_and_round_trips() {
+    let mut prefs = test_preferences("last_active_drive");
+    assert_eq!(read_last_active_drive(&mut prefs), LastActiveDrive::Unset);
+
+    write_last_active_drive(&mut prefs, LastActiveDrive::Drive(1));
+    assert_eq!(
+        read_last_active_drive(&mut prefs),
+        LastActiveDrive::Drive(1)
+    );
+
+    write_last_active_drive(&mut prefs, LastActiveDrive::None);
+    assert_eq!(read_last_active_drive(&mut prefs), LastActiveDrive::None);
+}
+
+#[test]
+fn drive_sources_round_trip_independently() {
+    let mut prefs = test_preferences("drive_sources");
+    let first = PathBuf::from("/images/first.h24");
+    let second = PathBuf::from("/dev/sdb");
+
+    assert_eq!(read_drive_source(&mut prefs, 0), None);
+    assert_eq!(read_drive_source(&mut prefs, 1), None);
+
+    write_drive_source(&mut prefs, 0, &first);
+    write_drive_source(&mut prefs, 1, &second);
+    assert_eq!(read_drive_source(&mut prefs, 0), Some(first));
+    assert_eq!(read_drive_source(&mut prefs, 1), Some(second));
+
+    write_drive_source(&mut prefs, 0, Path::new(""));
+    assert_eq!(read_drive_source(&mut prefs, 0), None);
+    assert_eq!(
+        read_drive_source(&mut prefs, 1),
+        Some(PathBuf::from("/dev/sdb"))
+    );
+}
+
+#[test]
 fn directory_preferences_round_trip_and_ignore_missing_dirs() {
     let mut prefs = test_preferences("dir_round_trip");
     let dir = std::env::temp_dir();

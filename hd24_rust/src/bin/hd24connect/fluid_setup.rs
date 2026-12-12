@@ -231,7 +231,9 @@ fn configure_mixer_meter(meter: &mut valuator::Slider) {
     });
 }
 
-const DRIVE_IDS: [(&str, &str); 13] = [
+const DRIVE_IDS: [(&str, &str); 15] = [
+    ("drive1button", "drive1button"),
+    ("drive2button", "drive2button"),
     ("drivename", "drive_name"),
     ("drivesafety_readonly", "drivesafety_readonly"),
     ("drivesafety_readwrite", "drivesafety_readwrite"),
@@ -1494,6 +1496,12 @@ fn lcd_write(line: usize, text: &str) {
 }
 
 fn lcd_write_song_info() {
+    if !super::drive_mounted() {
+        lcd_write(1, " No Disk Drive  ");
+        lcd_write(2, "   Selected     ");
+        lcd_state().countdown = 0;
+        return;
+    }
     let (id, name, tracks, write_protected, present) = recorder::lcd_song_info();
     if !present {
         lcd_write(1, "    No Song     ");
@@ -2697,6 +2705,8 @@ fn assign_copy_led_ids(layout: &mut fluid_ui::HD24Layout) {
 fn assign_ids(layout: &mut fluid_ui::HD24Layout) {
     for (field, id) in DRIVE_IDS {
         match field {
+            "drive1button" => set_id(&mut layout.drive1button, id),
+            "drive2button" => set_id(&mut layout.drive2button, id),
             "drivename" => set_id(&mut layout.drivename, id),
             "drivesafety_readonly" => set_id(&mut layout.drivesafety_readonly, id),
             "drivesafety_readwrite" => set_id(&mut layout.drivesafety_readwrite, id),
@@ -3041,6 +3051,12 @@ fn wire_help_buttons(layout: &mut fluid_ui::HD24Layout) {
 }
 
 fn wire_callbacks(layout: &mut fluid_ui::HD24Layout) {
+    layout
+        .drive1button
+        .set_callback(|_| drive_button_clicked(0));
+    layout
+        .drive2button
+        .set_callback(|_| drive_button_clicked(1));
     layout
         .drivesafety_readonly
         .set_callback(|_| set_drive_safety(false));

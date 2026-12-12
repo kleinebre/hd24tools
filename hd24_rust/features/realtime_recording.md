@@ -88,8 +88,10 @@ Use existing locate mechanics, with `SET LOC` toggled by a single click:
 When `SET LOC` is not active, locate buttons seek to their stored points
 (current behavior). Punch/loop points are persisted in song locate metadata.
 
-Ignore a `PUNCH OUT` set request when its position is at or before `PUNCH IN`;
-the stored punch-out point is unchanged. Auto Rec requires `punch_out > punch_in`.
+Ignore a `PUNCH OUT` set request when its position is before `PUNCH IN`;
+the stored punch-out point is unchanged. Setting `PUNCH OUT` equal to
+`PUNCH IN` is accepted and describes an empty window: Auto Rec then never
+starts capture. Auto Rec requires `punch_out >= punch_in`.
 
 HD24 updates `PUNCH IN` (Locate 21) on every manual punch in and `PUNCH OUT`
 (Locate 22) on every manual or rehearsal punch out. Auto punches use the stored
@@ -161,9 +163,19 @@ Single-click-safe: no simultaneous PLAY+RECORD chord required.
 - Click `PLAY`. Transport rolls in play; at `PUNCH IN`, armed tracks switch to
   input and capture starts; at `PUNCH OUT`, capture stops and armed tracks return
   to disk. Transport may continue for post-roll.
+- AUTO REC does not press REC by itself: RECORD+PLAY must have been pressed.
+  AUTO REC then keeps recording disabled unless the playhead is inside the punch
+  window. While auto capture is active the REC button stays in the up position
+  and only its LED lights; manual punching still shows the button pressed down.
+- ADAT LED sequence: while Auto Rec waits before `PUNCH IN`, the PLAY LED is lit,
+  the RECORD LED flashes and armed track REC LEDs flash. At `PUNCH IN` the PLAY,
+  RECORD and armed track REC LEDs stop flashing and stay lit solid. At
+  `PUNCH OUT` the transport returns to play mode: the PLAY LED stays lit, the
+  RECORD LED turns off, and armed track REC LEDs flash again.
 - If playback/record is initiated after punch-in but before punch-out, capture
   starts immediately. If initiated after punch-out, record command is ignored
-  (ADAT-compatible behavior).
+  (ADAT-compatible behavior). An empty window (`punch_in == punch_out`) never
+  starts capture and capture stops as soon as it reaches punch-out.
 - With loop playback enabled, each pass uses the effective window
   `[max(punch_in, loop_start), min(punch_out, loop_end))`; repeats use this gate
   only in Auto Rec and Rehearse modes. Manual punches remain a single in/out pair.
@@ -540,8 +552,9 @@ enabled, punch in/out, routing, armed tracks, capture rate and rate mismatch.
   transitions, routing presets, monitor behavior.
 - Manual punch repeat: after punch-out REC dims, tracks stay armed, and another
   REC click punches in again.
-- Punch validation: setting `punch_out <= punch_in` leaves the stored punch-out
-  unchanged and Auto Rec does not capture.
+- Punch validation: setting `punch_out < punch_in` leaves the stored punch-out
+  unchanged; setting them equal creates an empty window and Auto Rec does not
+  capture.
 - Track slip: buttons/UI are disabled and socket edits rejected during active
   recording; playback-only edits still flush at stop.
 - Renderer/capture tests with synthetic stereo input: all five routing presets,

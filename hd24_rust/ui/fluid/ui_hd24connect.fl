@@ -204,6 +204,14 @@ class HD24Layout {open
               label Drive open
               xywh {0 45 605 465} box UP_BOX color 52 labelfont 1 labelsize 12 align 5 hide
             } {
+              Fl_Light_Button drive1button {
+                label {Drive 1}
+                xywh {410 50 90 20} labelsize 12
+              } {}
+              Fl_Light_Button drive2button {
+                label {Drive 2}
+                xywh {505 50 90 20} labelsize 12
+              } {}
               Fl_Choice drivename {
                 label {Drive name:}
                 xywh {155 80 425 20} down_box BORDER_BOX labelsize 12 textsize 12

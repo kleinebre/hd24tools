@@ -12,6 +12,7 @@ const CATALOG_LOCPOINTS_ENTRY: &str = "catalog_locpoints";
 const CATALOG_SONGSIZE_ENTRY: &str = "catalog_songsize";
 const SAFETY_FSTMODE_ENTRY: &str = "safety_fstmode";
 const DRIVE_WRITEENABLED_ENTRY: &str = "drive_writeenabled";
+const LAST_ACTIVE_DRIVE_ENTRY: &str = "last_active_drive";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Options {
@@ -30,6 +31,15 @@ impl Default for Options {
             safety_fstmode: 0,
         }
     }
+}
+
+/// Last drive selection persisted between sessions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LastActiveDrive {
+    #[default]
+    Unset,
+    None,
+    Drive(usize),
 }
 
 #[cfg(test)]
@@ -143,6 +153,79 @@ pub(crate) fn read_drive_write_enabled(prefs: &mut Preferences) -> bool {
 pub(crate) fn write_drive_write_enabled(prefs: &mut Preferences, enabled: bool) {
     let value = if enabled { "1" } else { "0" };
     let _ = prefs.set_str(DRIVE_WRITEENABLED_ENTRY, value);
+}
+
+/// Returns the persisted drive selection, or [`LastActiveDrive::Unset`] on
+/// first use.
+pub fn last_active_drive() -> LastActiveDrive {
+    let Some(mut prefs) = preferences(root(), VENDOR, APPLICATION) else {
+        return LastActiveDrive::Unset;
+    };
+    read_last_active_drive(&mut prefs)
+}
+
+/// Persists the current drive selection for the next session.
+pub fn remember_last_active_drive(value: LastActiveDrive) {
+    let Some(mut prefs) = preferences(root(), VENDOR, APPLICATION) else {
+        return;
+    };
+    write_last_active_drive(&mut prefs, value);
+}
+
+/// Returns the remembered source path for `index` (0 = Drive 1, 1 = Drive 2).
+pub fn drive_source(index: usize) -> Option<PathBuf> {
+    let mut prefs = preferences(root(), VENDOR, APPLICATION)?;
+    read_drive_source(&mut prefs, index)
+}
+
+/// Remembers the source path for `index` (0 = Drive 1, 1 = Drive 2).
+pub fn remember_drive_source(index: usize, path: &Path) {
+    let Some(mut prefs) = preferences(root(), VENDOR, APPLICATION) else {
+        return;
+    };
+    write_drive_source(&mut prefs, index, path);
+}
+
+pub(crate) fn read_last_active_drive(prefs: &mut Preferences) -> LastActiveDrive {
+    if !prefs.entry_exists(LAST_ACTIVE_DRIVE_ENTRY) {
+        return LastActiveDrive::Unset;
+    }
+    match prefs.get_str(LAST_ACTIVE_DRIVE_ENTRY).as_deref() {
+        Ok("none") => LastActiveDrive::None,
+        Ok("1") => LastActiveDrive::Drive(0),
+        Ok("2") => LastActiveDrive::Drive(1),
+        _ => LastActiveDrive::Unset,
+    }
+}
+
+pub(crate) fn write_last_active_drive(prefs: &mut Preferences, value: LastActiveDrive) {
+    let text = match value {
+        LastActiveDrive::Unset => "",
+        LastActiveDrive::None => "none",
+        LastActiveDrive::Drive(0) => "1",
+        LastActiveDrive::Drive(_) => "2",
+    };
+    let _ = prefs.set_str(LAST_ACTIVE_DRIVE_ENTRY, text);
+}
+
+pub(crate) fn read_drive_source(prefs: &mut Preferences, index: usize) -> Option<PathBuf> {
+    let entry = drive_source_entry(index);
+    if !prefs.entry_exists(&entry) {
+        return None;
+    }
+    let value = prefs.get_str(&entry).ok()?;
+    if value.is_empty() {
+        return None;
+    }
+    Some(PathBuf::from(value))
+}
+
+pub(crate) fn write_drive_source(prefs: &mut Preferences, index: usize, path: &Path) {
+    let _ = prefs.set_str(&drive_source_entry(index), &path.to_string_lossy());
+}
+
+fn drive_source_entry(index: usize) -> String {
+    format!("drive_source_{}", index + 1)
 }
 
 pub fn options() -> Options {

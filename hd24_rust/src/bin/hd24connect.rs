@@ -136,7 +136,49 @@ Sveinn Kjartansson for providing the means for high sample rate support\n\n\
 Special thanks go out to the Yahoo Groups HD24 community\n\
 for additional beta testing, suggestions and general encouragement.\n\n";
 
+const DRIVE_COUNT: usize = 2;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DriveSource {
+    path: PathBuf,
+    header_path: Option<PathBuf>,
+    force: bool,
+}
+
+impl DriveSource {
+    fn from_catalog(catalog: &DriveCatalog) -> Self {
+        Self {
+            path: catalog.path.clone(),
+            header_path: catalog.header_path.clone(),
+            force: catalog.forced,
+        }
+    }
+
+    fn from_path(path: PathBuf) -> Self {
+        Self {
+            path,
+            header_path: None,
+            force: false,
+        }
+    }
+
+    fn open_options(&self) -> CatalogOpenOptions {
+        CatalogOpenOptions {
+            mode: selected_open_mode(),
+            header_path: self.header_path.clone(),
+            force: self.force,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct DriveSet {
+    sources: [Option<DriveSource>; DRIVE_COUNT],
+    active: Option<usize>,
+}
+
 static CURRENT_CATALOG: OnceLock<Mutex<Option<DriveCatalog>>> = OnceLock::new();
+static CURRENT_DRIVES: OnceLock<Mutex<DriveSet>> = OnceLock::new();
 static CURRENT_SNAPSHOT: OnceLock<Mutex<Snapshot>> = OnceLock::new();
 static TRANSFER_SETTINGS: OnceLock<Mutex<TransferSettings>> = OnceLock::new();
 static TRANSFER_RUN: OnceLock<Mutex<TransferRunState>> = OnceLock::new();
@@ -1320,23 +1362,14 @@ fn run() -> Result<(), String> {
     if let Some(kind) = options.audio_backend {
         let _ = AUDIO_BACKEND_KIND.set(kind);
     }
-    let selection = initial_selection(&options);
-    let (catalog, no_drive) = match open_initial_catalog_with_options(&selection, &options)? {
-        Some(catalog) => (catalog, false),
-        None => (DriveCatalog::empty(), true),
-    };
+    let (catalog, no_drive) = open_startup_catalog(&options)?;
 
     let application = app::App::default();
     install_playback_timer();
     let mut main_window = build_window(&catalog);
     main_window.show();
     if !no_drive {
-        let catalog_options = CatalogOpenOptions {
-            mode: selected_open_mode(),
-            header_path: options.header.clone(),
-            force: options.force,
-        };
-        refresh_mount_speed(&catalog, &catalog_options);
+        refresh_mount_speed(&catalog, &catalog_open_options(&catalog));
     }
     let (sender, receiver) = app::channel::<Command>();
     let _socket = match options.control_socket.as_ref() {
@@ -1605,6 +1638,88 @@ fn open_initial_catalog_with_options(
         }
         Err(error) => Err(format!("Cannot open {}: {error}", path.display())),
     }
+}
+
+fn catalog_open_options(catalog: &DriveCatalog) -> CatalogOpenOptions {
+    DriveSource::from_catalog(catalog).open_options()
+}
+
+fn reload_drive_sources() {
+    let mut set = drive_set();
+    set.sources = [
+        settings::drive_source(0).map(DriveSource::from_path),
+        settings::drive_source(1).map(DriveSource::from_path),
+    ];
+    set.active = None;
+}
+
+fn open_startup_catalog(options: &Options) -> Result<(DriveCatalog, bool), String> {
+    reload_drive_sources();
+    let last_active = settings::last_active_drive();
+    if let Some(path) = &options.device {
+        return open_startup_device(path, options, last_active);
+    }
+    match last_active {
+        settings::LastActiveDrive::None => Ok((DriveCatalog::empty(), true)),
+        settings::LastActiveDrive::Drive(preferred) => match open_persisted_catalog(preferred) {
+            Some(catalog) => Ok((catalog, false)),
+            None => Ok((DriveCatalog::empty(), true)),
+        },
+        settings::LastActiveDrive::Unset => open_first_run_catalog(options),
+    }
+}
+
+fn open_startup_device(
+    path: &Path,
+    options: &Options,
+    last_active: settings::LastActiveDrive,
+) -> Result<(DriveCatalog, bool), String> {
+    let index = match last_active {
+        settings::LastActiveDrive::Drive(index) => index,
+        _ => 0,
+    };
+    let catalog_options = CatalogOpenOptions {
+        mode: selected_open_mode(),
+        header_path: options.header.clone(),
+        force: options.force,
+    };
+    match DriveCatalog::open_with_options(path, catalog_options) {
+        Ok(catalog) => {
+            persist_mounted_source(index, &catalog);
+            Ok((catalog, false))
+        }
+        Err(error) => Err(format!("Cannot open {}: {error}", path.display())),
+    }
+}
+
+fn open_persisted_catalog(preferred: usize) -> Option<DriveCatalog> {
+    for offset in 0..DRIVE_COUNT {
+        let index = (preferred + offset) % DRIVE_COUNT;
+        let Some(source) = drive_source(index) else {
+            continue;
+        };
+        let Ok(catalog) = DriveCatalog::open_with_options(&source.path, source.open_options())
+        else {
+            continue;
+        };
+        persist_mounted_source(index, &catalog);
+        return Some(catalog);
+    }
+    None
+}
+
+fn open_first_run_catalog(options: &Options) -> Result<(DriveCatalog, bool), String> {
+    let selection = initial_selection(options);
+    let Some(catalog) = open_initial_catalog_with_options(&selection, options)? else {
+        return Ok((DriveCatalog::empty(), true));
+    };
+    let index = drive_slot_for_path(&catalog.path).unwrap_or(0);
+    persist_mounted_source(index, &catalog);
+    Ok((catalog, false))
+}
+
+fn drive_slot_for_path(path: &Path) -> Option<usize> {
+    (0..DRIVE_COUNT).find(|index| drive_source(*index).is_some_and(|source| source.path == path))
 }
 
 fn build_window(catalog: &DriveCatalog) -> window::Window {
@@ -4397,8 +4512,8 @@ fn open_catalog_with_options(
     options: CatalogOpenOptions,
 ) -> Result<(), hd24_rust::SectorError> {
     let catalog = DriveCatalog::open_with_options(path, options)?;
-    settings::remember_image(&catalog.path);
-    update_widgets(&catalog);
+    let index = active_drive().unwrap_or(0);
+    mount_catalog(index, &catalog);
     Ok(())
 }
 
@@ -4407,8 +4522,8 @@ fn open_catalog_with_options_and_probe(
     options: CatalogOpenOptions,
 ) -> Result<(), hd24_rust::SectorError> {
     let catalog = DriveCatalog::open_with_options(path, options.clone())?;
-    settings::remember_image(&catalog.path);
-    update_widgets(&catalog);
+    let index = active_drive().unwrap_or(0);
+    mount_catalog(index, &catalog);
     refresh_mount_speed(&catalog, &options);
     Ok(())
 }
@@ -5160,12 +5275,15 @@ fn update_widgets(catalog: &DriveCatalog) {
     set_button_active("project_create", has_drive);
     set_button_active("project_rename", !catalog.projects.is_empty());
     populate_project_choice(catalog);
-    let status = if catalog.path.as_os_str().is_empty() {
-        "No drive selected"
-    } else {
+    let status = if !catalog.path.as_os_str().is_empty() {
         "Ready"
+    } else if active_drive().is_some() {
+        "No image selected"
+    } else {
+        "No drive selected"
     };
     set_output("status_message", status);
+    refresh_drive_buttons();
     update_snapshot();
 }
 
@@ -5939,6 +6057,113 @@ fn choice_value(id: &str) -> i32 {
 fn choice_value_opt(id: &str) -> Option<usize> {
     let value = app::widget_from_id::<menu::Choice>(id)?.value();
     (value >= 0).then_some(value as usize)
+}
+
+fn drive_set() -> MutexGuard<'static, DriveSet> {
+    let mutex = CURRENT_DRIVES.get_or_init(|| Mutex::new(DriveSet::default()));
+    match mutex.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+fn active_drive() -> Option<usize> {
+    drive_set().active
+}
+
+fn set_active_drive(index: Option<usize>) {
+    let index = index.filter(|index| *index < DRIVE_COUNT);
+    drive_set().active = index;
+}
+
+fn drive_source(index: usize) -> Option<DriveSource> {
+    if index >= DRIVE_COUNT {
+        return None;
+    }
+    drive_set().sources.get(index).cloned().flatten()
+}
+
+fn set_drive_source(index: usize, source: Option<DriveSource>) {
+    if index >= DRIVE_COUNT {
+        return;
+    }
+    if let Some(slot) = drive_set().sources.get_mut(index) {
+        *slot = source;
+    }
+}
+
+fn persist_mounted_source(index: usize, catalog: &DriveCatalog) {
+    if index >= DRIVE_COUNT || catalog.path.as_os_str().is_empty() {
+        return;
+    }
+    set_drive_source(index, Some(DriveSource::from_catalog(catalog)));
+    set_active_drive(Some(index));
+    settings::remember_drive_source(index, &catalog.path);
+    settings::remember_last_active_drive(settings::LastActiveDrive::Drive(index));
+    settings::remember_image(&catalog.path);
+}
+
+fn mount_catalog(index: usize, catalog: &DriveCatalog) {
+    persist_mounted_source(index, catalog);
+    update_widgets(catalog);
+}
+
+fn drive_mounted() -> bool {
+    stored_catalog().is_some_and(|catalog| !catalog.path.as_os_str().is_empty())
+}
+
+fn refresh_drive_buttons() {
+    let active = active_drive();
+    for index in 0..DRIVE_COUNT {
+        let id = format!("drive{}button", index + 1);
+        if let Some(mut button) = app::widget_from_id::<button::LightButton>(&id) {
+            button.set_value(active == Some(index));
+        }
+    }
+}
+
+fn drive_button_clicked(index: usize) {
+    if active_drive() == Some(index) {
+        deselect_drive();
+        return;
+    }
+    select_drive(index);
+}
+
+fn select_drive(index: usize) {
+    if index >= DRIVE_COUNT {
+        return;
+    }
+    let _ = playback_stop();
+    recorder::stop();
+    set_active_drive(Some(index));
+    settings::remember_last_active_drive(settings::LastActiveDrive::Drive(index));
+    let Some(source) = drive_source(index) else {
+        update_widgets(&DriveCatalog::empty());
+        return;
+    };
+    let options = source.open_options();
+    match DriveCatalog::open_with_options(&source.path, options.clone()) {
+        Ok(catalog) => {
+            mount_catalog(index, &catalog);
+            refresh_mount_speed(&catalog, &options);
+        }
+        Err(error) => {
+            update_widgets(&DriveCatalog::empty());
+            set_output(
+                "status_message",
+                &format!("Cannot open {}: {error}", source.path.display()),
+            );
+        }
+    }
+}
+
+fn deselect_drive() {
+    let _ = playback_stop();
+    recorder::stop();
+    set_active_drive(None);
+    settings::remember_last_active_drive(settings::LastActiveDrive::None);
+    update_widgets(&DriveCatalog::empty());
 }
 
 fn store_catalog(catalog: DriveCatalog) {

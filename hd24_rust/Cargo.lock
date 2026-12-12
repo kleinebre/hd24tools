@@ -95,7 +95,7 @@ checksum = "680b22f4a14edd4fda18c2d0fe08f01f6a181b4bb2b963905e58772ee92680bf"
 
 [[package]]
 name = "hd24_rust"
-version = "0.1.0"
+version = "2.0.0"
 dependencies = [
  "cc",
  "fl2rust",

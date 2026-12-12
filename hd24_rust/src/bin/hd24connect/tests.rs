@@ -374,6 +374,159 @@ fn open_initial_catalog_reports_explicit_open_failure() {
 }
 
 #[test]
+fn open_persisted_catalog_prefers_last_active_and_falls_back() {
+    on_gui_thread(|| {
+        let drive_1 = TempPath::new("persisted_drive_1");
+        create_smart_hd24_image(drive_1.path(), &FormatParams::new(MIN_TOTAL_SECTORS), false)
+            .unwrap();
+        let drive_2 = TempPath::new("persisted_drive_2");
+        create_smart_hd24_image(drive_2.path(), &FormatParams::new(MIN_TOTAL_SECTORS), false)
+            .unwrap();
+        let missing = TempPath::new("persisted_missing");
+        let drive_1_source = DriveSource {
+            path: drive_1.path().to_path_buf(),
+            header_path: None,
+            force: true,
+        };
+        let drive_2_source = DriveSource {
+            path: drive_2.path().to_path_buf(),
+            header_path: None,
+            force: true,
+        };
+        let missing_source = DriveSource {
+            path: missing.path().to_path_buf(),
+            header_path: None,
+            force: true,
+        };
+
+        set_drive_source(0, Some(drive_1_source));
+        set_drive_source(1, Some(drive_2_source));
+        set_active_drive(None);
+        let catalog = open_persisted_catalog(1).expect("Drive 2 should open");
+        assert_eq!(catalog.path, *drive_2.path());
+        assert_eq!(active_drive(), Some(1));
+
+        set_drive_source(1, Some(missing_source));
+        set_active_drive(None);
+        let catalog = open_persisted_catalog(1).expect("Drive 1 should be the fallback");
+        assert_eq!(catalog.path, *drive_1.path());
+        assert_eq!(active_drive(), Some(0));
+    });
+}
+
+#[test]
+fn open_catalog_mounts_the_active_drive() {
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        let _window = build_window(&DriveCatalog::empty());
+        let image = TempPath::new("active_slot_mount");
+        create_smart_hd24_image(image.path(), &FormatParams::new(MIN_TOTAL_SECTORS), false)
+            .unwrap();
+        set_drive_source(0, None);
+        set_drive_source(1, None);
+        set_active_drive(Some(1));
+
+        open_catalog_with_options(image.path(), CatalogOpenOptions::forced(OpenMode::ReadOnly))
+            .unwrap();
+
+        assert_eq!(active_drive(), Some(1));
+        assert_eq!(
+            drive_source(1).map(|source| source.path),
+            Some(image.path().to_path_buf())
+        );
+        assert_eq!(drive_source(0), None);
+        assert_eq!(
+            stored_catalog().map(|catalog| catalog.path),
+            Some(image.path().to_path_buf())
+        );
+    });
+}
+
+#[test]
+fn drive_buttons_are_side_by_side_and_right_aligned() {
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        let _window = build_window(&DriveCatalog::empty());
+        let drive_1 = app::widget_from_id::<button::LightButton>("drive1button").unwrap();
+        let drive_2 = app::widget_from_id::<button::LightButton>("drive2button").unwrap();
+
+        assert_eq!(drive_1.label(), "Drive 1");
+        assert_eq!(drive_2.label(), "Drive 2");
+        assert_eq!(drive_1.y(), drive_2.y());
+        assert!(drive_1.x() < drive_2.x());
+        assert!(drive_1.x() + drive_1.w() <= drive_2.x());
+        assert_eq!(drive_2.x() + drive_2.w(), 595);
+    });
+}
+
+#[test]
+fn drive_buttons_select_and_deselect_drives() {
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        let _window = build_window(&DriveCatalog::empty());
+        let image = TempPath::new("drive_button_toggle");
+        create_smart_hd24_image(image.path(), &FormatParams::new(MIN_TOTAL_SECTORS), false)
+            .unwrap();
+        let catalog = DriveCatalog::open(image.path(), OpenMode::ReadOnly).unwrap();
+        set_drive_source(0, None);
+        set_drive_source(
+            1,
+            Some(DriveSource {
+                path: image.path().to_path_buf(),
+                header_path: None,
+                force: true,
+            }),
+        );
+        set_active_drive(Some(1));
+        update_widgets(&catalog);
+
+        let first = app::widget_from_id::<button::LightButton>("drive1button").unwrap();
+        let second = app::widget_from_id::<button::LightButton>("drive2button").unwrap();
+        assert!(!first.value());
+        assert!(second.value());
+
+        drive_button_clicked(1);
+        assert_eq!(active_drive(), None);
+        assert_eq!(
+            stored_catalog().map(|catalog| catalog.path),
+            Some(PathBuf::new())
+        );
+        assert!(!first.value());
+        assert!(!second.value());
+
+        drive_button_clicked(1);
+        assert_eq!(active_drive(), Some(1));
+        assert_eq!(
+            stored_catalog().map(|catalog| catalog.path),
+            Some(image.path().to_path_buf())
+        );
+        assert!(!first.value());
+        assert!(second.value());
+    });
+}
+
+#[test]
+fn no_drive_lcd_message_persists_until_an_image_is_mounted() {
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        let _window = build_window(&DriveCatalog::empty());
+        let _restore = LcdRestoreGuard;
+        set_drive_source(0, None);
+        set_drive_source(1, None);
+        set_active_drive(None);
+        update_widgets(&DriveCatalog::empty());
+
+        fluid_setup::lcd_restore_song_info();
+        assert_eq!(recorder_lcd_text(), " No Disk Drive     Selected     ");
+
+        set_active_drive(Some(1));
+        update_widgets(&DriveCatalog::empty());
+        fluid_setup::sync_recorder();
+        assert_eq!(recorder_lcd_text(), " No Disk Drive     Selected     ");
+    });
+}
+
+#[test]
 fn last_image_preferences_round_trip() {
     let id = COUNTER.fetch_add(1, Ordering::Relaxed);
     let vendor = format!("HD24_test_{id}");
