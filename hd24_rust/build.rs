@@ -23,6 +23,7 @@ fn main() {
         eprintln!("OUT_DIR is not set");
         process::exit(1);
     };
+    build_windows_icon(Path::new(&out_dir));
     let generator = fl2rust::Generator::default();
     for source in SOURCES {
         println!("cargo:rerun-if-changed={source}");
@@ -38,6 +39,70 @@ fn main() {
     }
 }
 
+fn build_windows_icon(out_dir: &Path) {
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
+    let resource = "assets/hd24connect.rc";
+    println!("cargo:rerun-if-changed={resource}");
+    println!("cargo:rerun-if-changed=assets/hd24connect.ico");
+    let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
+    let target_arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
+    let extension = if target_env == "msvc" { "res" } else { "o" };
+    let output = out_dir.join("hd24connect_icon").with_extension(extension);
+    for tool in resource_compilers(&target_env, &target_arch) {
+        let status = if target_env == "msvc" {
+            process::Command::new(&tool)
+                .arg("/fo")
+                .arg(&output)
+                .arg("/I")
+                .arg("assets")
+                .arg(resource)
+                .status()
+        } else {
+            process::Command::new(&tool)
+                .arg("--include-dir")
+                .arg("assets")
+                .arg("-O")
+                .arg("coff")
+                .arg("-o")
+                .arg(&output)
+                .arg(resource)
+                .status()
+        };
+        match status {
+            Ok(status) if status.success() => {
+                println!("cargo:rustc-link-arg-bin=hd24connect={}", output.display());
+                return;
+            }
+            Ok(_) => {}
+            Err(_) => {}
+        }
+    }
+    eprintln!("failed to compile Windows icon resource; install mingw-w64 or set WINDRES");
+    process::exit(1);
+}
+
+fn resource_compilers(target_env: &str, target_arch: &str) -> Vec<String> {
+    if target_env == "msvc" {
+        return vec!["rc.exe".to_string()];
+    }
+    if let Ok(tool) = env::var("WINDRES")
+        && !tool.is_empty()
+    {
+        return vec![tool];
+    }
+    let prefix = match target_arch {
+        "x86_64" => Some("x86_64-w64-mingw32"),
+        "x86" | "i686" => Some("i686-w64-mingw32"),
+        "aarch64" => Some("aarch64-w64-mingw32"),
+        _ => None,
+    };
+    prefix
+        .map(|prefix| vec![format!("{prefix}-windres"), "windres".to_string()])
+        .unwrap_or_else(|| vec!["windres".to_string()])
+}
+
 fn build_mingw_stat64_shim() {
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows")
         || env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("gnu")
@@ -46,9 +111,7 @@ fn build_mingw_stat64_shim() {
     }
     let shim = "build/mingw_stat64_shim.c";
     println!("cargo:rerun-if-changed={shim}");
-    cc::Build::new()
-        .file(shim)
-        .compile("mingw_stat64_shim");
+    cc::Build::new().file(shim).compile("mingw_stat64_shim");
     // Build-script link libraries are attached to the library target but are
     // not always forwarded to the package binaries, so add them explicitly.
     println!("cargo:rustc-link-arg-bins=-lmingw_stat64_shim");

@@ -1737,6 +1737,7 @@ fn build_window(catalog: &DriveCatalog) -> window::Window {
 
     add_status_bar();
     main_window.end();
+    icon::apply(&mut main_window);
     update_widgets(catalog);
     main_window
 }
@@ -3924,10 +3925,10 @@ fn show_unavailable(feature: &str) {
     );
 }
 
-fn show_about() {
-    dialog::message_default(
+fn about_message() -> String {
+    format!(
         "About HD24connect\n\n\
-         HD24connect version Rust port\n\n\
+         HD24connect version {}\n\n\
          This program was written as an independent effort,\n\
          and is neither endorsed by nor affiliated with Alesis.\n\n\
          No warranty of any kind is given or implied.\n\
@@ -3937,7 +3938,12 @@ fn show_about() {
          http://ringbreak.dnd.utwente.nl/~mrjb/hd24tools/\n\
          Feel free to request additional features.\n\n\
          Share and enjoy!",
-    );
+        env!("CARGO_PKG_VERSION")
+    )
+}
+
+fn show_about() {
+    dialog::message_default(&about_message());
 }
 
 fn show_system_info() {
@@ -6032,6 +6038,8 @@ mod fluid_setup;
 mod fluid_ui;
 #[path = "hd24connect/freespace.rs"]
 mod freespace;
+#[path = "hd24connect/icon.rs"]
+mod icon;
 #[path = "hd24connect/locate_edit.rs"]
 mod locate_edit;
 #[path = "hd24connect/mixer.rs"]

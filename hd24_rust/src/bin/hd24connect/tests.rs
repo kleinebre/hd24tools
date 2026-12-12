@@ -8393,3 +8393,35 @@ fn rec_button_during_playback_keeps_transport_running() {
         apply_command(Command::DriveSafety(false));
     });
 }
+
+#[test]
+fn bundled_icon_is_a_valid_ico_resource() {
+    let data = icon::ICON_ICO;
+    assert!(data.len() > 22, "icon resource is truncated");
+    assert_eq!(&data[0..4], &[0, 0, 1, 0], "missing ICO header");
+    assert_eq!(
+        u16::from_le_bytes([data[4], data[5]]),
+        1,
+        "ICO should contain one image"
+    );
+}
+
+#[test]
+fn bundled_icon_loads_as_an_fltk_image() {
+    on_gui_thread(|| {
+        let icon =
+            fltk::image::IcoImage::from_data(icon::ICON_ICO).expect("bundled icon should load");
+        assert_eq!(icon.w(), 32);
+        assert_eq!(icon.h(), 32);
+    });
+}
+
+#[test]
+fn about_dialog_shows_cargo_package_version() {
+    let message = about_message();
+    assert!(
+        message.contains(env!("CARGO_PKG_VERSION")),
+        "about dialog should contain the Cargo.toml version"
+    );
+    assert!(message.starts_with("About HD24connect"));
+}
