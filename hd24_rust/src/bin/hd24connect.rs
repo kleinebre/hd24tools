@@ -1846,6 +1846,7 @@ fn build_window(catalog: &DriveCatalog) -> window::Window {
     fluid_setup::attach_mixer(&mut fluid_layout, &mut tabs);
     fluid_setup::attach_copy(&mut fluid_layout, &mut tabs);
     fluid_setup::attach_to_hd24(&mut fluid_layout, &mut tabs);
+    fluid_setup::attach_hd24_to_hd24(&mut fluid_layout, &mut tabs);
     let _ = tabs.set_value(&fluid_layout.tabDrive);
     tabs.end();
     tabs.set_callback(|_| update_snapshot());
@@ -2695,6 +2696,313 @@ fn refresh_copy_source() {
         .is_some_and(|value| !value.path.as_os_str().is_empty() && !value.projects.is_empty());
     set_button_active("copy_transfer", active);
     refresh_copy_range();
+}
+
+const HD24_TO_HD24_CREATE_SONG: &str = "-- Create new song --";
+
+fn hd24_to_hd24_source_labels() -> [String; 3] {
+    let mut labels = [
+        "(No drive selected)".to_owned(),
+        "(No project selected)".to_owned(),
+        "(No song selected)".to_owned(),
+    ];
+    let Some(catalog) = stored_catalog() else {
+        return labels;
+    };
+    if catalog.path.as_os_str().is_empty() {
+        return labels;
+    }
+    if let Some(index) = active_drive() {
+        labels[0] = format!("Drive {}", index + 1);
+    }
+    let project_index = choice_value("project_name").max(0) as usize;
+    let Some(project) = catalog.projects.get(project_index) else {
+        return labels;
+    };
+    labels[1] = project.name.clone();
+    let song_index = choice_value("song_name");
+    if song_index <= 0 {
+        labels[2] = "-- All songs --".to_owned();
+        return labels;
+    }
+    if let Some(song) = project.songs.get((song_index - 1) as usize) {
+        labels[2] = song.name.clone();
+    }
+    labels
+}
+
+fn refresh_hd24_to_hd24_sources() {
+    let [drive, project, song] = hd24_to_hd24_source_labels();
+    set_output("hd24_to_hd24_source_drive", &drive);
+    set_output("hd24_to_hd24_source_project", &project);
+    set_output("hd24_to_hd24_source_song", &song);
+}
+
+fn hd24_to_hd24_drive_entries(catalog: Option<&DriveCatalog>) -> Vec<(usize, DriveSource)> {
+    let mut entries: Vec<(usize, DriveSource)> = (0..DRIVE_COUNT)
+        .filter_map(|index| drive_source(index).map(|source| (index, source)))
+        .filter(|(_, source)| !source.path.as_os_str().is_empty())
+        .collect();
+    if let Some(catalog) = catalog.filter(|catalog| !catalog.path.as_os_str().is_empty())
+        && !entries
+            .iter()
+            .any(|(_, source)| source.path == catalog.path)
+    {
+        let index = active_drive()
+            .or_else(|| drive_slot_for_path(&catalog.path))
+            .unwrap_or(0);
+        entries.retain(|(entry_index, _)| *entry_index != index);
+        entries.push((index, DriveSource::from_catalog(catalog)));
+    }
+    entries.sort_by_key(|(index, _)| *index);
+    entries
+}
+
+fn hd24_to_hd24_drive_label(index: usize) -> String {
+    format!("Drive {}", index + 1)
+}
+
+fn parse_hd24_to_hd24_drive_label(label: &str) -> Option<usize> {
+    label
+        .strip_prefix("Drive ")
+        .and_then(|number| number.parse::<usize>().ok())
+        .and_then(|number| number.checked_sub(1))
+}
+
+fn selected_choice_text(choice: &menu::Choice) -> Option<String> {
+    let value = choice.value();
+    if choice.size() == 0 || value < 0 || value >= choice.size() {
+        return None;
+    }
+    choice.text(value)
+}
+
+fn selected_hd24_to_hd24_target_drive() -> Option<(usize, DriveSource)> {
+    let choice = app::widget_from_id::<menu::Choice>("hd24_to_hd24_target_drive")?;
+    let index = parse_hd24_to_hd24_drive_label(&selected_choice_text(&choice)?)?;
+    let catalog = stored_catalog();
+    hd24_to_hd24_drive_entries(catalog.as_ref())
+        .into_iter()
+        .find(|(entry_index, _)| *entry_index == index)
+}
+
+fn open_hd24_to_hd24_target_catalog(source: &DriveSource) -> Option<DriveCatalog> {
+    if let Some(catalog) = stored_catalog()
+        && catalog.path == source.path
+    {
+        return Some(catalog);
+    }
+    DriveCatalog::open_with_options(&source.path, source.open_options()).ok()
+}
+
+fn selected_hd24_to_hd24_target_catalog() -> Option<DriveCatalog> {
+    let (_, source) = selected_hd24_to_hd24_target_drive()?;
+    open_hd24_to_hd24_target_catalog(&source)
+}
+
+fn refresh_hd24_to_hd24_target_drives(reset_selection: bool) {
+    let Some(mut choice) = app::widget_from_id::<menu::Choice>("hd24_to_hd24_target_drive") else {
+        return;
+    };
+    let previous = if reset_selection {
+        None
+    } else {
+        selected_choice_text(&choice).and_then(|label| parse_hd24_to_hd24_drive_label(&label))
+    };
+    let catalog = stored_catalog();
+    let entries = hd24_to_hd24_drive_entries(catalog.as_ref());
+    choice.clear();
+    if entries.is_empty() {
+        choice.deactivate();
+        refresh_hd24_to_hd24_target_projects_inner(true);
+        return;
+    }
+    for (index, _) in &entries {
+        choice.add_choice(&hd24_to_hd24_drive_label(*index));
+    }
+    choice.activate();
+    let active = active_drive();
+    let selected = previous
+        .and_then(|index| {
+            entries
+                .iter()
+                .position(|(entry_index, _)| *entry_index == index)
+        })
+        .or_else(|| {
+            entries
+                .iter()
+                .position(|(entry_index, _)| Some(*entry_index) != active)
+        })
+        .unwrap_or(0);
+    choice.set_value(selected as i32);
+    let drive_changed = previous != Some(entries[selected].0);
+    refresh_hd24_to_hd24_target_projects_inner(drive_changed);
+}
+
+pub(crate) fn refresh_hd24_to_hd24_target_projects() {
+    refresh_hd24_to_hd24_target_projects_inner(true);
+}
+
+fn refresh_hd24_to_hd24_target_projects_inner(reset_selection: bool) {
+    let Some(mut choice) = app::widget_from_id::<menu::Choice>("hd24_to_hd24_target_project")
+    else {
+        return;
+    };
+    let previous = if reset_selection {
+        None
+    } else {
+        choice_value_opt("hd24_to_hd24_target_project")
+    };
+    choice.clear();
+    let Some(catalog) = selected_hd24_to_hd24_target_catalog() else {
+        choice.deactivate();
+        refresh_hd24_to_hd24_target_songs_inner(true);
+        return;
+    };
+    if catalog.projects.is_empty() {
+        choice.deactivate();
+        refresh_hd24_to_hd24_target_songs_inner(true);
+        return;
+    }
+    for project in &catalog.projects {
+        choice.add_choice(&project.name);
+    }
+    choice.activate();
+    let selected = previous
+        .filter(|index| *index < catalog.projects.len())
+        .unwrap_or(0);
+    choice.set_value(selected as i32);
+    refresh_hd24_to_hd24_target_songs_inner(reset_selection || previous != Some(selected));
+}
+
+pub(crate) fn refresh_hd24_to_hd24_target_songs() {
+    refresh_hd24_to_hd24_target_songs_inner(true);
+}
+
+fn refresh_hd24_to_hd24_target_songs_inner(reset_selection: bool) {
+    let Some(mut choice) = app::widget_from_id::<menu::Choice>("hd24_to_hd24_target_song") else {
+        return;
+    };
+    let previous = if reset_selection {
+        None
+    } else {
+        choice_value_opt("hd24_to_hd24_target_song")
+    };
+    choice.clear();
+    let Some(catalog) = selected_hd24_to_hd24_target_catalog() else {
+        choice.deactivate();
+        return;
+    };
+    let Some(project_index) = choice_value_opt("hd24_to_hd24_target_project") else {
+        choice.deactivate();
+        return;
+    };
+    let Some(project) = catalog.projects.get(project_index) else {
+        choice.deactivate();
+        return;
+    };
+    choice.add_choice(HD24_TO_HD24_CREATE_SONG);
+    for (index, song) in project.songs.iter().enumerate() {
+        choice.add_choice(&format!("{}: {}", index + 1, song.name));
+    }
+    choice.activate();
+    let default = if project.songs.is_empty() { 0 } else { 1 };
+    let selected = previous
+        .filter(|index| *index <= project.songs.len())
+        .unwrap_or(default);
+    choice.set_value(selected as i32);
+}
+
+fn refresh_hd24_to_hd24_targets() {
+    refresh_hd24_to_hd24_sources();
+    refresh_hd24_to_hd24_target_drives(false);
+}
+
+fn hd24_to_hd24_required_bytes(song: &SongCatalog) -> u64 {
+    let bytes_per_sample = match song.bit_depth {
+        16 => 2u64,
+        32 => 4u64,
+        _ => 3u64,
+    };
+    let wamples = song.locate_point_wamples.last().copied().unwrap_or(0);
+    u64::from(wamples)
+        .saturating_mul(bytes_per_sample)
+        .saturating_mul(u64::from(song.logical_channels))
+}
+
+fn copy_hd24_to_hd24_ui() {
+    let Some((_, _, _, song)) = selected_song("copy from HD24 to HD24") else {
+        return;
+    };
+    let Some((target_index, target_source)) = selected_hd24_to_hd24_target_drive() else {
+        set_output(
+            "status_message",
+            "No target drive selected for HD24 to HD24 copy",
+        );
+        return;
+    };
+    let Some(target_catalog) = open_hd24_to_hd24_target_catalog(&target_source) else {
+        set_output(
+            "status_message",
+            "Cannot open target drive for HD24 to HD24 copy",
+        );
+        return;
+    };
+    let Some(project_index) = choice_value_opt("hd24_to_hd24_target_project") else {
+        set_output(
+            "status_message",
+            "No target project selected for HD24 to HD24 copy",
+        );
+        return;
+    };
+    let Some(project) = target_catalog.projects.get(project_index) else {
+        set_output(
+            "status_message",
+            "No target project selected for HD24 to HD24 copy",
+        );
+        return;
+    };
+    let Some(song_index) = choice_value_opt("hd24_to_hd24_target_song") else {
+        set_output(
+            "status_message",
+            "No target song selected for HD24 to HD24 copy",
+        );
+        return;
+    };
+    let target_song_name = if song_index == 0 {
+        "new song".to_owned()
+    } else {
+        let Some(target_song) = project.songs.get(song_index - 1) else {
+            set_output(
+                "status_message",
+                "No target song selected for HD24 to HD24 copy",
+            );
+            return;
+        };
+        target_song.name.clone()
+    };
+    let required = hd24_to_hd24_required_bytes(&song);
+    let free = target_catalog.free_bytes();
+    if free < required {
+        set_output(
+            "status_message",
+            &format!(
+                "Not enough free space on target drive: need {required} bytes, {free} available"
+            ),
+        );
+        return;
+    }
+    set_output(
+        "status_message",
+        &format!(
+            "Ready to copy '{}' to Drive {} / {} / {} ({} free)",
+            song.name,
+            target_index + 1,
+            project.name,
+            target_song_name,
+            target_catalog.free_space_string(song.sample_rate, song.logical_channels)
+        ),
+    );
 }
 
 fn copy_range_points(song: &SongCatalog) -> Vec<(String, u32)> {
@@ -5284,6 +5592,7 @@ fn update_widgets(catalog: &DriveCatalog) {
     };
     set_output("status_message", status);
     refresh_drive_buttons();
+    refresh_hd24_to_hd24_targets();
     update_snapshot();
 }
 
@@ -5422,6 +5731,7 @@ fn refresh_song_info() {
         &song.locate_point_wamples,
     );
     refresh_copy_source();
+    refresh_hd24_to_hd24_sources();
     update_snapshot();
 }
 
@@ -5458,6 +5768,7 @@ fn clear_song_info() {
     }
     recorder::clear_song();
     refresh_copy_source();
+    refresh_hd24_to_hd24_sources();
 }
 
 fn populate_locate_points(labels: &[String]) {

@@ -523,7 +523,7 @@ class HD24Layout {open
               } {}
             }
             Fl_Group tabCopyToPC {
-              label {Copy to PC}
+              label {HD24→PC}
               xywh {5 50 605 455} color 52 labelfont 1 labelsize 12 hide
             } {
               Fl_Check_Button track01 {
@@ -941,7 +941,7 @@ class HD24Layout {open
               }
             }
             Fl_Group tab_tohd24 {
-              label {Copy to HD24} open
+              label {PC→HD24} open
               xywh {0 45 605 465} color 52 labelfont 1 labelsize 12
             } {
               Fl_Button button_transfertohd24 {
@@ -1216,6 +1216,39 @@ class HD24Layout {open
                 label Offset
                 xywh {520 125 83 20} box FLAT_BOX labelsize 12 align 5 textsize 12
                 
+              }
+            }
+            Fl_Group tab_hd24_to_hd24 {
+              label {HD24→HD24}
+              xywh {0 45 605 465} color 52 labelfont 1 labelsize 12 hide
+            } {
+              Fl_Output hd24_to_hd24_source_drive {
+                label {Source drive:}
+                xywh {100 60 240 20} box FLAT_BOX labelsize 12 textsize 12
+              } {}
+              Fl_Output hd24_to_hd24_source_project {
+                label {Source project:}
+                xywh {100 90 240 20} box FLAT_BOX labelsize 12 textsize 12
+              } {}
+              Fl_Output hd24_to_hd24_source_song {
+                label {Source song:}
+                xywh {100 120 240 20} box FLAT_BOX labelsize 12 textsize 12
+              } {}
+              Fl_Choice hd24_to_hd24_target_drive {
+                label {Target drive:}
+                xywh {100 160 240 20} down_box BORDER_BOX labelsize 12 textsize 12
+              } {}
+              Fl_Choice hd24_to_hd24_target_project {
+                label {Target project:}
+                xywh {100 190 240 20} down_box BORDER_BOX labelsize 12 textsize 12
+              } {}
+              Fl_Choice hd24_to_hd24_target_song {
+                label {Target song:}
+                xywh {100 220 240 20} down_box BORDER_BOX labelsize 12 textsize 12
+              } {}
+              Fl_Button button_hd24_to_hd24_transfer {
+                label Transfer
+                xywh {520 480 80 20} labelsize 12
               }
             }
           }

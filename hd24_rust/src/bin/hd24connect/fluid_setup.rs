@@ -376,6 +376,16 @@ const TO_HD24_IDS: [(&str, &str); 56] = [
     ("tohd24_startoffset", "to_hd24_offset"),
 ];
 
+const HD24_TO_HD24_IDS: [(&str, &str); 7] = [
+    ("hd24_to_hd24_source_drive", "hd24_to_hd24_source_drive"),
+    ("hd24_to_hd24_source_project", "hd24_to_hd24_source_project"),
+    ("hd24_to_hd24_source_song", "hd24_to_hd24_source_song"),
+    ("hd24_to_hd24_target_drive", "hd24_to_hd24_target_drive"),
+    ("hd24_to_hd24_target_project", "hd24_to_hd24_target_project"),
+    ("hd24_to_hd24_target_song", "hd24_to_hd24_target_song"),
+    ("button_hd24_to_hd24_transfer", "hd24_to_hd24_transfer"),
+];
+
 #[allow(dead_code)]
 pub const HELP_BUTTON_IDS: [&str; 6] = [
     "help_drive_info",
@@ -516,6 +526,11 @@ pub fn attach_copy(layout: &mut fluid_ui::HD24Layout, tabs: &mut group::Tabs) {
 pub fn attach_to_hd24(layout: &mut fluid_ui::HD24Layout, tabs: &mut group::Tabs) {
     layout.Tabs.remove(&layout.tab_tohd24);
     tabs.add(&layout.tab_tohd24);
+}
+
+pub fn attach_hd24_to_hd24(layout: &mut fluid_ui::HD24Layout, tabs: &mut group::Tabs) {
+    layout.Tabs.remove(&layout.tab_hd24_to_hd24);
+    tabs.add(&layout.tab_hd24_to_hd24);
 }
 
 fn setup_to_hd24_arrows(layout: &mut fluid_ui::HD24Layout) {
@@ -2806,6 +2821,23 @@ fn assign_ids(layout: &mut fluid_ui::HD24Layout) {
     }
     assign_copy_led_ids(layout);
     assign_to_hd24_ids(layout);
+    assign_hd24_to_hd24_ids(layout);
+    set_id(&mut layout.tab_hd24_to_hd24, "hd24_to_hd24_tab");
+}
+
+fn assign_hd24_to_hd24_ids(layout: &mut fluid_ui::HD24Layout) {
+    for (field, id) in HD24_TO_HD24_IDS {
+        match field {
+            "hd24_to_hd24_source_drive" => set_id(&mut layout.hd24_to_hd24_source_drive, id),
+            "hd24_to_hd24_source_project" => set_id(&mut layout.hd24_to_hd24_source_project, id),
+            "hd24_to_hd24_source_song" => set_id(&mut layout.hd24_to_hd24_source_song, id),
+            "hd24_to_hd24_target_drive" => set_id(&mut layout.hd24_to_hd24_target_drive, id),
+            "hd24_to_hd24_target_project" => set_id(&mut layout.hd24_to_hd24_target_project, id),
+            "hd24_to_hd24_target_song" => set_id(&mut layout.hd24_to_hd24_target_song, id),
+            "button_hd24_to_hd24_transfer" => set_id(&mut layout.button_hd24_to_hd24_transfer, id),
+            _ => {}
+        }
+    }
 }
 
 fn assign_to_hd24_ids(layout: &mut fluid_ui::HD24Layout) {
@@ -3146,6 +3178,15 @@ fn wire_callbacks(layout: &mut fluid_ui::HD24Layout) {
     layout
         .button_transfertohd24
         .set_callback(|_| copy_to_hd24_ui());
+    layout
+        .hd24_to_hd24_target_drive
+        .set_callback(|_| super::refresh_hd24_to_hd24_target_projects());
+    layout
+        .hd24_to_hd24_target_project
+        .set_callback(|_| super::refresh_hd24_to_hd24_target_songs());
+    layout
+        .button_hd24_to_hd24_transfer
+        .set_callback(|_| super::copy_hd24_to_hd24_ui());
     layout
         .stop_transfer
         .set_callback(|_| cancel_active_transfer());

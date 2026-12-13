@@ -41,7 +41,12 @@ fn parses_tab_commands_with_aliases() {
         parse_command("tab tohd24").unwrap(),
         Command::SelectTab(Tab::CopyToHd24)
     );
+    assert_eq!(
+        parse_command("tab hd24-to-hd24").unwrap(),
+        Command::SelectTab(Tab::Hd24ToHd24)
+    );
     assert_eq!(Tab::CopyToHd24.index(), 5);
+    assert_eq!(Tab::Hd24ToHd24.index(), 6);
 }
 
 #[test]

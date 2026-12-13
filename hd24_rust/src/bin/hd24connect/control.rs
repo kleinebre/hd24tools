@@ -18,6 +18,7 @@ pub enum Tab {
     Mixer,
     CopyToPc,
     CopyToHd24,
+    Hd24ToHd24,
 }
 
 impl Tab {
@@ -30,6 +31,7 @@ impl Tab {
             Self::Mixer => 3,
             Self::CopyToPc => 4,
             Self::CopyToHd24 => 5,
+            Self::Hd24ToHd24 => 6,
         }
     }
 
@@ -43,6 +45,7 @@ impl Tab {
             "mixer" => Some(Self::Mixer),
             "copy" | "copytopc" => Some(Self::CopyToPc),
             "copytohd24" | "tohd24" | "hd24" => Some(Self::CopyToHd24),
+            "hd24tohd24" | "copyhd24tohd24" => Some(Self::Hd24ToHd24),
             _ => None,
         }
     }

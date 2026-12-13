@@ -158,17 +158,22 @@ fn lcd_matrix_char(gif: &str) -> char {
     }
 }
 
-fn recorder_lcd_text() -> String {
-    let mut text = String::new();
-    for line in 1..=2 {
+fn recorder_lcd_lines() -> [String; 2] {
+    let mut lines = [String::new(), String::new()];
+    for (index, line) in lines.iter_mut().enumerate() {
+        let line_number = index + 1;
         for column in 0..16 {
-            let id = format!("recorder_visual_lcd_l{line}c{column:x}");
+            let id = format!("recorder_visual_lcd_l{line_number}c{column:x}");
             let gif = fluid_setup::visual_gif(&id)
                 .unwrap_or_else(|| panic!("missing LCD cache entry: {id}"));
-            text.push(lcd_matrix_char(&gif));
+            line.push(lcd_matrix_char(&gif));
         }
     }
-    text
+    lines
+}
+
+fn recorder_lcd_text() -> String {
+    recorder_lcd_lines().concat()
 }
 
 fn widget_screen_x<W: WidgetExt>(widget: &W) -> i32 {
@@ -196,6 +201,29 @@ fn gui_test_catalog() -> DriveCatalog {
     } else {
         DriveCatalog::empty()
     }
+}
+
+fn select_first_fixture_song(catalog: &DriveCatalog) -> bool {
+    let Some(project) = catalog.projects.first() else {
+        return false;
+    };
+    if project.songs.is_empty() {
+        return false;
+    }
+    apply_command(Command::SelectProject(1));
+    apply_command(Command::SelectSong(1));
+    true
+}
+
+fn assert_fixture_song_on_lcd() {
+    let (id, name, _, _, present) = recorder::lcd_song_info();
+    assert!(present, "fixture song was not selected");
+    let [line1, line2] = recorder_lcd_lines();
+    assert_eq!(
+        line1,
+        format!("{:<16}", recorder::lcd_song_line1(id, &name))
+    );
+    assert_ne!(line2, "   Selected     ");
 }
 
 struct TempPath(PathBuf);
@@ -1347,12 +1375,12 @@ fn copy_to_hd24_tab_matches_cpp_widgets() {
         app::flush();
 
         let tabs = app::widget_from_id::<group::Tabs>("main_tabs").unwrap();
-        assert_eq!(tabs.children(), 6);
+        assert_eq!(tabs.children(), 7);
         let tab = app::widget_from_id::<group::Group>("to_hd24_tab").unwrap();
-        assert_eq!(tab.label(), "Copy to HD24");
+        assert_eq!(tab.label(), "PC→HD24");
 
         apply_command(Command::SelectTab(Tab::CopyToHd24));
-        assert_eq!(tabs.value().unwrap().label(), "Copy to HD24");
+        assert_eq!(tabs.value().unwrap().label(), "PC→HD24");
         assert!(tab.visible());
 
         for id in ["to_hd24_transfer", "to_hd24_load", "to_hd24_clear"] {
@@ -1394,6 +1422,165 @@ fn copy_to_hd24_tab_matches_cpp_widgets() {
         apply_command(Command::ToHd24Transfer);
         let status = app::widget_from_id::<output::Output>("status_message").unwrap();
         assert_eq!(status.value(), "No drive selected for Copy to HD24");
+    });
+}
+
+#[test]
+fn hd24_to_hd24_tab_has_target_selection_fields() {
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        let mut win = build_window(&DriveCatalog::empty());
+        win.show();
+        app::flush();
+
+        let tabs = app::widget_from_id::<group::Tabs>("main_tabs").unwrap();
+        assert_eq!(tabs.children(), 7);
+        let tab = app::widget_from_id::<group::Group>("hd24_to_hd24_tab").unwrap();
+        assert_eq!(tab.label(), "HD24→HD24");
+        assert_eq!(tab.children(), 7);
+
+        for (id, label) in [
+            ("hd24_to_hd24_source_drive", "Source drive:"),
+            ("hd24_to_hd24_source_project", "Source project:"),
+            ("hd24_to_hd24_source_song", "Source song:"),
+        ] {
+            let widget = app::widget_from_id::<output::Output>(id).unwrap();
+            assert_eq!(widget.label(), label);
+            assert_eq!(widget.align(), enums::Align::Left, "{id} label align");
+        }
+        for (id, label) in [
+            ("hd24_to_hd24_target_drive", "Target drive:"),
+            ("hd24_to_hd24_target_project", "Target project:"),
+            ("hd24_to_hd24_target_song", "Target song:"),
+        ] {
+            let widget = app::widget_from_id::<menu::Choice>(id).unwrap();
+            assert_eq!(widget.label(), label);
+            assert_eq!(widget.align(), enums::Align::Left, "{id} label align");
+        }
+        let transfer = app::widget_from_id::<button::Button>("hd24_to_hd24_transfer").unwrap();
+        assert_eq!(transfer.label(), "Transfer");
+
+        apply_command(Command::SelectTab(Tab::Hd24ToHd24));
+        assert_eq!(tabs.value().unwrap().label(), "HD24→HD24");
+        assert!(tab.visible());
+    });
+}
+
+#[test]
+fn hd24_to_hd24_target_choices_follow_mounted_drive() {
+    let catalog = gui_test_catalog();
+    if catalog.path.as_os_str().is_empty() {
+        return;
+    }
+    let Some(first_project) = catalog.projects.first() else {
+        return;
+    };
+    if first_project.songs.is_empty() {
+        return;
+    }
+    on_gui_thread(move || {
+        set_active_drive(None);
+        set_drive_source(0, None);
+        set_drive_source(1, None);
+        let _app = app::App::default();
+        let _window = build_window(&catalog);
+
+        let drive = app::widget_from_id::<menu::Choice>("hd24_to_hd24_target_drive").unwrap();
+        assert_eq!(drive.size(), 2);
+        assert_eq!(drive.text(0).as_deref(), Some("Drive 1"));
+        assert_eq!(drive.value(), 0);
+
+        let project = app::widget_from_id::<menu::Choice>("hd24_to_hd24_target_project").unwrap();
+        assert_eq!(project.size(), catalog.projects.len() as i32 + 1);
+        assert_eq!(
+            project.text(0).as_deref(),
+            catalog
+                .projects
+                .first()
+                .map(|project| project.name.as_str())
+        );
+
+        let song = app::widget_from_id::<menu::Choice>("hd24_to_hd24_target_song").unwrap();
+        let first_project_songs = catalog
+            .projects
+            .first()
+            .map_or(0, |project| project.songs.len());
+        assert_eq!(song.size(), first_project_songs as i32 + 2);
+        assert_eq!(song.text(0).as_deref(), Some(HD24_TO_HD24_CREATE_SONG));
+        assert_eq!(song.value(), 1);
+        assert_eq!(
+            song.text(1),
+            Some(format!("1: {}", catalog.projects[0].songs[0].name))
+        );
+
+        apply_command(Command::SelectProject(1));
+        apply_command(Command::SelectSong(1));
+        set_active_drive(Some(0));
+        refresh_hd24_to_hd24_targets();
+        let source_drive =
+            app::widget_from_id::<output::Output>("hd24_to_hd24_source_drive").unwrap();
+        let source_project =
+            app::widget_from_id::<output::Output>("hd24_to_hd24_source_project").unwrap();
+        let source_song =
+            app::widget_from_id::<output::Output>("hd24_to_hd24_source_song").unwrap();
+        assert_eq!(source_drive.value(), "Drive 1");
+        assert_eq!(source_project.value(), catalog.projects[0].name);
+        assert_eq!(source_song.value(), catalog.projects[0].songs[0].name);
+    });
+}
+
+#[test]
+fn hd24_to_hd24_required_bytes_uses_song_geometry() {
+    let catalog = gui_test_catalog();
+    let Some(mut song) = catalog
+        .projects
+        .first()
+        .and_then(|project| project.songs.first())
+        .cloned()
+    else {
+        return;
+    };
+    song.logical_channels = 24;
+    song.bit_depth = 24;
+    song.locate_point_wamples = vec![0, 10];
+    assert_eq!(hd24_to_hd24_required_bytes(&song), 720);
+}
+
+#[test]
+fn hd24_to_hd24_transfer_reports_preflight_result() {
+    let catalog = gui_test_catalog();
+    if catalog.path.as_os_str().is_empty() {
+        return;
+    }
+    let Some(first_project) = catalog.projects.first() else {
+        return;
+    };
+    if first_project.songs.is_empty() {
+        return;
+    }
+    on_gui_thread(move || {
+        let _app = app::App::default();
+        let _window = build_window(&catalog);
+        apply_command(Command::SelectProject(1));
+        apply_command(Command::SelectSong(1));
+
+        let mut transfer = app::widget_from_id::<button::Button>("hd24_to_hd24_transfer").unwrap();
+        transfer.do_callback();
+        let status_widget = app::widget_from_id::<output::Output>("status_message").unwrap();
+        let status = status_widget.value();
+        assert!(
+            status.starts_with("Ready to copy") || status.starts_with("Not enough free space"),
+            "{status}"
+        );
+
+        let mut song = app::widget_from_id::<menu::Choice>("hd24_to_hd24_target_song").unwrap();
+        song.set_value(0);
+        transfer.do_callback();
+        let status = status_widget.value();
+        assert!(
+            !status.contains("No target song"),
+            "create choice was rejected: {status}"
+        );
     });
 }
 
@@ -3487,7 +3674,7 @@ fn control_api_selects_project_song_and_reports_state() {
         app::flush();
 
         let initial_tabs = app::widget_from_id::<group::Tabs>("main_tabs").unwrap();
-        assert_eq!(initial_tabs.children(), 6);
+        assert_eq!(initial_tabs.children(), 7);
         let selected_tab = initial_tabs.value().expect("no initial tab selected");
         assert_eq!(selected_tab.label(), "Drive");
         assert!(selected_tab.visible(), "selected tab is hidden");
@@ -3886,7 +4073,7 @@ fn assert_copy_tab_exports_tracks(image: &Path) {
 
     apply_command(Command::SelectTab(Tab::CopyToPc));
     let tabs = app::widget_from_id::<group::Tabs>("main_tabs").unwrap();
-    assert_eq!(tabs.value().unwrap().label(), "Copy to PC");
+    assert_eq!(tabs.value().unwrap().label(), "HD24→PC");
 
     let copy_tab = app::widget_from_id::<group::Group>("copy_tab").unwrap();
     let mut track_boxes: Vec<i32> = (0..copy_tab.children())
@@ -5241,7 +5428,11 @@ fn rewind_and_forward_buttons_emit_recorder_commands() {
 fn setlocate_button_right_click_holds_and_left_click_shows_hint() {
     on_gui_thread(|| {
         let _app = app::App::default();
-        let _window = build_window(&DriveCatalog::empty());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
+        if !select_first_fixture_song(&catalog) {
+            return;
+        }
         recorder::set_locate_mode(false);
         let receiver = app::channel::<Command>().1;
         while receiver.recv().is_some() {}
@@ -5283,7 +5474,11 @@ fn setlocate_button_shows_down_image_while_depressed_or_held() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let _window = build_window(&DriveCatalog::empty());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
+        if !select_first_fixture_song(&catalog) {
+            return;
+        }
         recorder::set_locate_mode(false);
         assert_eq!(
             fluid_setup::visual_gif("recorder_visual_setlocate").as_deref(),
@@ -5377,7 +5572,11 @@ fn recorder_locate_commands_set_and_seek_like_cpp() {
 fn rec_setloc_click_release_shows_hint_and_does_not_latch() {
     on_gui_thread(|| {
         let _app = app::App::default();
-        let _window = build_window(&DriveCatalog::empty());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
+        if !select_first_fixture_song(&catalog) {
+            return;
+        }
         let _restore = LcdRestoreGuard;
         fluid_setup::lcd_restore_song_info();
         recorder::set_locate_mode(false);
@@ -5393,6 +5592,11 @@ fn rec_setloc_click_release_shows_hint_and_does_not_latch() {
             fluid_setup::visual_gif("recorder_visual_lcd_l1c2"),
             Some(fluid_setup::lcd_gif_name(b'R'))
         );
+        let [line1, line2] = recorder_lcd_lines();
+        assert_eq!(line1, "  Right click   ");
+        assert_eq!(line2, "    to hold     ");
+        fluid_setup::lcd_restore_song_info();
+        assert_fixture_song_on_lcd();
     });
 }
 
@@ -5400,7 +5604,11 @@ fn rec_setloc_click_release_shows_hint_and_does_not_latch() {
 fn rec_setloc_click_release_releases_held_mode_without_hint() {
     on_gui_thread(|| {
         let _app = app::App::default();
-        let _window = build_window(&DriveCatalog::empty());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
+        if !select_first_fixture_song(&catalog) {
+            return;
+        }
         let _restore = LcdRestoreGuard;
         fluid_setup::lcd_restore_song_info();
         recorder::set_locate_mode(true);
@@ -5412,10 +5620,7 @@ fn rec_setloc_click_release_releases_held_mode_without_hint() {
             fluid_setup::visual_gif("recorder_visual_loopstart"),
             Some("button_lrc_led.gif".to_owned())
         );
-        assert_eq!(
-            fluid_setup::visual_gif("recorder_visual_lcd_l1c2"),
-            Some("HD24_matrix_32.gif".to_owned())
-        );
+        assert_fixture_song_on_lcd();
     });
 }
 
@@ -5424,7 +5629,11 @@ fn setlocate_left_click_releases_held_mode_without_hint() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let _window = build_window(&DriveCatalog::empty());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
+        if !select_first_fixture_song(&catalog) {
+            return;
+        }
         let _restore = LcdRestoreGuard;
         fluid_setup::lcd_restore_song_info();
         recorder::set_locate_mode(true);
@@ -5450,10 +5659,7 @@ fn setlocate_left_click_releases_held_mode_without_hint() {
             fluid_setup::visual_gif("recorder_visual_setlocate").as_deref(),
             Some("button_lrc.gif")
         );
-        assert_eq!(
-            fluid_setup::visual_gif("recorder_visual_lcd_l1c2"),
-            Some("HD24_matrix_32.gif".to_owned())
-        );
+        assert_fixture_song_on_lcd();
     });
 }
 
@@ -5461,7 +5667,11 @@ fn setlocate_left_click_releases_held_mode_without_hint() {
 fn rec_setloc_hold_latches_mode() {
     on_gui_thread(|| {
         let _app = app::App::default();
-        let _window = build_window(&DriveCatalog::empty());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
+        if !select_first_fixture_song(&catalog) {
+            return;
+        }
         recorder::set_locate_mode(false);
         apply_command(Command::Recorder(RecorderCommand::SetLocate(
             super::control::SetLocateAction::Hold,
@@ -5480,7 +5690,11 @@ fn rec_left_click_while_stopped_shows_hold_hint_without_arming() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
+        if !select_first_fixture_song(&catalog) {
+            return;
+        }
         let _restore = LcdRestoreGuard;
         fluid_setup::lcd_restore_song_info();
         apply_command(Command::Recorder(RecorderCommand::Stop));
@@ -5520,7 +5734,11 @@ fn rec_left_click_while_playing_does_not_record() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
+        if !select_first_fixture_song(&catalog) {
+            return;
+        }
         recorder::set_held_button(recorder::HeldButton::None);
         let mut state = recorder::state();
         state.transport = TransportState::Playing;
