@@ -1080,6 +1080,97 @@ pub fn set_song_length_on_source(
     Ok(actual)
 }
 
+/// Reset a target song and allocate fresh blocks for a verbatim copy.
+///
+/// Every cluster in the song's existing allocation is freed, the allocation
+/// table is cleared and new clusters are allocated for `wamples`. Existing
+/// audio is discarded, so callers must confirm the reset first. The operation
+/// is used by song-to-song copies, where audio blocks are then written
+/// verbatim into the song's newly allocated block sectors.
+pub(crate) fn prepare_song_for_copy(
+    path: impl AsRef<Path>,
+    project_index: usize,
+    song_index: usize,
+    wamples: u32,
+) -> Result<(), SectorError> {
+    mutate_with_commit(path, |fst| {
+        prepare_song_for_copy_on_source(fst, project_index, song_index, wamples)
+    })
+}
+
+fn prepare_song_for_copy_on_source(
+    source: &mut impl SectorSource,
+    project_index: usize,
+    song_index: usize,
+    wamples: u32,
+) -> Result<(), SectorError> {
+    if project_index == 0 {
+        return Err(SectorError::InvalidMetadata("project index is one-based"));
+    }
+    if song_index == 0 {
+        return Err(SectorError::InvalidMetadata("song index is one-based"));
+    }
+    if !source.is_writable() {
+        return Err(SectorError::ReadOnly);
+    }
+
+    let mut song = locate_song(source, project_index, song_index)?;
+    if song.song.is_write_protected() {
+        return Err(SectorError::InvalidMetadata("song is write protected"));
+    }
+
+    let cluster_count = song.superblock.cluster_count();
+    let mut usage = BitTable::read(
+        source,
+        song.superblock.drive_usage_start_sector,
+        song.superblock.drive_usage_sectors,
+    )?;
+    if usage.checksum() != 0 {
+        return Err(SectorError::InvalidMetadata(
+            "drive usage checksum is invalid",
+        ));
+    }
+
+    let mut freed = false;
+    for entry in song.allocation.entries() {
+        for cluster in allocation_cluster_range(entry, &song.superblock, cluster_count)? {
+            if usage.set(cluster as usize, false).is_none() {
+                return Err(SectorError::InvalidMetadata("drive usage entry is missing"));
+            }
+            freed = true;
+        }
+    }
+    if freed {
+        write_drive_usage(source, &song.superblock, &usage)?;
+    }
+
+    song.allocation_buffer.fill(0);
+    song.allocation = FileAllocationTable::parse(&song.allocation_buffer);
+
+    let required = song
+        .song
+        .required_audio_blocks(wamples, song.superblock.audio_block_sectors)?;
+    let plan = if required == 0 {
+        AllocationPlan::empty()
+    } else {
+        plan_allocation(source, &song, required)?
+    };
+    if plan.blocks_added > MAX_AUDIO_BLOCKS {
+        return Err(SectorError::InvalidMetadata(
+            "song requires more than the maximum supported audio blocks",
+        ));
+    }
+
+    if plan.runs.is_empty() {
+        write_allocation_table(source, &mut song, &[])?;
+    } else {
+        write_drive_usage(source, &song.superblock, &plan.usage)?;
+        write_allocation_table(source, &mut song, &plan.runs)?;
+    }
+    write_song_metadata(source, &mut song, plan.blocks_added, wamples, &[])?;
+    Ok(())
+}
+
 /// Result of applying a recording's deferred admin mirrors at stop.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordingCommitResult {
@@ -1503,14 +1594,13 @@ fn claimed_clusters(
     Ok(claimed)
 }
 
-fn mark_allocation_clusters(
+fn allocation_cluster_range(
     entry: &FileAllocationEntry,
     superblock: &Superblock,
     cluster_count: u32,
-    claimed: &mut [bool],
-) -> Result<(), SectorError> {
+) -> Result<std::ops::Range<u32>, SectorError> {
     if entry.audio_blocks == 0 {
-        return Ok(());
+        return Ok(0..0);
     }
     if entry.start_sector < superblock.data_area_sector {
         return Err(SectorError::InvalidMetadata(
@@ -1537,7 +1627,16 @@ fn mark_allocation_clusters(
             "allocation points outside the audio data area",
         ));
     }
-    for cluster in first..end {
+    Ok(first..end)
+}
+
+fn mark_allocation_clusters(
+    entry: &FileAllocationEntry,
+    superblock: &Superblock,
+    cluster_count: u32,
+    claimed: &mut [bool],
+) -> Result<(), SectorError> {
+    for cluster in allocation_cluster_range(entry, superblock, cluster_count)? {
         claimed[cluster as usize] = true;
     }
     Ok(())

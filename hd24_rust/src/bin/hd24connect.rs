@@ -22,9 +22,10 @@ use hd24_rust::{CaptureWriter, FrameRing, RingCaptureSink};
 use hd24_rust::{
     CopyFormat, CopyOptions, DEFAULT_SPLIT_BYTES, ImportError, ImportListOptions, ImportWarning,
     ImportWavOptions, LOCATE_LOOP_END, LOCATE_LOOP_START, LOCATE_POINT_COUNT, LOCATE_PUNCH_IN,
-    LOCATE_PUNCH_OUT, MAX_TRACKS, OpenMode, SPLIT_SIZES, TransferController, TransferError,
-    TransferProgress, copy_to_pc_with_progress as transfer_copy_to_pc, create_project, create_song,
-    delete_project, delete_song, erase_track, find_orphan_clusters, format_image,
+    LOCATE_PUNCH_OUT, MAX_TRACKS, OpenMode, SPLIT_SIZES, SongCopyError, SongCopyRequest,
+    TransferController, TransferError, TransferProgress, copy_song,
+    copy_to_pc_with_progress as transfer_copy_to_pc, create_project, create_song, delete_project,
+    delete_song, erase_track, find_orphan_clusters, format_image,
     import_track_list_with_progress_and_warnings, import_wav_to_track_with_warnings,
     normalize_directory_path, plan_copy, read_track_list, recover_orphan_clusters,
     recover_song_from_power_failure, save_drive_image, save_header_file, set_last_project,
@@ -32,7 +33,7 @@ use hd24_rust::{
     set_song_locate_position, set_song_name, set_song_sample_rate, set_song_track_slip,
     set_song_write_protected, set_volume_name, sort_project_songs, stripe_smpte_track,
 };
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::env;
 use std::path::{Path, PathBuf};
@@ -2930,8 +2931,54 @@ fn hd24_to_hd24_required_bytes(song: &SongCatalog) -> u64 {
         .saturating_mul(u64::from(song.logical_channels))
 }
 
+fn hd24_to_hd24_same_drive(left: &Path, right: &Path) -> bool {
+    match (left.canonicalize(), right.canonicalize()) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => left == right,
+    }
+}
+
+fn hd24_to_hd24_source_selection() -> Option<(DriveCatalog, usize, Vec<usize>)> {
+    let Some(catalog) = stored_catalog() else {
+        set_output("status_message", "No drive selected for HD24 to HD24 copy");
+        return None;
+    };
+    if catalog.path.as_os_str().is_empty() {
+        set_output("status_message", "No drive selected for HD24 to HD24 copy");
+        return None;
+    }
+    let project_index = choice_value("project_name").max(0) as usize;
+    let Some(project) = catalog.projects.get(project_index) else {
+        set_output(
+            "status_message",
+            "No source project selected for HD24 to HD24 copy",
+        );
+        return None;
+    };
+    let song_choice = choice_value("song_name");
+    let songs = if song_choice > 0 {
+        vec![song_choice as usize]
+    } else {
+        (1..=project.songs.len()).collect()
+    };
+    if songs.is_empty() {
+        set_output(
+            "status_message",
+            "No source songs selected for HD24 to HD24 copy",
+        );
+        return None;
+    }
+    Some((catalog, project_index, songs))
+}
+
+struct Hd24CopyJob {
+    source_song: usize,
+    target_song: Option<usize>,
+}
+
 fn copy_hd24_to_hd24_ui() {
-    let Some((_, _, _, song)) = selected_song("copy from HD24 to HD24") else {
+    let Some((source_catalog, source_project, source_songs)) = hd24_to_hd24_source_selection()
+    else {
         return;
     };
     let Some((target_index, target_source)) = selected_hd24_to_hd24_target_drive() else {
@@ -2941,6 +2988,16 @@ fn copy_hd24_to_hd24_ui() {
         );
         return;
     };
+    if hd24_to_hd24_same_drive(&source_catalog.path, &target_source.path) {
+        set_output(
+            "status_message",
+            "Source and target drives must differ for HD24 to HD24 copy",
+        );
+        return;
+    }
+    if !require_write_mode() {
+        return;
+    }
     let Some(target_catalog) = open_hd24_to_hd24_target_catalog(&target_source) else {
         set_output(
             "status_message",
@@ -2948,40 +3005,53 @@ fn copy_hd24_to_hd24_ui() {
         );
         return;
     };
-    let Some(project_index) = choice_value_opt("hd24_to_hd24_target_project") else {
+    if target_catalog.header_path.is_some() || target_catalog.forced {
+        dialog::alert_default(RECOVERY_WRITE_MESSAGE);
+        return;
+    }
+    let Some(target_project_index) = choice_value_opt("hd24_to_hd24_target_project") else {
         set_output(
             "status_message",
             "No target project selected for HD24 to HD24 copy",
         );
         return;
     };
-    let Some(project) = target_catalog.projects.get(project_index) else {
+    let Some(target_project) = target_catalog.projects.get(target_project_index) else {
         set_output(
             "status_message",
             "No target project selected for HD24 to HD24 copy",
         );
         return;
     };
-    let Some(song_index) = choice_value_opt("hd24_to_hd24_target_song") else {
-        set_output(
-            "status_message",
-            "No target song selected for HD24 to HD24 copy",
-        );
-        return;
-    };
-    let target_song_name = if song_index == 0 {
-        "new song".to_owned()
-    } else {
-        let Some(target_song) = project.songs.get(song_index - 1) else {
+    let all_songs = choice_value("song_name") <= 0;
+    let target_song_choice = choice_value_opt("hd24_to_hd24_target_song").unwrap_or(0);
+    let existing_target = if all_songs {
+        None
+    } else if target_song_choice > 0 {
+        if target_project.songs.get(target_song_choice - 1).is_none() {
             set_output(
                 "status_message",
                 "No target song selected for HD24 to HD24 copy",
             );
             return;
-        };
-        target_song.name.clone()
+        }
+        Some(target_song_choice)
+    } else {
+        None
     };
-    let required = hd24_to_hd24_required_bytes(&song);
+    let Some(source_project_catalog) = source_catalog.projects.get(source_project) else {
+        set_output(
+            "status_message",
+            "No source project selected for HD24 to HD24 copy",
+        );
+        return;
+    };
+    let required = source_songs
+        .iter()
+        .filter_map(|index| source_project_catalog.songs.get(index - 1))
+        .fold(0u64, |total, song| {
+            total.saturating_add(hd24_to_hd24_required_bytes(song))
+        });
     let free = target_catalog.free_bytes();
     if free < required {
         set_output(
@@ -2992,15 +3062,101 @@ fn copy_hd24_to_hd24_ui() {
         );
         return;
     }
+    if let Some(target_song) = existing_target {
+        let name = &target_project.songs[target_song - 1].name;
+        let message = format!("Reset target song '{name}' and overwrite it?");
+        if dialog::choice2_default(&message, "&Reset", "&Cancel", "") != Some(0) {
+            set_output("status_message", "Transfer cancelled");
+            return;
+        }
+    }
+    let jobs: Vec<Hd24CopyJob> = source_songs
+        .iter()
+        .map(|index| Hd24CopyJob {
+            source_song: *index,
+            target_song: existing_target,
+        })
+        .collect();
+    let controller = begin_transfer("HD24 to HD24");
+    let base = Cell::new(0u64);
+    let mut copied = 0usize;
+    let mut errors = Vec::new();
+    for job in jobs {
+        if controller.is_cancelled() {
+            break;
+        }
+        let Some(source_song) = source_project_catalog.songs.get(job.source_song - 1) else {
+            break;
+        };
+        let target_song = match job.target_song {
+            Some(index) => index,
+            None => match create_song(
+                &target_source.path,
+                target_project_index + 1,
+                &source_song.name,
+                source_song.sample_rate,
+                source_song.logical_channels,
+            ) {
+                Ok(index) => index,
+                Err(error) => {
+                    errors.push(format!("'{}': {error}", source_song.name));
+                    continue;
+                }
+            },
+        };
+        let start = base.get();
+        let progress = |value: &TransferProgress| {
+            report_transfer_progress(&TransferProgress {
+                completed_bytes: start.saturating_add(value.completed_bytes),
+                total_bytes: required,
+            });
+        };
+        let request = SongCopyRequest {
+            source_image: &source_catalog.path,
+            source_project: source_project + 1,
+            source_song: job.source_song,
+            target_image: &target_source.path,
+            target_project: target_project_index + 1,
+            target_song,
+        };
+        let result = copy_song(request, Some(&progress), Some(&controller));
+        match result {
+            Ok(report) => {
+                copied += 1;
+                base.set(start.saturating_add(report.bytes));
+            }
+            Err(SongCopyError::Cancelled) => break,
+            Err(error) => errors.push(format!("'{}': {error}", source_song.name)),
+        }
+    }
+    end_transfer();
+    if stored_catalog().is_some_and(|catalog| catalog.path == target_source.path) {
+        refresh_catalog(&target_source.path);
+    }
+    refresh_hd24_to_hd24_targets();
+    update_snapshot();
+    if controller.is_cancelled() {
+        set_output("status_message", "Transfer cancelled");
+        return;
+    }
+    let destination = target_project.name.clone();
+    if errors.is_empty() {
+        set_output(
+            "status_message",
+            &format!(
+                "Copied {copied} song(s) to Drive {} / {destination}",
+                target_index + 1
+            ),
+        );
+        return;
+    }
     set_output(
         "status_message",
         &format!(
-            "Ready to copy '{}' to Drive {} / {} / {} ({} free)",
-            song.name,
+            "Copied {copied} song(s) to Drive {} / {destination}, {} failed: {}",
             target_index + 1,
-            project.name,
-            target_song_name,
-            target_catalog.free_space_string(song.sample_rate, song.logical_channels)
+            errors.len(),
+            errors.join("; ")
         ),
     );
 }

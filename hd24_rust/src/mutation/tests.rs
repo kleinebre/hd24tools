@@ -1488,3 +1488,76 @@ fn recording_commit_persists_punch_locate_edits() {
     );
     assert_eq!(updated.wamples, wamples_per_block);
 }
+
+#[test]
+fn prepare_song_for_copy_frees_old_clusters_and_allocates_new() {
+    let path = TempPath::new("mutation_prepare_copy");
+    let total_sectors = MIN_TOTAL_SECTORS + AUDIO_BLOCK_SECTORS * 3;
+    create_smart_hd24_image(path.path(), &FormatParams::new(total_sectors), false).unwrap();
+    create_song(path.path(), 1, "Copy Target", 48_000, 24).unwrap();
+    let (superblock, song, _, _) = song_metadata(path.path(), 1);
+    let wamples_per_block = song
+        .wamples_per_block(superblock.audio_block_sectors)
+        .unwrap();
+    set_song_length(path.path(), 1, 1, wamples_per_block * 2, true).unwrap();
+
+    prepare_song_for_copy(path.path(), 1, 1, wamples_per_block).unwrap();
+
+    let (superblock, song, allocation, usage) = song_metadata(path.path(), 1);
+    assert_eq!(song.wamples, wamples_per_block);
+    assert_eq!(song.audio_blocks, 1);
+    assert_eq!(allocation.total_audio_blocks(), 1);
+    assert_eq!(usage.checksum(), 0);
+    let used = (0..superblock.cluster_count())
+        .filter(|cluster| usage.get(*cluster as usize) == Some(true))
+        .count();
+    assert_eq!(used, 1);
+    assert_eq!(superblock.free_clusters, 3);
+}
+
+#[test]
+fn prepare_song_for_copy_to_zero_releases_every_cluster() {
+    let path = TempPath::new("mutation_prepare_copy_zero");
+    let total_sectors = MIN_TOTAL_SECTORS + AUDIO_BLOCK_SECTORS * 3;
+    create_smart_hd24_image(path.path(), &FormatParams::new(total_sectors), false).unwrap();
+    create_song(path.path(), 1, "Copy Target", 48_000, 24).unwrap();
+    let (superblock, song, _, _) = song_metadata(path.path(), 1);
+    let wamples_per_block = song
+        .wamples_per_block(superblock.audio_block_sectors)
+        .unwrap();
+    set_song_length(path.path(), 1, 1, wamples_per_block * 2, true).unwrap();
+
+    prepare_song_for_copy(path.path(), 1, 1, 0).unwrap();
+
+    let (superblock, song, allocation, usage) = song_metadata(path.path(), 1);
+    assert_eq!(song.wamples, 0);
+    assert_eq!(song.audio_blocks, 0);
+    assert!(allocation.is_empty());
+    assert_eq!(usage.checksum(), 0);
+    let used = (0..superblock.cluster_count())
+        .filter(|cluster| usage.get(*cluster as usize) == Some(true))
+        .count();
+    assert_eq!(used, 0);
+    assert_eq!(superblock.free_clusters, 4);
+}
+
+#[test]
+fn prepare_song_for_copy_reallocates_a_full_length_song() {
+    let path = TempPath::new("mutation_prepare_copy_repeat");
+    let total_sectors = MIN_TOTAL_SECTORS + AUDIO_BLOCK_SECTORS * 3;
+    create_smart_hd24_image(path.path(), &FormatParams::new(total_sectors), false).unwrap();
+    create_song(path.path(), 1, "Copy Target", 48_000, 24).unwrap();
+    let (superblock, song, _, _) = song_metadata(path.path(), 1);
+    let wamples_per_block = song
+        .wamples_per_block(superblock.audio_block_sectors)
+        .unwrap();
+    set_song_length(path.path(), 1, 1, wamples_per_block * 2, true).unwrap();
+
+    prepare_song_for_copy(path.path(), 1, 1, wamples_per_block * 2).unwrap();
+
+    let (_, song, allocation, usage) = song_metadata(path.path(), 1);
+    assert_eq!(song.wamples, wamples_per_block * 2);
+    assert_eq!(song.audio_blocks, 2);
+    assert_eq!(allocation.total_audio_blocks(), 2);
+    assert_eq!(usage.checksum(), 0);
+}

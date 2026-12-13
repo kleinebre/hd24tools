@@ -33,6 +33,7 @@ pub mod recording;
 pub mod sector;
 pub mod smart;
 pub mod smpte;
+pub mod song_copy;
 pub mod syx;
 pub mod transfer;
 pub mod wav;
@@ -149,6 +150,7 @@ pub use smpte::{
     SmpteError, Timecode, bit_at_sample, level_at_sample, sample_position, sample_value,
     timecode_at_sample,
 };
+pub use song_copy::{SongCopyError, SongCopyReport, SongCopyRequest, copy_song};
 pub use syx::{
     DecodedSyx, OS_CHECKSUM_END, OS_CHECKSUM_OFFSET, OS_CHECKSUM_TARGET, OS_CODE_OFFSET,
     SYX_PREFIX, SyxError, apply_os_checksum, decode_syx, encode_syx, os_checksum, pad_to_group,

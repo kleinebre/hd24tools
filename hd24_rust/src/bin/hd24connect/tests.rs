@@ -1547,40 +1547,75 @@ fn hd24_to_hd24_required_bytes_uses_song_geometry() {
 }
 
 #[test]
-fn hd24_to_hd24_transfer_reports_preflight_result() {
-    let catalog = gui_test_catalog();
-    if catalog.path.as_os_str().is_empty() {
-        return;
-    }
-    let Some(first_project) = catalog.projects.first() else {
-        return;
-    };
-    if first_project.songs.is_empty() {
-        return;
-    }
-    on_gui_thread(move || {
+fn hd24_to_hd24_transfer_copies_song_to_target_drive() {
+    on_gui_thread(|| {
         let _app = app::App::default();
+        let source = TempPath::new("hd24_copy_source");
+        let target = TempPath::new("hd24_copy_target");
+        create_smart_hd24_image(source.path(), &FormatParams::new(MIN_TOTAL_SECTORS), false)
+            .unwrap();
+        create_smart_hd24_image(target.path(), &FormatParams::new(MIN_TOTAL_SECTORS), false)
+            .unwrap();
+        create_song(source.path(), 1, "Transfer", 48_000, 2).unwrap();
+        set_song_length(source.path(), 1, 1, 96_000, true).unwrap();
+
+        set_drive_source(
+            0,
+            Some(DriveSource {
+                path: source.path().to_path_buf(),
+                header_path: None,
+                force: false,
+            }),
+        );
+        set_drive_source(
+            1,
+            Some(DriveSource {
+                path: target.path().to_path_buf(),
+                header_path: None,
+                force: false,
+            }),
+        );
+        set_active_drive(Some(0));
+        apply_command(Command::DriveSafety(true));
+        open_catalog_with_options(source.path(), CatalogOpenOptions::new(OpenMode::ReadWrite))
+            .unwrap();
+        let catalog = stored_catalog().unwrap();
+        let source_song = catalog.projects[0].songs[0].clone();
         let _window = build_window(&catalog);
+
+        let mut drive = app::widget_from_id::<menu::Choice>("hd24_to_hd24_target_drive").unwrap();
+        let drive_index = (0..drive.size())
+            .find(|index| drive.text(*index).as_deref() == Some("Drive 2"))
+            .expect("target drive listed");
+        drive.set_value(drive_index);
+        refresh_hd24_to_hd24_target_projects();
         apply_command(Command::SelectProject(1));
         apply_command(Command::SelectSong(1));
 
         let mut transfer = app::widget_from_id::<button::Button>("hd24_to_hd24_transfer").unwrap();
         transfer.do_callback();
-        let status_widget = app::widget_from_id::<output::Output>("status_message").unwrap();
-        let status = status_widget.value();
-        assert!(
-            status.starts_with("Ready to copy") || status.starts_with("Not enough free space"),
-            "{status}"
+        let status = app::widget_from_id::<output::Output>("status_message")
+            .unwrap()
+            .value();
+        assert!(status.contains("Copied 1 song(s)"), "{status}");
+
+        let target_catalog = DriveCatalog::open(target.path(), OpenMode::ReadOnly).unwrap();
+        let copied = target_catalog.projects[0]
+            .songs
+            .first()
+            .expect("target song created");
+        assert_eq!(copied.name, "Transfer");
+        assert_eq!(copied.logical_channels, source_song.logical_channels);
+        assert_eq!(copied.sample_rate, source_song.sample_rate);
+        assert_eq!(
+            copied.locate_point_wamples.last(),
+            source_song.locate_point_wamples.last()
         );
 
-        let mut song = app::widget_from_id::<menu::Choice>("hd24_to_hd24_target_song").unwrap();
-        song.set_value(0);
-        transfer.do_callback();
-        let status = status_widget.value();
-        assert!(
-            !status.contains("No target song"),
-            "create choice was rejected: {status}"
-        );
+        apply_command(Command::DriveSafety(false));
+        set_drive_source(0, None);
+        set_drive_source(1, None);
+        set_active_drive(None);
     });
 }
 

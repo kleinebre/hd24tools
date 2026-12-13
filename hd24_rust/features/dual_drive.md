@@ -52,3 +52,46 @@ When no drive is selected, the recorder LCD permanently shows:
 The message is not a timed hint and remains visible until the active drive has
 an image or device mounted. This also applies when a drive button is selected
 but that drive has no source yet.
+
+## HD24 to HD24 copy tab
+
+The "HD24→HD24" tab copies audio from the source HD24 drive to another
+mounted drive. The source is the project and song currently selected on the
+Project/Song tab. Selecting "-- All songs --" on the Project/Song tab copies
+every song in the current project.
+
+The tab contains:
+
+- Read-only source fields for the current drive, project, and song. These
+  follow the selection on the Project/Song tab.
+- "Target drive": one of the mounted drives. The source drive is listed but
+  cannot be used as the target.
+- "Target project": an existing project on the target drive.
+- "Target song": an existing song in the target project, or the special
+  unnumbered "-- Create new song --" choice.
+- "Transfer": validates the selection, checks free space, and copies the
+  selected song or songs.
+
+Existing target songs are numbered like the Project/Song tab song list.
+Unnumbered entries such as "-- Create new song --" are special choices. Only
+existing target projects are currently offered.
+
+For a single source song, choosing an existing target song prompts for
+confirmation before the target song is reset and overwritten. Choosing
+"-- Create new song --" creates a new song on the target drive using the
+source song's name, sample rate, and track count, then copies into it. For
+"all songs", new target songs are always created in the target project; the
+target song choice is ignored.
+
+The source and target song geometry must match: the same number of logical
+tracks, sample rate, and bit depth. When they do not match, that song is
+reported as a failure and is not copied. Audio blocks are copied verbatim from
+the source song to freshly allocated blocks in the target song, so the copy is
+fast and does not resample or otherwise process audio. Locate points and other
+song metadata are not copied; the target song keeps its own metadata.
+
+Before any transfer starts, the target drive must have enough free space for
+the selected source audio. When space is insufficient, the status line reports
+the required and available byte counts. Transfers require write mode on both
+drives and are rejected while recovery mode is active. Progress and a summary
+of copied and failed songs are shown in the status line.
