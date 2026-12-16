@@ -20,18 +20,20 @@ use hd24_rust::recorder::TransportState;
 use hd24_rust::recording::{DRIVE_FULL_ERROR, RecordingCapture, SharedRecordingSink};
 use hd24_rust::{CaptureWriter, FrameRing, RingCaptureSink};
 use hd24_rust::{
-    CopyFormat, CopyOptions, DEFAULT_SPLIT_BYTES, ImportError, ImportListOptions, ImportWarning,
-    ImportWavOptions, LOCATE_LOOP_END, LOCATE_LOOP_START, LOCATE_POINT_COUNT, LOCATE_PUNCH_IN,
-    LOCATE_PUNCH_OUT, MAX_TRACKS, OpenMode, SPLIT_SIZES, SongCopyError, SongCopyRequest,
+    CopyFormat, CopyOptions, DEFAULT_SPLIT_BYTES, FrameRate, ImportError, ImportListOptions,
+    ImportWarning, ImportWavOptions, LOCATE_EDIT_IN, LOCATE_EDIT_OUT, LOCATE_LOOP_END,
+    LOCATE_LOOP_START, LOCATE_POINT_COUNT, LOCATE_PUNCH_IN, LOCATE_PUNCH_OUT, LOCATE_SONG_START,
+    MAX_TRACKS, OpenMode, SPLIT_SIZES, SongCopyError, SongCopyRequest, Timecode,
     TransferController, TransferError, TransferProgress, copy_song,
     copy_to_pc_with_progress as transfer_copy_to_pc, create_project, create_song, delete_project,
     delete_song, erase_track, find_orphan_clusters, format_image,
     import_track_list_with_progress_and_warnings, import_wav_to_track_with_warnings,
     normalize_directory_path, plan_copy, read_track_list, recover_orphan_clusters,
-    recover_song_from_power_failure, save_drive_image, save_header_file, set_last_project,
-    set_last_song, set_project_name, set_song_length, set_song_locate_point,
+    recover_song_from_power_failure, reverse_edit_range, save_drive_image, save_header_file,
+    set_last_project, set_last_song, set_project_name, set_song_length, set_song_locate_point,
     set_song_locate_position, set_song_name, set_song_sample_rate, set_song_track_slip,
     set_song_write_protected, set_volume_name, sort_project_songs, stripe_smpte_track,
+    stripe_smpte_track_with_timecode,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -93,6 +95,8 @@ const RECOVER_HEADER_FAILURE_MESSAGE: &str =
     "Couldn't create a temporary header file, cannot continue. Sorry.";
 const CANNOT_OPEN_DEVICE_IMAGE_MESSAGE: &str = "Cannot open HD24 device image.";
 const CANNOT_OPEN_DEVICE_MESSAGE: &str = "Cannot open HD24 device. Access denied?";
+const GENERATE_OVERWRITE_PROMPT: &str = "This will overwrite the selected tracks, continue?";
+const REVERSE_OVERWRITE_PROMPT: &str = "This will reverse the selected edit range, continue?";
 
 const RATE_CHOICES: [u32; 4] = [44_100, 48_000, 88_200, 96_000];
 const TRACK_CHOICES: [u32; 6] = [2, 6, 8, 12, 16, 24];
@@ -1141,6 +1145,79 @@ fn playback_seek(wample: u32) {
     }
 }
 
+fn ensure_playback_session() -> bool {
+    if playback_sessions()
+        .as_ref()
+        .is_some_and(|session| session.backend.is_running())
+    {
+        return true;
+    }
+    let Some(catalog) = stored_catalog() else {
+        return false;
+    };
+    if catalog.path.as_os_str().is_empty() {
+        return false;
+    }
+    let project = choice_value("project_name").max(0) as usize + 1;
+    let song = choice_value("song_name");
+    if song <= 0 {
+        return false;
+    }
+    let Ok(mut renderer) = open_playback_renderer(&catalog.path, project, song as usize) else {
+        return false;
+    };
+    let mut state = renderer_state_from_ui(&renderer);
+    state.stop();
+    state.seek(recorder::position_wample());
+    renderer.set_recorder_state(state);
+    renderer.set_mixer(mixer::state());
+    let sample_rate = renderer.output_rate();
+    let renderer = Arc::new(Mutex::new(renderer));
+    let source: Arc<Mutex<dyn AudioSource>> = renderer.clone();
+    let candidates = backend_candidates_for(requested_audio_backend(), jack_available());
+    let Ok(started) = start_backend_candidates(&candidates, sample_rate, source, audio_backend_for)
+    else {
+        return false;
+    };
+    *playback_sessions() = Some(PlaybackSession {
+        backend: started.backend,
+        renderer,
+        name: started.name,
+        kind: started.kind,
+    });
+    true
+}
+
+fn playback_scrub_start(direction: hd24_rust::ScrubDirection) {
+    if !ensure_playback_session() {
+        return;
+    }
+    let sessions = playback_sessions();
+    let Some(session) = sessions.as_ref() else {
+        return;
+    };
+    let Ok(mut renderer) = renderer_lock(session) else {
+        return;
+    };
+    if renderer.recorder().transport == TransportState::Playing {
+        return;
+    }
+    renderer.start_scrub(direction);
+    recorder::apply_state(renderer.recorder());
+}
+
+fn playback_scrub_stop() {
+    let sessions = playback_sessions();
+    let Some(session) = sessions.as_ref() else {
+        return;
+    };
+    let Ok(mut renderer) = renderer_lock(session) else {
+        return;
+    };
+    renderer.stop_scrub();
+    recorder::apply_state(renderer.recorder());
+}
+
 fn playback_sync_recorder() {
     let (capture_error, playback_error) = {
         let sessions = playback_sessions();
@@ -1815,12 +1892,38 @@ fn build_window(catalog: &DriveCatalog) -> window::Window {
     add_menu_item(&mut menu_bar, "&File/E&xit", menu::MenuFlag::Normal);
     add_menu_item(
         &mut menu_bar,
+        "&Edit/&Set Edit Start",
+        menu::MenuFlag::Normal,
+    );
+    add_menu_item(&mut menu_bar, "&Edit/Set Edit &End", menu::MenuFlag::Normal);
+    add_menu_item(
+        &mut menu_bar,
         "&Tools/Alter &order of songs in project",
         menu::MenuFlag::Submenu | menu::MenuFlag::MenuDivider,
     );
     add_menu_item(
         &mut menu_bar,
         "&Tools/Alter &order of songs in project/Sort &Alphabetically",
+        menu::MenuFlag::Normal,
+    );
+    add_menu_item(
+        &mut menu_bar,
+        "&Tools/&Generate",
+        menu::MenuFlag::Submenu | menu::MenuFlag::MenuDivider,
+    );
+    add_menu_item(
+        &mut menu_bar,
+        "&Tools/&Generate/SMPTE",
+        menu::MenuFlag::Normal,
+    );
+    add_menu_item(
+        &mut menu_bar,
+        "&Tools/&Generate/Silence",
+        menu::MenuFlag::Normal,
+    );
+    add_menu_item(
+        &mut menu_bar,
+        "&Tools/&Reverse edit range",
         menu::MenuFlag::Normal,
     );
     add_menu_item(&mut menu_bar, "&Tools/&Options...", menu::MenuFlag::Normal);
@@ -3474,6 +3577,52 @@ fn edit_locate_point_ui() {
     apply_locate_edit_result(&catalog, project_index, song_index, locate_index, result);
 }
 
+fn current_song_wample() -> u32 {
+    playback_renderer_state()
+        .map(|state| state.position_wample)
+        .unwrap_or_else(|| recorder::state().position_wample)
+}
+
+fn set_edit_locate_ui(locate_index: usize) {
+    let Some((catalog, project_index, song_index, song)) = selected_song("set edit point") else {
+        return;
+    };
+    if song.write_protected {
+        dialog::alert_default("The selected song is write protected.");
+        return;
+    }
+    if !require_write_mode() {
+        return;
+    }
+    let wamples = current_song_wample();
+    if let Err(error) = set_song_locate_position(
+        &catalog.path,
+        project_index + 1,
+        song_index,
+        locate_index,
+        wamples,
+    ) {
+        dialog::alert_default(&format!("Cannot set edit point: {error}"));
+        return;
+    }
+    refresh_catalog(&catalog.path);
+    set_choice_value("project_name", project_index as i32);
+    set_choice_value("song_name", song_index as i32);
+    refresh_song_info();
+    set_choice_value("song_locate_points", locate_index as i32);
+    update_locate_controls();
+    let label = if locate_index == LOCATE_EDIT_IN {
+        "Edit start"
+    } else {
+        "Edit end"
+    };
+    set_output(
+        "status_message",
+        &format!("{label} set to {wamples} wamples"),
+    );
+    update_snapshot();
+}
+
 fn apply_locate_edit_result(
     catalog: &DriveCatalog,
     project_index: usize,
@@ -4035,6 +4184,177 @@ fn copy_to_hd24_ui() {
     update_snapshot();
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum GenerateKind {
+    Smpte,
+    Silence,
+}
+
+fn generate_confirmed(choice: Option<i32>) -> bool {
+    choice == Some(0)
+}
+
+fn ask_generate_confirmation() -> bool {
+    generate_confirmed(dialog::choice2_default(
+        GENERATE_OVERWRITE_PROMPT,
+        "Yes",
+        "No",
+        "",
+    ))
+}
+
+fn smpte_offset_frame(offset_wamples: u32, sample_rate: u32) -> u64 {
+    if sample_rate == 0 {
+        return 0;
+    }
+    u64::from(offset_wamples) * u64::from(FrameRate::Fps30.per_second()) / u64::from(sample_rate)
+}
+
+fn smpte_start_timecode(offset_wamples: u32, sample_rate: u32) -> Timecode {
+    Timecode::from_frame_number(
+        smpte_offset_frame(offset_wamples, sample_rate),
+        FrameRate::Fps30,
+    )
+}
+
+fn selected_track_indices() -> Vec<u32> {
+    let state = recorder::state();
+    (0..state.logical_channels.min(state.track_selected.len()))
+        .filter(|&track| state.is_track_selected(track))
+        .map(|track| track as u32)
+        .collect()
+}
+
+fn recorder_tab_is_active() -> bool {
+    app::widget_from_id::<group::Tabs>("main_tabs")
+        .and_then(|tabs| tabs.value())
+        .is_some_and(|widget| widget.label() == "Recorder" && widget.visible())
+}
+
+fn show_action_error(message: &str) {
+    set_output("status_message", message);
+    if !recorder_tab_is_active() && !cfg!(test) {
+        dialog::alert_default(message);
+    }
+}
+
+fn generate_ui(kind: GenerateKind) {
+    let tracks = selected_track_indices();
+    if tracks.is_empty() {
+        fluid_setup::lcd_show_no_track_selected();
+        show_action_error("No tracks selected for Generate");
+        return;
+    }
+    let Some((catalog, project_index, song_index, song)) = selected_song("generate a signal")
+    else {
+        return;
+    };
+    if !require_write_mode() {
+        return;
+    }
+    if !ask_generate_confirmation() {
+        set_output("status_message", "Generate cancelled");
+        return;
+    }
+    let offset_wamples = song
+        .locate_point_wamples
+        .get(LOCATE_SONG_START)
+        .copied()
+        .unwrap_or(0);
+    let start = smpte_start_timecode(offset_wamples, song.sample_rate);
+    let mut completed = 0usize;
+    let mut errors = Vec::new();
+    for track in tracks {
+        let result = match kind {
+            GenerateKind::Smpte => stripe_smpte_track_with_timecode(
+                &catalog.path,
+                project_index + 1,
+                song_index,
+                track,
+                start,
+            ),
+            GenerateKind::Silence => {
+                erase_track(&catalog.path, project_index + 1, song_index, track)
+            }
+        };
+        match result {
+            Ok(()) => completed += 1,
+            Err(error) => errors.push(format!("track {}: {error}", track + 1)),
+        }
+    }
+    let label = match kind {
+        GenerateKind::Smpte => "SMPTE",
+        GenerateKind::Silence => "Silence",
+    };
+    if errors.is_empty() {
+        set_output(
+            "status_message",
+            &format!("Generated {label} on {completed} selected track(s)"),
+        );
+    } else {
+        let message = format!(
+            "Generated {label} on {completed} selected track(s), {} failed: {}",
+            errors.len(),
+            errors.join("; ")
+        );
+        show_action_error(&message);
+    }
+    update_snapshot();
+}
+
+fn reverse_edit_range_ui() {
+    let tracks = selected_track_indices();
+    if tracks.is_empty() {
+        fluid_setup::lcd_show_no_track_selected();
+        show_action_error("No tracks selected for Reverse");
+        return;
+    }
+    let Some((catalog, project_index, song_index, _)) = selected_song("reverse an edit range")
+    else {
+        return;
+    };
+    if !require_write_mode() {
+        return;
+    }
+    if recording_is_active() {
+        show_action_error("Stop recording before reversing an edit range");
+        return;
+    }
+    if playback_is_playing() {
+        show_action_error("Stop playback before reversing an edit range");
+        return;
+    }
+    let choice = dialog::choice2_default(REVERSE_OVERWRITE_PROMPT, "Yes", "No", "");
+    if !generate_confirmed(choice) {
+        set_output("status_message", "Reverse cancelled");
+        return;
+    }
+
+    let mut completed = 0usize;
+    let mut errors = Vec::new();
+    for track in tracks {
+        let result = reverse_edit_range(&catalog.path, project_index + 1, song_index, &[track]);
+        match result {
+            Ok(_) => completed += 1,
+            Err(error) => errors.push(format!("track {}: {error}", track + 1)),
+        }
+    }
+    if errors.is_empty() {
+        set_output(
+            "status_message",
+            &format!("Reversed edit range on {completed} selected track(s)"),
+        );
+    } else {
+        let message = format!(
+            "Reversed edit range on {completed} selected track(s), {} failed: {}",
+            errors.len(),
+            errors.join("; ")
+        );
+        show_action_error(&message);
+    }
+    update_snapshot();
+}
+
 fn prompt_import_warning(warning: &ImportWarning) -> bool {
     let proceed = confirm_import_warning(dialog::choice2_default(
         &warning.dialog_text(),
@@ -4206,7 +4526,12 @@ enum MenuAction {
     RecoverPowerFailure,
     Wavefix,
     Exit,
+    SetEditStart,
+    SetEditEnd,
+    ReverseEditRange,
     SortSongs,
+    GenerateSmpte,
+    GenerateSilence,
     Options,
     Format,
     About,
@@ -4233,7 +4558,12 @@ fn menu_action(path: &str) -> Option<MenuAction> {
         "&File/&Recovery/Recover song from &power failure" => MenuAction::RecoverPowerFailure,
         "&File/&Recovery/&Wavefix..." => MenuAction::Wavefix,
         "&File/E&xit" => MenuAction::Exit,
+        "&Edit/&Set Edit Start" => MenuAction::SetEditStart,
+        "&Edit/Set Edit &End" => MenuAction::SetEditEnd,
+        "&Tools/&Reverse edit range" => MenuAction::ReverseEditRange,
         "&Tools/Alter &order of songs in project/Sort &Alphabetically" => MenuAction::SortSongs,
+        "&Tools/&Generate/SMPTE" => MenuAction::GenerateSmpte,
+        "&Tools/&Generate/Silence" => MenuAction::GenerateSilence,
         "&Tools/&Options..." => MenuAction::Options,
         "&Tools/Format..." => MenuAction::Format,
         "&Help/&About" => MenuAction::About,
@@ -4273,7 +4603,12 @@ fn apply_menu_action(action: MenuAction) {
         MenuAction::RecoverPowerFailure => recover_song_dialog(),
         MenuAction::Wavefix => show_unavailable("Wavefix"),
         MenuAction::Exit => app::quit(),
+        MenuAction::SetEditStart => set_edit_locate_ui(LOCATE_EDIT_IN),
+        MenuAction::SetEditEnd => set_edit_locate_ui(LOCATE_EDIT_OUT),
+        MenuAction::ReverseEditRange => reverse_edit_range_ui(),
         MenuAction::SortSongs => sort_project_songs_ui(),
+        MenuAction::GenerateSmpte => generate_ui(GenerateKind::Smpte),
+        MenuAction::GenerateSilence => generate_ui(GenerateKind::Silence),
         MenuAction::Options => options_dialog_ui(),
         MenuAction::Format => format_image_dialog(),
         MenuAction::About => show_about(),
@@ -6150,8 +6485,14 @@ fn apply_recorder_command(command: RecorderCommand) {
             playback_pause();
         }
         RecorderCommand::Stop => {
+            recorder::set_held_button(recorder::HeldButton::None);
             recorder::stop();
             let _ = playback_stop();
+        }
+        RecorderCommand::StopLatch => {
+            recorder::stop();
+            let _ = playback_stop();
+            recorder::set_held_button(recorder::HeldButton::Stop);
         }
         RecorderCommand::Seek(wample) => {
             recorder::seek(wample);
@@ -6204,6 +6545,8 @@ fn apply_recorder_command(command: RecorderCommand) {
             recorder::jog(delta);
             playback_seek(recorder::position_wample());
         }
+        RecorderCommand::ScrubStart(direction) => playback_scrub_start(direction),
+        RecorderCommand::ScrubStop => playback_scrub_stop(),
         RecorderCommand::AutoInput(enabled) => {
             apply_input_monitoring(recorder::set_auto_input, enabled)
         }
@@ -6240,6 +6583,11 @@ fn apply_recorder_command(command: RecorderCommand) {
         RecorderCommand::PeakMode => fluid_setup::lcd_show_peak_mode(recorder::cycle_peak_mode()),
         RecorderCommand::PeakClear => {
             recorder::clear_peaks();
+        }
+        RecorderCommand::TrackSelectToggle(track) => {
+            if let Err(error) = recorder::toggle_track_selected(track as usize - 1) {
+                set_output("status_message", &format!("Cannot select track: {error}"));
+            }
         }
         RecorderCommand::Preview(directory) => render_preview(&directory),
         RecorderCommand::LedTest(visible) => fluid_setup::set_all_recorder_leds(visible),
@@ -6603,6 +6951,7 @@ fn select_drive(index: usize) {
     }
     let _ = playback_stop();
     recorder::stop();
+    recorder::clear_track_selection();
     set_active_drive(Some(index));
     settings::remember_last_active_drive(settings::LastActiveDrive::Drive(index));
     let Some(source) = drive_source(index) else {
@@ -6628,6 +6977,7 @@ fn select_drive(index: usize) {
 fn deselect_drive() {
     let _ = playback_stop();
     recorder::stop();
+    recorder::clear_track_selection();
     set_active_drive(None);
     settings::remember_last_active_drive(settings::LastActiveDrive::None);
     update_widgets(&DriveCatalog::empty());

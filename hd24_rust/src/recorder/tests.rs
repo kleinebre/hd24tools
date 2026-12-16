@@ -905,3 +905,89 @@ fn capture_controls_copy_does_not_shrink_track_vectors() {
     assert_eq!(target.armed.len(), 6);
     assert_eq!(target.track_inputs.len(), 6);
 }
+
+#[test]
+fn track_selection_toggles_and_validates_track() {
+    let mut recorder = RecorderState::new(4, 48_000);
+
+    assert!(recorder.track_selected.iter().all(|selected| !selected));
+    assert_eq!(recorder.toggle_track_selected(1), Ok(true));
+    assert!(recorder.is_track_selected(1));
+    assert_eq!(recorder.toggle_track_selected(1), Ok(false));
+    assert!(!recorder.is_track_selected(1));
+    assert_eq!(
+        recorder.toggle_track_selected(4),
+        Err(RecorderError::InvalidTrack(4))
+    );
+    assert!(!recorder.is_track_selected(4));
+}
+
+#[test]
+fn track_selection_is_locked_during_playback_and_recording() {
+    let mut recorder = RecorderState::new(2, 48_000);
+
+    recorder.transport = TransportState::Playing;
+    assert_eq!(
+        recorder.toggle_track_selected(0),
+        Err(RecorderError::TrackSelectionUnavailable)
+    );
+    assert!(!recorder.is_track_selected(0));
+
+    recorder.transport = TransportState::Stopped;
+    recorder.recording = true;
+    assert_eq!(
+        recorder.toggle_track_selected(0),
+        Err(RecorderError::TrackSelectionUnavailable)
+    );
+    assert!(!recorder.is_track_selected(0));
+
+    recorder.recording = false;
+    assert_eq!(recorder.toggle_track_selected(0), Ok(true));
+}
+
+#[test]
+fn track_selection_is_cleared_by_channel_change_and_explicit_clear() {
+    let mut recorder = RecorderState::new(4, 48_000);
+
+    recorder.toggle_track_selected(0).unwrap();
+    recorder.toggle_track_selected(2).unwrap();
+    recorder.clear_track_selection();
+    assert!(recorder.track_selected.iter().all(|selected| !selected));
+
+    recorder.toggle_track_selected(0).unwrap();
+    recorder.toggle_track_selected(2).unwrap();
+    recorder.set_logical_channels(2);
+    assert!(recorder.track_selected.iter().all(|selected| !selected));
+}
+
+#[test]
+fn capture_controls_copy_preserves_track_selection() {
+    let mut target = RecorderState::new(6, 48_000);
+    let mut source = RecorderState::new(4, 48_000);
+
+    target.toggle_track_selected(5).unwrap();
+    source.toggle_track_selected(1).unwrap();
+
+    target.copy_capture_controls_from(&source);
+
+    assert_eq!(target.track_selected.len(), 6);
+    assert!(target.is_track_selected(1));
+    assert!(!target.is_track_selected(5));
+}
+
+#[test]
+fn restore_user_state_preserves_track_selection() {
+    let mut previous = RecorderState::new(4, 48_000);
+    let mut fresh = RecorderState::new(4, 48_000);
+
+    previous.toggle_track_selected(0).unwrap();
+    previous.toggle_track_selected(2).unwrap();
+    fresh.toggle_track_selected(3).unwrap();
+
+    fresh.restore_user_state(&previous);
+
+    assert!(fresh.is_track_selected(0));
+    assert!(!fresh.is_track_selected(1));
+    assert!(fresh.is_track_selected(2));
+    assert!(!fresh.is_track_selected(3));
+}

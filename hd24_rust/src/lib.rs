@@ -30,6 +30,7 @@ pub mod realtime;
 pub mod realtime_ring;
 pub mod recorder;
 pub mod recording;
+pub mod reverse;
 pub mod sector;
 pub mod smart;
 pub mod smpte;
@@ -79,11 +80,11 @@ pub use format::{
     FormatGeometry, FormatParams, create_smart_hd24_image, format_hd24, geometry_for,
 };
 pub use fst::{
-    BitTable, DriveInfo, DriveUsageTable, FileAllocationEntry, FileAllocationTable,
-    LOCATE_LOOP_END, LOCATE_LOOP_START, LOCATE_POINT_COUNT, LOCATE_PUNCH_IN, LOCATE_PUNCH_OUT,
-    LocatePoint, MAX_AUDIO_BLOCKS, ProjectInfo, SONG_MAX_TRACKS, SongEntry, SongEntryUsageTable,
-    Superblock, TRACK_SLIP_LIMIT_MS, WordSwapSource, physical_track_slot, swap_words_in_place,
-    track_slip_limit, track_slip_rate,
+    BitTable, DriveInfo, DriveUsageTable, FileAllocationEntry, FileAllocationTable, LOCATE_EDIT_IN,
+    LOCATE_EDIT_OUT, LOCATE_LOOP_END, LOCATE_LOOP_START, LOCATE_POINT_COUNT, LOCATE_PUNCH_IN,
+    LOCATE_PUNCH_OUT, LOCATE_SONG_START, LocatePoint, MAX_AUDIO_BLOCKS, ProjectInfo,
+    SONG_MAX_TRACKS, SongEntry, SongEntryUsageTable, Superblock, TRACK_SLIP_LIMIT_MS,
+    WordSwapSource, physical_track_slot, swap_words_in_place, track_slip_limit, track_slip_rate,
 };
 pub use header::{
     DEFAULT_HEADER_SECTORS, HeaderSectorSource, RECOVERY_HEADER_SECTORS, open_header_overlay,
@@ -97,7 +98,8 @@ pub use import::{
     import_wav_to_track, import_wav_to_track_on_source,
     import_wav_to_track_on_source_with_warnings, import_wav_to_track_with_warnings,
     read_track_list, silence_track_wamples, silence_track_wamples_on_source, stripe_smpte_track,
-    stripe_smpte_track_on_source,
+    stripe_smpte_track_on_source, stripe_smpte_track_with_timecode,
+    stripe_smpte_track_with_timecode_on_source,
 };
 pub use mixer::{
     EQ_BANDS, EqBand, MIXER_CHANNELS, MixError, MixerChannel, MixerState, fader_to_gain,
@@ -137,11 +139,15 @@ pub use raw::RawSectorSource;
 pub use realtime::{CaptureWriter, PlaybackPrefetcher, RingCaptureSink};
 pub use realtime_ring::{FrameRing, FrameRingConsumer, FrameRingProducer, FrameRingStats};
 pub use recorder::{
-    InputRoutingPreset, RecorderError, RecorderState, TrackInputSource, TransportState,
+    InputRoutingPreset, RecorderError, RecorderState, ScrubDirection, TrackInputSource,
+    TransportState,
 };
 pub use recording::{
     ADMIN_COMMIT_ORDER, AdminWrite, LocateEdit, RecordingCapture, RecordingCommit,
     RecordingSession, SharedRecordingSink, SongCaptureSink,
+};
+pub use reverse::{
+    ReverseError, reverse_edit_range, reverse_samples, reverse_track_wamples, validated_range,
 };
 pub use sector::{SECTOR_SIZE, SectorSource};
 pub use smart::{SMART_IMAGE_SIGNATURE, SmartHeader, SmartSectorSource};

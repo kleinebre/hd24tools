@@ -114,6 +114,12 @@ impl Timecode {
         }
     }
 
+    /// Convert a time address to a non-drop frame count.
+    pub const fn to_frame_number(self, frame_rate: FrameRate) -> u64 {
+        let seconds = self.hours as u64 * 3600 + self.minutes as u64 * 60 + self.seconds as u64;
+        seconds * frame_rate.per_second() as u64 + self.frames as u64
+    }
+
     fn is_valid(&self) -> bool {
         self.hours <= 23 && self.minutes <= 59 && self.seconds <= 59 && self.frames <= 29
     }
@@ -231,7 +237,7 @@ pub fn bit_at_sample(
     frame_rate: FrameRate,
 ) -> Result<u8, SmpteError> {
     let position = sample_position(sample, sample_rate, frame_rate)?;
-    Ok(frame_at_position(position, frame_rate).bits[position.bit])
+    Ok(frame_at_position(position, frame_rate, 0).bits[position.bit])
 }
 
 /// Return the biphase mark level at an audio sample.
@@ -245,16 +251,21 @@ pub fn level_at_sample(
     frame_rate: FrameRate,
 ) -> Result<bool, SmpteError> {
     let position = sample_position(sample, sample_rate, frame_rate)?;
-    Ok(unchecked_level(position, frame_rate))
+    Ok(unchecked_level(position, frame_rate, 0))
 }
 
-fn frame_at_position(position: SamplePosition, frame_rate: FrameRate) -> LtcFrame {
-    let timecode = Timecode::from_frame_number(position.frame, frame_rate);
+fn frame_at_position(
+    position: SamplePosition,
+    frame_rate: FrameRate,
+    start_frame: u64,
+) -> LtcFrame {
+    let frame_number = start_frame.wrapping_add(position.frame);
+    let timecode = Timecode::from_frame_number(frame_number, frame_rate);
     build_frame(timecode, frame_rate, [0; 8])
 }
 
-fn unchecked_level(position: SamplePosition, frame_rate: FrameRate) -> bool {
-    let frame = frame_at_position(position, frame_rate);
+fn unchecked_level(position: SamplePosition, frame_rate: FrameRate, start_frame: u64) -> bool {
+    let frame = frame_at_position(position, frame_rate, start_frame);
     let bit = frame.bits[position.bit];
     let ones_before = frame.bits[..position.bit]
         .iter()
@@ -275,18 +286,32 @@ pub const fn sample_value(level: bool) -> i32 {
 pub struct LtcGenerator {
     sample_rate: u32,
     frame_rate: FrameRate,
+    start_frame: u64,
     next_sample: u64,
 }
 
 impl LtcGenerator {
-    /// Create a generator with all user-data groups set to zero.
+    /// Create a generator starting at 00:00:00:00 with all user bits zero.
     pub fn new(sample_rate: u32, frame_rate: FrameRate) -> Result<Self, SmpteError> {
         sample_position(0, sample_rate, frame_rate)?;
         Ok(Self {
             sample_rate,
             frame_rate,
+            start_frame: 0,
             next_sample: 0,
         })
+    }
+
+    /// Create a generator whose first frame is the supplied time address.
+    pub fn with_start_timecode(
+        sample_rate: u32,
+        frame_rate: FrameRate,
+        start: Timecode,
+    ) -> Result<Self, SmpteError> {
+        LtcFrame::from_timecode(start, frame_rate)?;
+        let mut generator = Self::new(sample_rate, frame_rate)?;
+        generator.start_frame = start.to_frame_number(frame_rate);
+        Ok(generator)
     }
 }
 
@@ -297,7 +322,11 @@ impl Iterator for LtcGenerator {
         let sample = self.next_sample;
         self.next_sample = self.next_sample.wrapping_add(1);
         let position = unchecked_position(sample, self.sample_rate, self.frame_rate);
-        Some(sample_value(unchecked_level(position, self.frame_rate)))
+        Some(sample_value(unchecked_level(
+            position,
+            self.frame_rate,
+            self.start_frame,
+        )))
     }
 }
 

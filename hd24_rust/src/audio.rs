@@ -569,6 +569,7 @@ impl SongAudio {
             });
         }
 
+        output.clear();
         let mut wample = start_wample;
         let mut remaining = count;
         while remaining > 0 {
@@ -607,9 +608,16 @@ impl SongAudio {
         let region = block.get(track_offset..track_offset + track_bytes).ok_or(
             AudioError::InvalidGeometry("audio block buffer is too small"),
         )?;
-        output.resize(byte_count, 0);
+        let base = output.len();
+        output.resize(base + byte_count, 0);
         if self.chanmult == 1 {
-            output.copy_from_slice(region.get(start..start + byte_count).ok_or(
+            let target =
+                output
+                    .get_mut(base..base + byte_count)
+                    .ok_or(AudioError::InvalidGeometry(
+                        "sample range exceeds the track region",
+                    ))?;
+            target.copy_from_slice(region.get(start..start + byte_count).ok_or(
                 AudioError::InvalidGeometry("audio block buffer is too small"),
             )?);
             return Ok(());
@@ -619,7 +627,7 @@ impl SongAudio {
         for index in 0..take as usize {
             let even_start = (within as usize + index) * self.bytes_per_sample;
             let odd_start = half + even_start;
-            let target = index * 2 * self.bytes_per_sample;
+            let target = base + index * 2 * self.bytes_per_sample;
             let width = self.bytes_per_sample;
             let even =
                 region

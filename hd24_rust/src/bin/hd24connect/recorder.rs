@@ -6,7 +6,7 @@ use super::*;
 use hd24_rust::required_capture_bytes_per_second;
 use hd24_rust::{
     InputRoutingPreset, LOCATE_LOOP_END, LOCATE_LOOP_START, LOCATE_POINT_COUNT, LOCATE_PUNCH_IN,
-    LOCATE_PUNCH_OUT, RecorderError, RecorderState, TransportState,
+    LOCATE_PUNCH_OUT, RecorderError, RecorderState, ScrubDirection, TransportState,
 };
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
@@ -22,6 +22,9 @@ pub enum HeldButton {
     SetLocate,
     Record,
     Play,
+    Stop,
+    Rewind,
+    FastForward,
 }
 
 static HELD_BUTTON: OnceLock<Mutex<HeldButton>> = OnceLock::new();
@@ -334,7 +337,7 @@ pub fn toggle_hold(button: HeldButton) {
     set_held_button(button);
 }
 
-fn set_pressed_button(button: HeldButton) {
+pub fn set_pressed_button(button: HeldButton) {
     store_pressed(button);
     refresh();
 }
@@ -405,6 +408,9 @@ pub fn play_button_press() {
             set_pressed_button(HeldButton::Play);
             return;
         }
+        HeldButton::Stop => {
+            set_held_button(HeldButton::None);
+        }
         _ => {}
     }
     let recording = recorder().recording;
@@ -453,6 +459,11 @@ pub fn locate_point(index: usize) -> Option<u32> {
 pub fn apply_state(state: RecorderState) {
     *recorder() = state;
     refresh();
+}
+
+#[cfg(test)]
+pub fn replace_state_without_refresh(state: RecorderState) {
+    *recorder() = state;
 }
 
 /// Re-apply the operator's persistent settings after song metadata was reloaded.
@@ -566,6 +577,7 @@ pub fn refresh() {
         TransportState::Stopped => "STOP",
         TransportState::Playing => "PLAY",
         TransportState::Paused => "PAUSE",
+        TransportState::Scrubbing => "SCRUB",
     };
     set_output("recorder_transport", transport);
     set_output("recorder_position", &state.position_wample.to_string());
@@ -604,6 +616,7 @@ pub fn set_song_with_locate_points(
     let mut state = recorder();
     state.sample_rate = sample_rate.max(1);
     state.set_logical_channels(tracks as usize);
+    state.clear_track_selection();
     reset_arm_history();
     state.set_song_length(wamples);
     state.stop();
@@ -660,6 +673,7 @@ pub fn clear_song() {
     let mut state = recorder();
     state.sample_rate = 48_000;
     state.set_logical_channels(0);
+    state.clear_track_selection();
     reset_arm_history();
     state.set_song_length(0);
     state.seek(0);
@@ -688,9 +702,82 @@ pub fn pause() {
 
 /// Stop playback.
 pub fn stop() {
-    set_held_button(HeldButton::None);
     recorder().stop();
     refresh();
+}
+
+/// Left mouse press on the STOP transport button.
+///
+/// When STOP is latched (right-clicked) this releases the latch; otherwise it
+/// performs a normal stop.
+pub fn stop_button_press() {
+    set_pressed_button(HeldButton::Stop);
+    if held_button() == HeldButton::Stop {
+        set_held_button(HeldButton::None);
+        refresh();
+        return;
+    }
+    send_command(Command::Recorder(RecorderCommand::Stop));
+}
+
+/// Left mouse release on the STOP transport button.
+pub fn stop_button_release() {
+    if pressed_button() == HeldButton::Stop {
+        set_pressed_button(HeldButton::None);
+        refresh();
+    }
+}
+
+/// Right mouse press on the STOP transport button: stop and latch STOP so a
+/// following REW/FFWD press scrubs instead of jumping five seconds.
+pub fn stop_button_right_press() {
+    if held_button() == HeldButton::Stop {
+        set_held_button(HeldButton::None);
+        refresh();
+        return;
+    }
+    set_pressed_button(HeldButton::None);
+    send_command(Command::Recorder(RecorderCommand::StopLatch));
+}
+
+/// Left mouse press on the REW transport button.
+pub fn rewind_button_press() {
+    if held_button() == HeldButton::Stop {
+        set_pressed_button(HeldButton::Rewind);
+        send_command(Command::Recorder(RecorderCommand::ScrubStart(
+            ScrubDirection::Backward,
+        )));
+        return;
+    }
+    send_command(Command::Recorder(RecorderCommand::Rewind));
+}
+
+/// Left mouse release on the REW transport button.
+pub fn rewind_button_release() {
+    if pressed_button() == HeldButton::Rewind {
+        set_pressed_button(HeldButton::None);
+        send_command(Command::Recorder(RecorderCommand::ScrubStop));
+    }
+}
+
+/// Left mouse press on the FFWD transport button.
+pub fn fast_forward_button_press() {
+    if held_button() == HeldButton::Stop {
+        set_pressed_button(HeldButton::FastForward);
+        send_command(Command::Recorder(RecorderCommand::ScrubStart(
+            ScrubDirection::Forward,
+        )));
+        return;
+    }
+    send_command(Command::Recorder(RecorderCommand::FastForward));
+}
+
+/// Left mouse release on the FFWD transport button.
+pub fn fast_forward_button_release() {
+    if pressed_button() == HeldButton::FastForward {
+        set_pressed_button(HeldButton::None);
+        send_command(Command::Recorder(RecorderCommand::ScrubStop));
+    }
 }
 
 /// Move the playhead.
@@ -782,6 +869,19 @@ pub fn all_channels_armed() -> bool {
     recorder().all_channels_armed()
 }
 
+pub fn toggle_track_selected(track: usize) -> Result<bool, RecorderError> {
+    let mut state = recorder();
+    let selected = state.toggle_track_selected(track)?;
+    drop(state);
+    refresh();
+    Ok(selected)
+}
+
+pub fn clear_track_selection() {
+    recorder().clear_track_selection();
+    refresh();
+}
+
 pub fn set_all_armed(armed: bool) {
     let last = {
         let state = recorder();
@@ -871,6 +971,7 @@ pub fn transport_label() -> String {
         TransportState::Stopped => "STOP".to_owned(),
         TransportState::Playing => "PLAY".to_owned(),
         TransportState::Paused => "PAUSE".to_owned(),
+        TransportState::Scrubbing => "SCRUB".to_owned(),
     }
 }
 

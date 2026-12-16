@@ -19,6 +19,36 @@ pub enum TransportState {
     Playing,
     /// Playback is paused.
     Paused,
+    /// Playback is scrubbing at a variable rate (STOP + REW/FFWD).
+    Scrubbing,
+}
+
+/// Direction of a stop+REW/FFWD scrub.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScrubDirection {
+    /// Scrub towards the end of the song.
+    Forward,
+    /// Scrub towards the start of the song.
+    Backward,
+}
+
+impl ScrubDirection {
+    /// Unit direction applied to the playhead each frame.
+    pub fn sign(self) -> f64 {
+        match self {
+            Self::Forward => 1.0,
+            Self::Backward => -1.0,
+        }
+    }
+
+    /// The direction produced by a REW/FFWD button press.
+    pub fn from_forward(forward: bool) -> Self {
+        if forward {
+            Self::Forward
+        } else {
+            Self::Backward
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -93,6 +123,7 @@ pub enum RecorderError {
         end: u32,
     },
     RecordingUnavailable,
+    TrackSelectionUnavailable,
     /// Measured drive throughput cannot sustain the capture rate.
     DriveTooSlow {
         measured_bytes_per_second: u64,
@@ -108,6 +139,12 @@ impl fmt::Display for RecorderError {
                 write!(formatter, "invalid loop range: {start}..{end}")
             }
             Self::RecordingUnavailable => write!(formatter, "recording is unavailable"),
+            Self::TrackSelectionUnavailable => {
+                write!(
+                    formatter,
+                    "track selection is unavailable while playing or recording"
+                )
+            }
             Self::DriveTooSlow {
                 measured_bytes_per_second,
                 required_bytes_per_second,
@@ -164,6 +201,8 @@ pub struct RecorderState {
     pub armed: Vec<bool>,
     /// Zero-based selected track.
     pub selected_track: usize,
+    /// Per-track meter selection flags.
+    pub track_selected: Vec<bool>,
 }
 
 impl RecorderState {
@@ -200,6 +239,7 @@ impl RecorderState {
             logical_channels: tracks,
             armed: vec![false; tracks],
             selected_track: 0,
+            track_selected: vec![false; tracks],
         }
     }
 
@@ -227,6 +267,24 @@ impl RecorderState {
         self.recording = false;
         self.record_ready = false;
         self.auto_engaged = false;
+    }
+
+    /// Enter the scrub transport state (STOP held while REW/FFWD is held).
+    pub fn scrub_start(&mut self) {
+        self.transport = TransportState::Scrubbing;
+        self.recording = false;
+    }
+
+    /// Leave the scrub transport state without clearing any other flags.
+    pub fn scrub_stop(&mut self) {
+        if self.transport == TransportState::Scrubbing {
+            self.transport = TransportState::Stopped;
+        }
+    }
+
+    /// Whether the transport is currently scrubbing.
+    pub fn is_scrubbing(&self) -> bool {
+        self.transport == TransportState::Scrubbing
     }
 
     /// Move the playhead, clamped to the selected song.
@@ -291,6 +349,7 @@ impl RecorderState {
         let channels = channels.min(self.armed.len());
         self.logical_channels = channels;
         self.armed.fill(false);
+        self.track_selected.fill(false);
         if self.selected_track >= channels {
             self.selected_track = 0;
         }
@@ -322,6 +381,8 @@ impl RecorderState {
         self.logical_channels = other.logical_channels.min(armed_count);
         self.armed = other.armed.clone();
         self.armed.resize(armed_count, false);
+        self.track_selected = other.track_selected.clone();
+        self.track_selected.resize(armed_count, false);
         self.selected_track = other.selected_track.min(self.armed.len().saturating_sub(1));
         self.loop_enabled = other.loop_enabled;
         self.loop_start = other.loop_start.min(self.song_wamples);
@@ -352,6 +413,8 @@ impl RecorderState {
         let arm_count = self.armed.len().max(previous.armed.len());
         self.armed.clone_from(&previous.armed);
         self.armed.resize(arm_count, false);
+        self.track_selected.clone_from(&previous.track_selected);
+        self.track_selected.resize(arm_count, false);
         self.logical_channels = previous.logical_channels.min(self.armed.len());
         self.selected_track = previous
             .selected_track
@@ -705,6 +768,32 @@ impl RecorderState {
         }
         self.selected_track = track;
         Ok(())
+    }
+
+    /// Toggle one track's meter selection.
+    pub fn toggle_track_selected(&mut self, track: usize) -> Result<bool, RecorderError> {
+        if self.transport != TransportState::Stopped || self.recording {
+            return Err(RecorderError::TrackSelectionUnavailable);
+        }
+        if track >= self.track_selected.len() {
+            return Err(RecorderError::InvalidTrack(track));
+        }
+        let selected = self
+            .track_selected
+            .get_mut(track)
+            .ok_or(RecorderError::InvalidTrack(track))?;
+        *selected = !*selected;
+        Ok(*selected)
+    }
+
+    /// Return one track's meter selection.
+    pub fn is_track_selected(&self, track: usize) -> bool {
+        self.track_selected.get(track).copied().unwrap_or(false)
+    }
+
+    /// Clear all meter selections.
+    pub fn clear_track_selection(&mut self) {
+        self.track_selected.fill(false);
     }
 
     /// Return whether any track is armed.

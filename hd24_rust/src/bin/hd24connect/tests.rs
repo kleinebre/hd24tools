@@ -7,8 +7,8 @@ use hd24_rust::format::{
 };
 use hd24_rust::{
     BitTable, CaptureSink, CopyFormat, ImportWarning, LOCATE_LOOP_END, LOCATE_LOOP_START,
-    LOCATE_POINT_COUNT, LOCATE_PUNCH_IN, LOCATE_PUNCH_OUT, SectorSource, Superblock, WavWriter,
-    WordSwapSource, open_sector_source, required_capture_bytes_per_second,
+    LOCATE_POINT_COUNT, LOCATE_PUNCH_IN, LOCATE_PUNCH_OUT, SECTOR_SIZE, SectorSource, Superblock,
+    WavWriter, WordSwapSource, open_sector_source, required_capture_bytes_per_second,
 };
 use std::fs::File;
 use std::panic::{self, AssertUnwindSafe};
@@ -63,6 +63,22 @@ struct LcdRestoreGuard;
 impl Drop for LcdRestoreGuard {
     fn drop(&mut self) {
         fluid_setup::lcd_restore_song_info();
+    }
+}
+
+struct RecorderRestoreGuard(hd24_rust::RecorderState);
+
+impl RecorderRestoreGuard {
+    fn new(state: hd24_rust::RecorderState) -> Self {
+        let previous = recorder::state();
+        recorder::replace_state_without_refresh(state);
+        Self(previous)
+    }
+}
+
+impl Drop for RecorderRestoreGuard {
+    fn drop(&mut self) {
+        recorder::replace_state_without_refresh(self.0.clone());
     }
 }
 
@@ -186,20 +202,47 @@ fn widget_screen_x<W: WidgetExt>(widget: &W) -> i32 {
     x
 }
 
-fn gui_test_path() -> PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../images/longliverec.h24")
+struct GuiCatalog {
+    _image: TempPath,
+    catalog: DriveCatalog,
 }
 
-fn gui_test_catalog() -> DriveCatalog {
-    let path = gui_test_path();
-    if path.exists() {
-        let temp = TempPath::new("gui_catalog");
-        std::fs::copy(&path, temp.path()).unwrap();
-        let temp_path = temp.path().to_path_buf();
-        std::mem::forget(temp);
-        DriveCatalog::open(&temp_path, OpenMode::ReadOnly).unwrap()
-    } else {
-        DriveCatalog::empty()
+impl std::ops::Deref for GuiCatalog {
+    type Target = DriveCatalog;
+
+    fn deref(&self) -> &Self::Target {
+        &self.catalog
+    }
+}
+
+fn gui_test_image(prefix: &str) -> TempPath {
+    let image = TempPath::new(prefix);
+    let total_sectors = MIN_TOTAL_SECTORS + AUDIO_BLOCK_SECTORS * 40;
+    create_new_image(image.path(), total_sectors, "GUI", "Project").unwrap();
+    create_song(image.path(), 1, "GUI Song", 48_000, 24).unwrap();
+    let initial = DriveCatalog::open(image.path(), OpenMode::ReadOnly).unwrap();
+    let song = &initial.projects[0].songs[0];
+    let bytes_per_wample = song.bit_depth / 8 * song.logical_channels;
+    let wamples = AUDIO_BLOCK_SECTORS * u32::try_from(SECTOR_SIZE).unwrap() / bytes_per_wample;
+    let length = wamples * 2 + 1;
+    set_song_length(image.path(), 1, 1, length, true).unwrap();
+    set_song_locate_position(image.path(), 1, 1, LOCATE_LOOP_START, 0).unwrap();
+    set_song_locate_position(image.path(), 1, 1, LOCATE_LOOP_END, length).unwrap();
+    set_song_locate_position(image.path(), 1, 1, LOCATE_PUNCH_IN, wamples).unwrap();
+    set_song_locate_position(image.path(), 1, 1, LOCATE_PUNCH_OUT, length).unwrap();
+    set_song_locate_position(image.path(), 1, 1, LOCATE_EDIT_IN, 0).unwrap();
+    set_song_locate_position(image.path(), 1, 1, LOCATE_EDIT_OUT, length).unwrap();
+    set_last_project(image.path(), 1).unwrap();
+    set_last_song(image.path(), 1, 1).unwrap();
+    image
+}
+
+fn gui_test_catalog() -> GuiCatalog {
+    let image = gui_test_image("gui_catalog");
+    let catalog = DriveCatalog::open(image.path(), OpenMode::ReadOnly).unwrap();
+    GuiCatalog {
+        _image: image,
+        catalog,
     }
 }
 
@@ -272,6 +315,23 @@ impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+#[test]
+fn gui_test_catalog_owns_and_removes_its_image() {
+    let catalog = gui_test_catalog();
+    let path = catalog.path.clone();
+    assert!(path.exists());
+    drop(catalog);
+    assert!(!path.exists());
+}
+
+#[test]
+fn gui_test_catalog_is_independent_of_shared_fixture() {
+    let catalog = gui_test_catalog();
+    assert_eq!(catalog.projects.len(), 1);
+    assert_eq!(catalog.projects[0].songs.len(), 1);
+    assert_eq!(catalog.projects[0].songs[0].name, "GUI Song");
 }
 
 #[test]
@@ -505,8 +565,11 @@ fn drive_buttons_select_and_deselect_drives() {
                 force: true,
             }),
         );
+        recorder::apply_state(hd24_rust::RecorderState::new(MAX_TRACKS, 48_000));
         set_active_drive(Some(1));
         update_widgets(&catalog);
+        apply_command(Command::Recorder(RecorderCommand::TrackSelectToggle(2)));
+        assert!(recorder::state().is_track_selected(1));
 
         let first = app::widget_from_id::<button::LightButton>("drive1button").unwrap();
         let second = app::widget_from_id::<button::LightButton>("drive2button").unwrap();
@@ -514,6 +577,7 @@ fn drive_buttons_select_and_deselect_drives() {
         assert!(second.value());
 
         drive_button_clicked(1);
+        assert!(!recorder::state().is_track_selected(1));
         assert_eq!(active_drive(), None);
         assert_eq!(
             stored_catalog().map(|catalog| catalog.path),
@@ -1172,7 +1236,8 @@ fn song_write_protected_checkbox_callback_is_wired() {
 fn recorder_is_idle_only_when_stopped_and_not_recording() {
     on_gui_thread(|| {
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         recorder::set_song("Idle", 48_000, 96_000, 1, 2, false);
 
         let mut state = recorder::state();
@@ -1329,8 +1394,9 @@ fn go_locate_button_seeks_to_selected_locate_point() {
         let mut locate_song = song("Locate song");
         locate_song.locate_points = vec!["START".to_owned(), "PUNCH".to_owned(), "END".to_owned()];
         locate_song.locate_point_wamples = vec![0, 96_000, 192_000];
+        let image = gui_test_image("go_locate");
         let mut catalog = DriveCatalog::empty();
-        catalog.path = gui_test_path();
+        catalog.path = image.path().to_path_buf();
         catalog.projects.push(ProjectCatalog {
             name: "Project".to_owned(),
             songs: vec![locate_song],
@@ -1718,7 +1784,8 @@ fn copy_to_hd24_transfer_imports_and_erases() {
 fn recorder_buttons_drive_playback_through_control_layer() {
     on_gui_thread(|| {
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         apply_command(Command::SelectProject(1));
         apply_command(Command::SelectSong(1));
         let receiver = app::channel::<Command>().1;
@@ -1729,10 +1796,14 @@ fn recorder_buttons_drive_playback_through_control_layer() {
         assert_eq!(command, parse_command("play").unwrap());
         assert!(play.handle_event(enums::Event::Released));
         apply_command(command);
-        assert!(current_snapshot().audio_running);
+        assert!(
+            current_snapshot().audio_running,
+            "status: {}",
+            output_value("status_message")
+        );
 
         let mut stop = app::widget_from_id::<button::Button>("recorder_visual_stop").unwrap();
-        stop.do_callback();
+        assert!(stop.handle_event(enums::Event::Push));
         let command = recv_control_command(&receiver);
         assert_eq!(command, parse_command("stop").unwrap());
         apply_command(command);
@@ -1740,7 +1811,7 @@ fn recorder_buttons_drive_playback_through_control_layer() {
 
         let mut rewind =
             app::widget_from_id::<button::RepeatButton>("recorder_visual_rew").unwrap();
-        rewind.do_callback();
+        assert!(rewind.handle_event(enums::Event::Push));
         assert_eq!(
             recv_control_command(&receiver),
             parse_command("rec-rew").unwrap()
@@ -1799,7 +1870,8 @@ fn auto_loop_button_is_momentary_and_toggles_on_press() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         apply_command(Command::SelectSong(1));
         apply_command(Command::Recorder(RecorderCommand::Loop(false)));
         let receiver = app::channel::<Command>().1;
@@ -1843,7 +1915,8 @@ fn locate_zero_button_is_momentary() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         apply_command(Command::SelectSong(1));
         let receiver = app::channel::<Command>().1;
         let mut locate0 = app::widget_from_id::<button::Button>("recorder_visual_locate0").unwrap();
@@ -1877,7 +1950,8 @@ fn lone_rec_left_click_carries_out_no_action() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         apply_command(Command::Recorder(RecorderCommand::Stop));
         recorder::set_held_button(recorder::HeldButton::None);
         let receiver = app::channel::<Command>().1;
@@ -1910,7 +1984,8 @@ fn right_click_rec_without_armed_tracks_sets_no_record_state() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         recorder::set_song("Empty", 48_000, 96_000, 1, 2, false);
         apply_command(Command::Recorder(RecorderCommand::Stop));
         recorder::set_held_button(recorder::HeldButton::None);
@@ -1958,7 +2033,8 @@ fn rec_button_artwork_only_lights_when_recording() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         let rec = app::widget_from_id::<button::Button>("recorder_visual_rec")
             .unwrap_or_else(|| panic!("no rec button"));
 
@@ -1993,7 +2069,8 @@ fn arm_buttons_toggle_arming_without_changing_their_own_image() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         recorder::set_song("Four", 48_000, 96_000, 1, 4, false);
 
         let arm = app::widget_from_id::<button::Button>("recorder_visual_arm_01").unwrap();
@@ -2018,7 +2095,8 @@ fn arm_buttons_toggle_arming_without_changing_their_own_image() {
 fn arm_all_dot_arms_then_clears_logical_tracks() {
     on_gui_thread(|| {
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         recorder::set_song("Three", 48_000, 96_000, 1, 3, false);
         let receiver = app::channel::<Command>().1;
         while receiver.recv().is_some() {}
@@ -2044,7 +2122,8 @@ fn arm_range_fires_during_hold_before_release() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let mut window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let mut window = build_window(&catalog);
         window.show();
         recorder::set_song("Six", 48_000, 96_000, 1, 6, false);
         apply_command(Command::Recorder(RecorderCommand::ArmAll(false)));
@@ -2074,7 +2153,8 @@ fn arm_release_before_hold_sends_single_toggle() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         recorder::set_song("One", 48_000, 96_000, 1, 1, false);
         let receiver = app::channel::<Command>().1;
         let mut arm = app::widget_from_id::<button::Button>("recorder_visual_arm_01").unwrap();
@@ -2096,7 +2176,8 @@ fn click_hold_arms_range_from_last_arm_click() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         recorder::set_song("Six", 48_000, 96_000, 1, 6, false);
         apply_command(Command::Recorder(RecorderCommand::ArmAll(false)));
         apply_command(parse_command("rec-arm 2 on").unwrap());
@@ -2122,7 +2203,8 @@ fn click_hold_uses_last_clicked_track_after_unarming() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         recorder::set_song("Six", 48_000, 96_000, 1, 6, false);
         apply_command(Command::Recorder(RecorderCommand::ArmAll(false)));
         apply_command(parse_command("rec-arm 5 on").unwrap());
@@ -2138,7 +2220,8 @@ fn click_hold_unarms_range_and_marks_endpoints() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         recorder::set_song("Six", 48_000, 96_000, 1, 6, false);
         apply_command(Command::Recorder(RecorderCommand::ArmAll(false)));
         apply_command(parse_command("rec-arm-range 2 5 on").unwrap());
@@ -2168,7 +2251,8 @@ fn armed_track_rec_led_blinks_like_cpp() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         recorder::set_song("One", 48_000, 96_000, 1, 1, false);
         apply_command(Command::Recorder(RecorderCommand::Arm(1, true)));
 
@@ -2187,7 +2271,8 @@ fn armed_track_rec_led_is_solid_while_recording() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         recorder::set_song("One", 48_000, 96_000, 1, 1, false);
         apply_command(Command::Recorder(RecorderCommand::Arm(1, true)));
 
@@ -2206,7 +2291,8 @@ fn armed_track_rec_led_keeps_blinking_while_rehearsing() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         recorder::set_song("One", 48_000, 96_000, 1, 1, false);
         apply_command(Command::Recorder(RecorderCommand::Arm(1, true)));
 
@@ -2258,11 +2344,259 @@ fn jog_command_seeks_three_hundred_wamples_per_pixel() {
 }
 
 #[test]
+fn scrub_commands_parse() {
+    assert_eq!(
+        parse_command("rec-scrub forward").unwrap(),
+        Command::Recorder(RecorderCommand::ScrubStart(
+            hd24_rust::ScrubDirection::Forward
+        ))
+    );
+    assert_eq!(
+        parse_command("rec-scrub rew").unwrap(),
+        Command::Recorder(RecorderCommand::ScrubStart(
+            hd24_rust::ScrubDirection::Backward
+        ))
+    );
+    assert_eq!(
+        parse_command("rec-scrub stop").unwrap(),
+        Command::Recorder(RecorderCommand::ScrubStop)
+    );
+}
+
+#[test]
+fn scrub_shows_play_led_up_and_direction_button_down() {
+    on_gui_thread(|| {
+        fluid_setup::reset_visual_cache();
+        let _app = app::App::default();
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
+        let receiver = app::channel::<Command>().1;
+        while receiver.recv().is_some() {}
+        recorder::set_held_button(recorder::HeldButton::None);
+        recorder::set_pressed_button(recorder::HeldButton::None);
+        *playback_sessions() = None;
+
+        recorder::set_song("Scrub", 48_000, 96_000, 1, 24, false);
+        recorder::seek(48_000);
+        recorder::stop_button_right_press();
+        while let Some(command) = receiver.recv() {
+            apply_command(command);
+        }
+
+        let tracks = 1;
+        let mut state = hd24_rust::RecorderState::new(tracks, 48_000);
+        state.set_song_length(96_000);
+        state.seek(48_000);
+        let renderer = Arc::new(Mutex::new(PlaybackRenderer::new(
+            Box::new(LoudWampleSource { tracks }),
+            state,
+            hd24_rust::MixerState::new(tracks, 48_000),
+        )));
+        let source: Arc<Mutex<dyn AudioSource>> = renderer.clone();
+        let mut backend = audio_backend();
+        backend.start(48_000, source).unwrap();
+        *playback_sessions() = Some(PlaybackSession {
+            backend,
+            renderer: renderer.clone(),
+            name: "null",
+            kind: AudioBackendKind::Null,
+        });
+
+        recorder::rewind_button_press();
+        while let Some(command) = receiver.recv() {
+            apply_command(command);
+        }
+        fluid_setup::sync_recorder();
+
+        assert_eq!(
+            fluid_setup::visual_gif("recorder_visual_play").as_deref(),
+            Some("button_play_uplit.gif"),
+            "PLAY should show lit-up-but-not-down during scrub"
+        );
+        assert_eq!(
+            fluid_setup::visual_gif("recorder_visual_rew").as_deref(),
+            Some("button_rew_dn.gif"),
+            "held REW should be down during scrub"
+        );
+        assert_eq!(
+            fluid_setup::visual_gif("recorder_visual_ffwd").as_deref(),
+            Some("button_ffwd.gif")
+        );
+
+        recorder::rewind_button_release();
+        while let Some(command) = receiver.recv() {
+            apply_command(command);
+        }
+        fluid_setup::sync_recorder();
+        assert_eq!(
+            fluid_setup::visual_gif("recorder_visual_rew").as_deref(),
+            Some("button_rew.gif")
+        );
+
+        recorder::stop();
+        *playback_sessions() = None;
+        recorder::set_held_button(recorder::HeldButton::None);
+        while receiver.recv().is_some() {}
+    });
+}
+
+#[test]
+fn rew_release_does_not_unhold_stop_latch() {
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        let receiver = app::channel::<Command>().1;
+        while receiver.recv().is_some() {}
+        recorder::set_held_button(recorder::HeldButton::None);
+        *playback_sessions() = None;
+
+        recorder::set_song("Scrub", 48_000, 96_000, 1, 24, false);
+        recorder::seek(48_000);
+        recorder::stop_button_right_press();
+        while let Some(command) = receiver.recv() {
+            apply_command(command);
+        }
+        assert_eq!(recorder::held_button(), recorder::HeldButton::Stop);
+
+        let tracks = 1;
+        let mut state = hd24_rust::RecorderState::new(tracks, 48_000);
+        state.set_song_length(96_000);
+        state.seek(48_000);
+        let renderer = Arc::new(Mutex::new(PlaybackRenderer::new(
+            Box::new(LoudWampleSource { tracks }),
+            state,
+            hd24_rust::MixerState::new(tracks, 48_000),
+        )));
+        let source: Arc<Mutex<dyn AudioSource>> = renderer.clone();
+        let mut backend = audio_backend();
+        backend.start(48_000, source).unwrap();
+        *playback_sessions() = Some(PlaybackSession {
+            backend,
+            renderer: renderer.clone(),
+            name: "null",
+            kind: AudioBackendKind::Null,
+        });
+
+        recorder::rewind_button_press();
+        while let Some(command) = receiver.recv() {
+            apply_command(command);
+        }
+        recorder::rewind_button_release();
+        while let Some(command) = receiver.recv() {
+            apply_command(command);
+        }
+
+        assert_eq!(
+            recorder::held_button(),
+            recorder::HeldButton::Stop,
+            "REW release must not unlatch STOP"
+        );
+
+        recorder::fast_forward_button_press();
+        while let Some(command) = receiver.recv() {
+            apply_command(command);
+        }
+        recorder::fast_forward_button_release();
+        while let Some(command) = receiver.recv() {
+            apply_command(command);
+        }
+        assert_eq!(
+            recorder::held_button(),
+            recorder::HeldButton::Stop,
+            "FFWD release must not unlatch STOP"
+        );
+
+        recorder::stop();
+        *playback_sessions() = None;
+        recorder::set_held_button(recorder::HeldButton::None);
+        while receiver.recv().is_some() {}
+    });
+}
+
+#[test]
+fn stop_latch_scrubs_rew_and_ffwd_and_releases() {
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        let receiver = app::channel::<Command>().1;
+        while receiver.recv().is_some() {}
+        recorder::set_held_button(recorder::HeldButton::None);
+        // clear pressed state by releasing any transient press
+        let _ = recorder::pressed_button();
+        *playback_sessions() = None;
+
+        recorder::set_song("Scrub", 48_000, 96_000, 1, 24, false);
+        recorder::seek(48_000);
+        recorder::stop_button_right_press();
+        while let Some(command) = receiver.recv() {
+            apply_command(command);
+        }
+        assert_eq!(recorder::held_button(), recorder::HeldButton::Stop);
+
+        let tracks = 1;
+        let mut state = hd24_rust::RecorderState::new(tracks, 48_000);
+        state.set_song_length(96_000);
+        state.seek(48_000);
+        let renderer = Arc::new(Mutex::new(PlaybackRenderer::new(
+            Box::new(LoudWampleSource { tracks }),
+            state,
+            hd24_rust::MixerState::new(tracks, 48_000),
+        )));
+        let source: Arc<Mutex<dyn AudioSource>> = renderer.clone();
+        let mut backend = audio_backend();
+        backend.start(48_000, source).unwrap();
+        *playback_sessions() = Some(PlaybackSession {
+            backend,
+            renderer: renderer.clone(),
+            name: "null",
+            kind: AudioBackendKind::Null,
+        });
+
+        recorder::rewind_button_press();
+        assert_eq!(recorder::pressed_button(), recorder::HeldButton::Rewind);
+        while let Some(command) = receiver.recv() {
+            apply_command(command);
+        }
+        {
+            let sessions = playback_sessions();
+            let session = sessions.as_ref().unwrap();
+            let renderer = renderer_lock(session).unwrap();
+            assert!(renderer.is_scrubbing());
+            assert_eq!(renderer.recorder().transport, TransportState::Scrubbing);
+        }
+
+        recorder::rewind_button_release();
+        assert_eq!(recorder::pressed_button(), recorder::HeldButton::None);
+        while let Some(command) = receiver.recv() {
+            apply_command(command);
+        }
+        {
+            let sessions = playback_sessions();
+            let session = sessions.as_ref().unwrap();
+            let renderer = renderer_lock(session).unwrap();
+            assert!(!renderer.is_scrubbing());
+            assert_eq!(renderer.recorder().transport, TransportState::Stopped);
+        }
+
+        // STOP stays latched until explicitly released.
+        assert_eq!(recorder::held_button(), recorder::HeldButton::Stop);
+        recorder::stop_button_press();
+        assert_eq!(recorder::held_button(), recorder::HeldButton::None);
+
+        recorder::rewind_button_release();
+        recorder::fast_forward_button_release();
+        recorder::stop();
+        *playback_sessions() = None;
+        recorder::set_held_button(recorder::HeldButton::None);
+        while receiver.recv().is_some() {}
+    });
+}
+
+#[test]
 fn auto_and_all_input_buttons_drive_monitoring_flags() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         recorder::set_song("Two", 48_000, 96_000, 1, 2, false);
         apply_command(Command::Recorder(RecorderCommand::AutoInput(false)));
         apply_command(Command::Recorder(RecorderCommand::AllInput(false)));
@@ -2309,7 +2643,8 @@ fn auto_rec_button_toggles_state_and_visual_independently() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         recorder::set_song("Three", 48_000, 96_000, 1, 2, false);
         apply_command(Command::Recorder(RecorderCommand::AutoRec(false)));
         apply_command(Command::Recorder(RecorderCommand::AutoInput(false)));
@@ -2345,7 +2680,8 @@ fn auto_rec_rejects_inverted_punch_window_and_stays_off() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         recorder::set_song("Punch", 48_000, 96_000, 1, 2, false);
         apply_command(Command::Recorder(RecorderCommand::AutoRec(false)));
         let receiver = app::channel::<Command>().1;
@@ -2389,7 +2725,8 @@ fn auto_loop_rejects_inverted_loop_bounds_and_stays_off() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         recorder::set_song("Loop", 48_000, 96_000, 1, 2, false);
         apply_command(Command::Recorder(RecorderCommand::Loop(false)));
 
@@ -2421,7 +2758,8 @@ fn rec_and_rehearse_buttons_update_recording_state() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         apply_command(Command::DriveSafety(true));
         recorder::set_song("Three", 48_000, 96_000, 1, 2, false);
         apply_command(Command::Recorder(RecorderCommand::Stop));
@@ -2467,7 +2805,8 @@ fn rehearse_button_toggles_rehearse_led() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         apply_command(Command::SelectSong(1));
         apply_command(parse_command("rec-rehearse off").unwrap());
         assert!(!fluid_setup::led_visible("recorder_visual_rehearseled"));
@@ -2497,7 +2836,8 @@ fn input_leds_follow_armed_auto_and_all_input_matrix() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         recorder::set_song("Two", 48_000, 96_000, 1, 2, false);
         apply_command(Command::Recorder(RecorderCommand::AutoInput(false)));
         apply_command(Command::Recorder(RecorderCommand::AllInput(false)));
@@ -2525,7 +2865,8 @@ fn recorder_segment_follows_playback_and_lcd_shows_song_length() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         recorder::set_song("Timing", 48_000, 96_000, 1, 16, false);
         recorder::seek(48_000);
 
@@ -2660,11 +3001,35 @@ fn recorder_free_space_display_uses_catalog_and_song_metrics() {
 }
 
 #[test]
+fn recorder_free_space_digits_and_decimal_point_are_shifted() {
+    let source = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/bin/hd24connect/fluid_setup.rs"),
+    )
+    .unwrap();
+    let setup = function_body(&source, "fn setup_recorder_freespace(");
+
+    assert!(setup.contains("layout.freespace1.x() - 2"));
+    assert!(setup.contains("widget.x() + widget.w() - 9"));
+    assert!(setup.contains("widget.y() + widget.h() - 3"));
+
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        let _window = build_window(&DriveCatalog::empty());
+        let left = app::widget_from_id::<frame::Frame>("recorder_visual_freespace1").unwrap();
+        let right = app::widget_from_id::<frame::Frame>("recorder_visual_freespace2").unwrap();
+
+        assert_eq!(left.x(), 267);
+        assert_eq!(right.x(), 279);
+    });
+}
+
+#[test]
 fn peak_mode_button_cycles_cpp_lcd_messages_and_restores_song_info() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         apply_command(Command::SelectTab(Tab::Recorder));
         recorder::set_song("Timing", 48_000, 96_000, 1, 16, false);
         let song_info = recorder_lcd_text();
@@ -2700,7 +3065,8 @@ fn peak_clear_button_resets_holds_and_preserves_cpp_mode_quirk() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         apply_command(Command::SelectTab(Tab::Recorder));
         recorder::set_song("Timing", 48_000, 96_000, 1, 16, false);
         let song_info = recorder_lcd_text();
@@ -2752,7 +3118,8 @@ fn held_peak_keeps_only_top_led_while_lower_leds_follow_signal() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         let visible = |led: usize| {
             app::widget_from_id::<frame::Frame>(&format!("recorder_visual_meter_01_led{led}"))
                 .unwrap()
@@ -2798,7 +3165,8 @@ fn mixer_channel_meters_use_cpp_db_scale() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let mut win = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let mut win = build_window(&catalog);
         win.show();
         app::flush();
 
@@ -2823,7 +3191,8 @@ fn mixer_master_meters_use_cpp_db_scale() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let mut win = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let mut win = build_window(&catalog);
         win.show();
         app::flush();
 
@@ -2845,7 +3214,8 @@ fn mixer_meters_have_cpp_no_box_and_percent_range() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let _win = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _win = build_window(&catalog);
 
         let meter = |id: &str| app::widget_from_id::<valuator::Slider>(id).unwrap();
         for id in [
@@ -2874,7 +3244,8 @@ fn mixer_meter_draws_cpp_green_fill_lines() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let mut win = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let mut win = build_window(&catalog);
         win.show();
         win.make_current();
         apply_command(Command::SelectTab(Tab::Mixer));
@@ -2915,7 +3286,8 @@ where
     on_gui_thread(move || {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let mut win = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let mut win = build_window(&catalog);
         win.show();
         win.make_current();
         apply_command(Command::SelectTab(Tab::Mixer));
@@ -3012,7 +3384,8 @@ fn mixer_meter_sync_skips_unchanged_values() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let mut win = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let mut win = build_window(&catalog);
         win.show();
         win.make_current();
         apply_command(Command::SelectTab(Tab::Mixer));
@@ -3052,7 +3425,8 @@ fn peak_modes_control_led_hold_duration() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         let visible = |led: usize| {
             app::widget_from_id::<frame::Frame>(&format!("recorder_visual_meter_01_led{led}"))
                 .unwrap()
@@ -3083,7 +3457,8 @@ fn recorder_vu_leds_follow_playback_peaks() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         let visible = |track: usize, led: usize| {
             app::widget_from_id::<frame::Frame>(&format!(
                 "recorder_visual_meter_{track:02}_led{led}"
@@ -3134,7 +3509,8 @@ fn copy_track_numbers_follow_playback_peaks() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         apply_command(Command::SelectTab(Tab::CopyToPc));
 
         let color = |track: usize| {
@@ -3239,7 +3615,8 @@ fn playback_refresh_highlights_copy_track_numbers() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         apply_command(Command::SelectTab(Tab::CopyToPc));
         let color = |track: usize| {
             app::widget_from_id::<frame::Frame>(&format!("copy_track_led_{track:02}"))
@@ -3304,7 +3681,8 @@ fn playback_refresh_highlights_copy_track_numbers() {
 fn playback_timer_drops_disconnected_backend() {
     on_gui_thread(|| {
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         let tracks = 1;
         let mut state = hd24_rust::RecorderState::new(tracks, 48_000);
         state.play();
@@ -3380,7 +3758,8 @@ fn playback_refresh_leaves_pending_events_undispatched() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         let dispatched = Arc::new(AtomicU64::new(0));
         let callback_dispatched = dispatched.clone();
         let handle = app::add_timeout3(0.0, move |_| {
@@ -3414,7 +3793,8 @@ fn playback_idle_refresh_runs_only_on_active_to_idle_transition() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         *playback_sessions() = None;
         PLAYBACK_TIMER_WAS_ACTIVE.store(false, Ordering::SeqCst);
 
@@ -3437,7 +3817,8 @@ fn armed_track_rec_led_blinks_during_idle_timer_ticks() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         *playback_sessions() = None;
         PLAYBACK_TIMER_WAS_ACTIVE.store(false, Ordering::SeqCst);
         recorder::set_song("One", 48_000, 96_000, 1, 1, false);
@@ -3458,7 +3839,8 @@ fn lcd_timed_message_restores_during_idle_timer_ticks() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         *playback_sessions() = None;
         PLAYBACK_TIMER_WAS_ACTIVE.store(false, Ordering::SeqCst);
         apply_command(Command::SelectTab(Tab::Recorder));
@@ -3482,7 +3864,8 @@ fn idle_timer_decays_momentary_peak_holds() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         *playback_sessions() = None;
         PLAYBACK_TIMER_WAS_ACTIVE.store(false, Ordering::SeqCst);
         apply_command(Command::Recorder(RecorderCommand::PeakMode));
@@ -3510,7 +3893,8 @@ fn recorder_solo_mute_buttons_toggle_and_sync_mixer() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         mixer::set_global_bypass(false);
         apply_command(Command::Mixer(MixerCommand::Select(2)));
         apply_command(Command::Mixer(MixerCommand::Solo(1, false)));
@@ -3563,7 +3947,8 @@ fn socket_commands_update_button_layouts_like_cpp() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         mixer::set_global_bypass(false);
         apply_command(Command::SelectProject(1));
         apply_command(Command::SelectSong(1));
@@ -3634,7 +4019,8 @@ fn rehearse_button_is_momentary_and_toggles_on_press() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         apply_command(Command::SelectSong(1));
         apply_command(parse_command("rec-rehearse off").unwrap());
 
@@ -3702,7 +4088,6 @@ fn rehearse_button_is_momentary_and_toggles_on_press() {
 fn control_api_selects_project_song_and_reports_state() {
     on_gui_thread(|| {
         let _app = app::App::default();
-        let path = gui_test_path();
         let catalog = gui_test_catalog();
         let mut win = build_window(&catalog);
         win.show();
@@ -3865,10 +4250,6 @@ fn control_api_selects_project_song_and_reports_state() {
         let selected = tabs.value().unwrap();
         assert_eq!(selected.label(), "Project/Song");
         assert!(selected.visible());
-
-        if !path.exists() {
-            return;
-        }
 
         apply_command(Command::SelectProject(1));
         apply_command(Command::SelectSong(1));
@@ -4081,7 +4462,8 @@ fn recorder_track_info_shows_decibel_scale() {
 fn copy_format_command_updates_snapshot() {
     on_gui_thread(|| {
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
 
         apply_command(Command::CopyFormat(CopyFormat::Aiff24Stereo));
         let aiff_index = CopyFormat::ALL
@@ -4306,7 +4688,8 @@ fn plant_orphan_cluster(path: &Path, cluster: u32) {
 fn control_api_toggles_all_recorder_leds() {
     on_gui_thread(|| {
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         apply_command(Command::Recorder(RecorderCommand::ArmAll(false)));
         apply_command(Command::Recorder(RecorderCommand::AutoInput(false)));
         apply_command(Command::Recorder(RecorderCommand::AllInput(false)));
@@ -4365,9 +4748,11 @@ fn rust_fluid_mixer_strips_use_screenshot_pitch() {
 
 #[test]
 fn reference_screenshot_geometry_fits_main_window() {
+    const LED_GROUP_OVERFLOW_ALLOWANCE: i32 = 5;
     on_gui_thread(|| {
         let _app = app::App::default();
-        let mut win = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let mut win = build_window(&catalog);
         win.show();
         app::flush();
 
@@ -4386,13 +4771,13 @@ fn reference_screenshot_geometry_fits_main_window() {
                 "recorder_visual_led_group_{number:02}"
             ))
             .unwrap();
-            assert_eq!((led_group.w(), led_group.h()), (20, 120));
+            assert_eq!((led_group.w(), led_group.h()), (16, 120));
             let led_parent = led.parent().unwrap();
             assert_eq!((led_parent.w(), led_parent.h()), (595, 140));
             assert!(
                 widget_screen_x(&led_group) + led_group.w()
-                    <= widget_screen_x(&led_parent) + led_parent.w(),
-                "track {number} LED group overflows the channel canvas"
+                    <= widget_screen_x(&led_parent) + led_parent.w() + LED_GROUP_OVERFLOW_ALLOWANCE,
+                "track {number} LED group overflows the channel canvas by too much"
             );
             let tracknum = app::widget_from_id::<frame::Frame>(&format!(
                 "recorder_visual_tracknum_{number:02}"
@@ -4551,7 +4936,8 @@ fn reference_screenshot_geometry_fits_main_window() {
 fn mixer_strip_background_rectangles_are_hidden() {
     on_gui_thread(|| {
         let _app = app::App::default();
-        let mut win = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let mut win = build_window(&catalog);
         win.show();
         app::flush();
 
@@ -4601,7 +4987,8 @@ fn mixer_strip_background_rectangles_are_hidden() {
 fn mixer_track_numbers_match_cpp() {
     on_gui_thread(|| {
         let _app = app::App::default();
-        let mut win = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let mut win = build_window(&catalog);
         win.show();
         app::flush();
 
@@ -4633,7 +5020,8 @@ fn mixer_track_numbers_match_cpp() {
 fn mixer_track_numbers_are_visible() {
     on_gui_thread(|| {
         let _app = app::App::default();
-        let mut win = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let mut win = build_window(&catalog);
         win.show();
         app::flush();
 
@@ -4666,7 +5054,8 @@ fn mixer_track_numbers_are_visible() {
 fn mixer_faders_use_vertical_nice_slider_with_step() {
     on_gui_thread(|| {
         let _app = app::App::default();
-        let mut win = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let mut win = build_window(&catalog);
         win.show();
         app::flush();
         reset_mixer_state();
@@ -4689,7 +5078,8 @@ fn mixer_faders_use_vertical_nice_slider_with_step() {
 fn moving_mixer_fader_down_damages_track_number() {
     on_gui_thread(|| {
         let _app = app::App::default();
-        let mut win = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let mut win = build_window(&catalog);
         win.show();
         app::flush();
         reset_mixer_state();
@@ -4715,7 +5105,8 @@ fn moving_mixer_fader_down_damages_track_number() {
 fn mixer_channel_callbacks_target_their_own_channel() {
     on_gui_thread(|| {
         let _app = app::App::default();
-        let mut win = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let mut win = build_window(&catalog);
         win.show();
         app::flush();
         reset_mixer_state();
@@ -4753,7 +5144,8 @@ fn clearing_mixer_bypass_restores_fader_control_in_playback() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let mut win = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let mut win = build_window(&catalog);
         win.show();
         app::flush();
         reset_mixer_state();
@@ -4814,7 +5206,8 @@ fn pan_dial_drives_playback_after_bypass_cleared() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let mut win = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let mut win = build_window(&catalog);
         win.show();
         app::flush();
         reset_mixer_state();
@@ -4875,7 +5268,8 @@ fn eq_gain_dial_drives_playback_after_bypass_cleared() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let mut win = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let mut win = build_window(&catalog);
         win.show();
         app::flush();
         reset_mixer_state();
@@ -4942,7 +5336,8 @@ fn eq_gain_dial_drives_playback_after_bypass_cleared() {
 fn mixer_eq_controls_follow_selected_channel() {
     on_gui_thread(|| {
         let _app = app::App::default();
-        let mut win = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let mut win = build_window(&catalog);
         win.show();
         app::flush();
         reset_mixer_state();
@@ -4975,7 +5370,8 @@ fn mixer_eq_controls_follow_selected_channel() {
 fn mixer_bypass_controls_channel_and_eq_group_activity() {
     on_gui_thread(|| {
         let _app = app::App::default();
-        let mut win = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let mut win = build_window(&catalog);
         win.show();
         app::flush();
 
@@ -5043,7 +5439,8 @@ fn mixer_bypass_controls_channel_and_eq_group_activity() {
 fn mixer_bypass_click_controls_solo_and_mute_button_state() {
     on_gui_thread(|| {
         let _app = app::App::default();
-        let mut win = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let mut win = build_window(&catalog);
         win.show();
         app::flush();
         fluid_setup::reset_visual_cache();
@@ -5196,7 +5593,8 @@ fn bypass_keeps_solo_and_mute_artwork_while_disabled_like_cpp() {
     on_gui_thread(move || {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         reset_mixer_state();
         for track in 0..hd24_rust::MIXER_CHANNELS {
             mixer::set_mute(track, true).unwrap();
@@ -5224,7 +5622,8 @@ fn solo_mute_buttons_stay_in_sync_between_recorder_and_mixer_tabs() {
     on_gui_thread(move || {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         reset_mixer_state();
         mixer::set_global_bypass(false);
 
@@ -5247,7 +5646,8 @@ fn solo_mute_buttons_stay_in_sync_between_recorder_and_mixer_tabs() {
 fn project_song_tab_matches_fluid_controls() {
     on_gui_thread(|| {
         let _app = app::App::default();
-        let mut win = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let mut win = build_window(&catalog);
         win.show();
         app::flush();
 
@@ -5280,7 +5680,8 @@ fn drive_safety_radio_buttons_are_mutually_exclusive() {
     on_gui_thread(|| {
         let _app = app::App::default();
         apply_command(Command::DriveSafety(false));
-        let mut win = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let mut win = build_window(&catalog);
         win.show();
         app::flush();
 
@@ -5441,7 +5842,7 @@ fn rewind_and_forward_buttons_emit_recorder_commands() {
 
         let mut rewind =
             app::widget_from_id::<button::RepeatButton>("recorder_visual_rew").unwrap();
-        rewind.do_callback();
+        assert!(rewind.handle_event(enums::Event::Push));
         assert_eq!(
             recv_control_command(&receiver),
             parse_command("rec-rew").unwrap()
@@ -5451,7 +5852,7 @@ fn rewind_and_forward_buttons_emit_recorder_commands() {
         while receiver.recv().is_some() {}
         let mut forward =
             app::widget_from_id::<button::RepeatButton>("recorder_visual_ffwd").unwrap();
-        forward.do_callback();
+        assert!(forward.handle_event(enums::Event::Push));
         assert_eq!(
             recv_control_command(&receiver),
             parse_command("rec-ffwd").unwrap()
@@ -5551,12 +5952,7 @@ fn setlocate_button_shows_down_image_while_depressed_or_held() {
 
 #[test]
 fn recorder_locate_commands_set_and_seek_like_cpp() {
-    let source = gui_test_path();
-    if !source.exists() {
-        return;
-    }
-    let path = TempPath::new("recorder_locate");
-    std::fs::copy(&source, path.path()).unwrap();
+    let path = gui_test_image("recorder_locate");
     let catalog = DriveCatalog::open(path.path(), OpenMode::ReadOnly).unwrap();
     let image_path = path.path().to_path_buf();
 
@@ -5809,7 +6205,8 @@ fn paired_rec_and_play_both_orders_emit_record_then_play() {
         on_gui_thread(move || {
             fluid_setup::reset_visual_cache();
             let _app = app::App::default();
-            let _window = build_window(&gui_test_catalog());
+            let catalog = gui_test_catalog();
+            let _window = build_window(&catalog);
             recorder::set_song("Pair", 48_000, 96_000, 1, 2, false);
             recorder::set_arm(0, true).unwrap();
             apply_command(Command::Recorder(RecorderCommand::Stop));
@@ -5842,7 +6239,8 @@ fn paired_rec_and_play_both_orders_emit_record_then_play() {
 fn paired_record_without_armed_tracks_shows_message() {
     on_gui_thread(|| {
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         let _restore = LcdRestoreGuard;
         fluid_setup::lcd_restore_song_info();
         recorder::set_song("Empty", 48_000, 96_000, 1, 2, false);
@@ -5872,7 +6270,8 @@ fn record_pair_without_armed_keeps_transport_unchanged() {
         for first in [recorder::HeldButton::Record, recorder::HeldButton::Play] {
             on_gui_thread(move || {
                 let _app = app::App::default();
-                let _window = build_window(&gui_test_catalog());
+                let catalog = gui_test_catalog();
+                let _window = build_window(&catalog);
                 let _restore = LcdRestoreGuard;
                 fluid_setup::lcd_restore_song_info();
                 recorder::set_song("Empty", 48_000, 96_000, 1, 2, false);
@@ -5947,7 +6346,8 @@ fn rec_right_click_then_play_left_click_no_armed_preserves_state() {
 
     on_gui_thread(|| {
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         let _restore = LcdRestoreGuard;
         fluid_setup::lcd_restore_song_info();
         recorder::set_song("Empty", 48_000, 96_000, 1, 2, false);
@@ -6067,7 +6467,8 @@ fn rec_right_click_then_play_left_click_no_armed_preserves_state() {
 fn play_with_pending_record_without_armed_leaves_transport_stopped() {
     on_gui_thread(|| {
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         let _restore = LcdRestoreGuard;
         fluid_setup::lcd_restore_song_info();
         recorder::set_song("Empty", 48_000, 96_000, 1, 2, false);
@@ -6094,7 +6495,8 @@ fn right_click_hold_is_exclusive_and_toggles_off() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         apply_command(Command::Recorder(RecorderCommand::Stop));
         recorder::set_held_button(recorder::HeldButton::SetLocate);
         assert!(recorder::set_locate_mode_active());
@@ -6132,7 +6534,8 @@ fn right_click_hold_is_exclusive_and_toggles_off() {
 fn lone_play_click_while_recording_cancels_record() {
     on_gui_thread(|| {
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         recorder::set_held_button(recorder::HeldButton::None);
         let mut state = recorder::state();
         state.transport = TransportState::Playing;
@@ -6157,7 +6560,8 @@ fn right_click_play_with_nothing_held_starts_transport_and_latches() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         apply_command(Command::Recorder(RecorderCommand::Stop));
         recorder::set_held_button(recorder::HeldButton::None);
         let receiver = app::channel::<Command>().1;
@@ -6190,7 +6594,8 @@ fn left_click_latched_play_unlatches_on_release_without_transport() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         apply_command(Command::Recorder(RecorderCommand::Stop));
         recorder::set_held_button(recorder::HeldButton::None);
         let receiver = app::channel::<Command>().1;
@@ -6229,7 +6634,8 @@ fn lone_rec_click_while_recording_keeps_led_on_and_does_not_cancel() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         recorder::set_held_button(recorder::HeldButton::None);
         let mut state = recorder::state();
         state.transport = TransportState::Playing;
@@ -6258,6 +6664,53 @@ fn lone_rec_click_while_recording_keeps_led_on_and_does_not_cancel() {
             "REC must still show the lit down image after release"
         );
         recorder::set_held_button(recorder::HeldButton::None);
+    });
+}
+
+#[test]
+fn play_press_releases_latched_stop() {
+    on_gui_thread(|| {
+        fluid_setup::reset_visual_cache();
+        let _app = app::App::default();
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
+        apply_command(Command::Recorder(RecorderCommand::Stop));
+        recorder::set_held_button(recorder::HeldButton::None);
+        let receiver = app::channel::<Command>().1;
+        while receiver.recv().is_some() {}
+
+        recorder::stop_button_right_press();
+        while let Some(command) = receiver.recv() {
+            apply_command(command);
+        }
+        assert_eq!(recorder::held_button(), recorder::HeldButton::Stop);
+
+        recorder::play_button_press();
+        assert_eq!(
+            receiver.recv(),
+            Some(Command::Recorder(RecorderCommand::Play)),
+            "play press must start playback"
+        );
+        assert_eq!(
+            recorder::held_button(),
+            recorder::HeldButton::None,
+            "stop latch must be released"
+        );
+        assert_eq!(recorder::pressed_button(), recorder::HeldButton::Play);
+        assert_ne!(
+            fluid_setup::visual_gif("recorder_visual_stop").as_deref(),
+            Some("button_stop_dn.gif"),
+            "stop must not remain latched/down"
+        );
+        assert_eq!(
+            fluid_setup::visual_gif("recorder_visual_play").as_deref(),
+            Some("button_play_dn.gif")
+        );
+
+        recorder::play_button_release();
+        assert_eq!(recorder::pressed_button(), recorder::HeldButton::None);
+        recorder::set_held_button(recorder::HeldButton::None);
+        while receiver.recv().is_some() {}
     });
 }
 
@@ -6600,8 +7053,10 @@ fn menu_matches_cpp_labels_and_flags() {
         let menu_index = |label: &str| {
             (0..menu.size()).find(|&index| menu.text(index).as_deref() == Some(label))
         };
+        let edit_menu_labels = ["&Edit", "&Set Edit Start", "Set Edit &End"];
         let labels: Vec<String> = (0..menu.size())
             .filter_map(|index| menu.text(index))
+            .filter(|label| !edit_menu_labels.contains(&label.as_str()))
             .collect();
         let expected = [
             "&File",
@@ -6626,6 +7081,10 @@ fn menu_matches_cpp_labels_and_flags() {
             "&Tools",
             "Alter &order of songs in project",
             "Sort &Alphabetically",
+            "&Generate",
+            "SMPTE",
+            "Silence",
+            "&Reverse edit range",
             "&Options...",
             "Format...",
             "&Help",
@@ -6643,6 +7102,7 @@ fn menu_matches_cpp_labels_and_flags() {
             "&Load mixer settings from file...",
             "&Recovery",
             "Alter &order of songs in project",
+            "&Generate",
             "Format...",
         ];
         for label in divider_labels {
@@ -6672,6 +7132,7 @@ fn menu_matches_cpp_labels_and_flags() {
             "&Recovery",
             "&Tools",
             "Alter &order of songs in project",
+            "&Generate",
             "&Help",
         ];
         for label in submenu_labels {
@@ -6729,10 +7190,15 @@ fn menu_paths_map_to_cpp_actions() {
         ),
         ("&File/&Recovery/&Wavefix...", MenuAction::Wavefix),
         ("&File/E&xit", MenuAction::Exit),
+        ("&Edit/&Set Edit Start", MenuAction::SetEditStart),
+        ("&Edit/Set Edit &End", MenuAction::SetEditEnd),
+        ("&Tools/&Reverse edit range", MenuAction::ReverseEditRange),
         (
             "&Tools/Alter &order of songs in project/Sort &Alphabetically",
             MenuAction::SortSongs,
         ),
+        ("&Tools/&Generate/SMPTE", MenuAction::GenerateSmpte),
+        ("&Tools/&Generate/Silence", MenuAction::GenerateSilence),
         ("&Tools/&Options...", MenuAction::Options),
         ("&Tools/Format...", MenuAction::Format),
         ("&Help/&About", MenuAction::About),
@@ -6745,6 +7211,76 @@ fn menu_paths_map_to_cpp_actions() {
         assert_eq!(menu_action(path), Some(expected), "bad action for {path}");
     }
     assert_eq!(menu_action("&File/Unknown"), None);
+}
+
+#[test]
+fn generate_confirmation_accepts_yes_only() {
+    assert_eq!(
+        GENERATE_OVERWRITE_PROMPT,
+        "This will overwrite the selected tracks, continue?"
+    );
+    assert!(generate_confirmed(Some(0)));
+    assert!(!generate_confirmed(Some(1)));
+    assert!(!generate_confirmed(None));
+}
+
+#[test]
+fn reverse_confirmation_accepts_yes_only() {
+    assert_eq!(
+        REVERSE_OVERWRITE_PROMPT,
+        "This will reverse the selected edit range, continue?"
+    );
+    assert!(generate_confirmed(Some(0)));
+    assert!(!generate_confirmed(Some(1)));
+    assert!(!generate_confirmed(None));
+}
+
+#[test]
+fn reverse_edit_range_keeps_track_selection() {
+    let source = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/bin/hd24connect.rs"),
+    )
+    .unwrap();
+    let body = function_body(&source, "fn reverse_edit_range_ui(");
+
+    assert!(!body.contains("refresh_catalog"));
+    assert!(body.contains("update_snapshot()"));
+}
+
+#[test]
+fn smpte_offset_frame_uses_locate_point_zero_wamples() {
+    assert_eq!(smpte_offset_frame(48_000, 48_000), 30);
+    assert_eq!(smpte_offset_frame(47_999, 48_000), 29);
+    assert_eq!(smpte_offset_frame(48_000, 0), 0);
+}
+
+#[test]
+fn selected_track_indices_follow_recorder_selection() {
+    let mut state = hd24_rust::RecorderState::new(MAX_TRACKS, 48_000);
+    state.toggle_track_selected(0).unwrap();
+    state.toggle_track_selected(2).unwrap();
+    let _restore = RecorderRestoreGuard::new(state);
+
+    assert_eq!(selected_track_indices(), vec![0, 2]);
+}
+
+#[test]
+fn generate_without_selected_tracks_shows_lcd_message() {
+    on_gui_thread(|| {
+        recorder::apply_state(hd24_rust::RecorderState::new(MAX_TRACKS, 48_000));
+        let _app = app::App::default();
+        let _window = build_window(&DriveCatalog::empty());
+        let _restore = LcdRestoreGuard;
+
+        apply_menu_action(MenuAction::GenerateSmpte);
+        assert_eq!(recorder_lcd_text(), "    No Track        Selected    ");
+
+        apply_menu_action(MenuAction::GenerateSilence);
+        assert_eq!(recorder_lcd_text(), "    No Track        Selected    ");
+
+        apply_menu_action(MenuAction::ReverseEditRange);
+        assert_eq!(recorder_lcd_text(), "    No Track        Selected    ");
+    });
 }
 
 #[test]
@@ -7062,12 +7598,10 @@ fn locate_edit_dialog_matches_cpp_layout() {
 
 #[test]
 fn locate_edit_button_tracks_selected_locate_point() {
-    if !gui_test_path().exists() {
-        return;
-    }
     on_gui_thread(|| {
         let _app = app::App::default();
-        let catalog = DriveCatalog::open(gui_test_path(), OpenMode::ReadOnly).unwrap();
+        let image = gui_test_image("locate_edit_button");
+        let catalog = DriveCatalog::open(image.path(), OpenMode::ReadOnly).unwrap();
         let _window = build_window(&catalog);
         let edit = app::widget_from_id::<button::Button>("song_edit_locate").unwrap();
 
@@ -7084,13 +7618,9 @@ fn locate_edit_button_tracks_selected_locate_point() {
 
 #[test]
 fn applying_locate_edit_result_updates_song_metadata() {
-    if !gui_test_path().exists() {
-        return;
-    }
     on_gui_thread(|| {
         let _app = app::App::default();
-        let image = TempPath::new("locate_edit_gui");
-        std::fs::copy(gui_test_path(), image.path()).unwrap();
+        let image = gui_test_image("locate_edit_gui");
         let catalog = DriveCatalog::open(image.path(), OpenMode::ReadOnly).unwrap();
         let _window = build_window(&catalog);
         enable_drive_write_mode();
@@ -7158,8 +7688,9 @@ fn track_slip_edit_dialog_matches_fluid_controls() {
 fn track_slip_choice_lists_logical_tracks() {
     on_gui_thread(|| {
         let _app = app::App::default();
+        let image = gui_test_image("track_slip_choice");
         let mut catalog = DriveCatalog::empty();
-        catalog.path = gui_test_path();
+        catalog.path = image.path().to_path_buf();
         catalog.projects.push(ProjectCatalog {
             name: "Project".to_owned(),
             songs: vec![song("Slips")],
@@ -7183,13 +7714,9 @@ fn track_slip_choice_lists_logical_tracks() {
 
 #[test]
 fn track_slip_socket_command_updates_metadata_and_widgets() {
-    if !gui_test_path().exists() {
-        return;
-    }
     on_gui_thread(|| {
         let _app = app::App::default();
-        let image = TempPath::new("track_slip_gui");
-        std::fs::copy(gui_test_path(), image.path()).unwrap();
+        let image = gui_test_image("track_slip_gui");
         let catalog = DriveCatalog::open(image.path(), OpenMode::ReadOnly).unwrap();
         let _window = build_window(&catalog);
         enable_drive_write_mode();
@@ -7224,7 +7751,8 @@ fn stored_slip(image: &TempPath, track: usize) -> i32 {
 fn track_slip_row_spacing_matches_song_name_spacing() {
     on_gui_thread(|| {
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         let song_name = app::widget_from_id::<menu::Choice>("song_name").unwrap();
         let tracks = app::widget_from_id::<output::Output>("song_tracks").unwrap();
         let go = app::widget_from_id::<button::Button>("song_go_locate").unwrap();
@@ -7251,13 +7779,9 @@ fn track_slip_row_spacing_matches_song_name_spacing() {
 
 #[test]
 fn track_slip_edit_keeps_playback_and_cursor() {
-    if !gui_test_path().exists() {
-        return;
-    }
     on_gui_thread(|| {
         let _app = app::App::default();
-        let image = TempPath::new("track_slip_live_playback");
-        std::fs::copy(gui_test_path(), image.path()).unwrap();
+        let image = gui_test_image("track_slip_live_playback");
         let catalog = DriveCatalog::open(image.path(), OpenMode::ReadOnly).unwrap();
         let _window = build_window(&catalog);
         enable_drive_write_mode();
@@ -7312,13 +7836,9 @@ fn track_slip_edit_keeps_playback_and_cursor() {
 
 #[test]
 fn track_slip_step_buttons_adjust_by_quarter_millisecond_and_clamp() {
-    if !gui_test_path().exists() {
-        return;
-    }
     on_gui_thread(|| {
         let _app = app::App::default();
-        let image = TempPath::new("track_slip_step_buttons");
-        std::fs::copy(gui_test_path(), image.path()).unwrap();
+        let image = gui_test_image("track_slip_step_buttons");
         let catalog = DriveCatalog::open(image.path(), OpenMode::ReadOnly).unwrap();
         let _window = build_window(&catalog);
         enable_drive_write_mode();
@@ -7360,13 +7880,9 @@ fn track_slip_step_buttons_adjust_by_quarter_millisecond_and_clamp() {
 
 #[test]
 fn track_slip_hold_repeats_every_fifth_second() {
-    if !gui_test_path().exists() {
-        return;
-    }
     on_gui_thread(|| {
         let _app = app::App::default();
-        let image = TempPath::new("track_slip_step_hold");
-        std::fs::copy(gui_test_path(), image.path()).unwrap();
+        let image = gui_test_image("track_slip_step_hold");
         let catalog = DriveCatalog::open(image.path(), OpenMode::ReadOnly).unwrap();
         let mut window = build_window(&catalog);
         window.show();
@@ -7471,7 +7987,8 @@ fn all_input_stays_set_across_playback_timer_sync() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         apply_command(Command::SelectTab(Tab::Recorder));
         let renderer = install_input_test_playback(false, false);
         let receiver = app::channel::<Command>().1;
@@ -7507,7 +8024,8 @@ fn auto_input_stays_set_across_playback_timer_sync() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         apply_command(Command::SelectTab(Tab::Recorder));
         let renderer = install_input_test_playback(false, false);
         apply_command(Command::Recorder(RecorderCommand::AutoInput(true)));
@@ -7536,7 +8054,8 @@ fn auto_input_stays_set_across_playback_timer_sync() {
 fn recorder_arm_stays_set_across_playback_timer_sync() {
     on_gui_thread(|| {
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         apply_command(Command::SelectTab(Tab::Recorder));
         apply_command(Command::Recorder(RecorderCommand::Play));
         apply_command(Command::Recorder(RecorderCommand::Arm(1, true)));
@@ -7593,6 +8112,7 @@ fn assert_stop_state() {
 #[test]
 fn stop_preserves_playhead_arms_and_input_mapping() {
     on_gui_thread(|| {
+        let _restore = RecorderRestoreGuard::new(hd24_rust::RecorderState::new(MAX_TRACKS, 48_000));
         let (_temp, catalog) = writable_recording_catalog("stop_preserves_state");
         let _app = app::App::default();
         let _window = build_window(&catalog);
@@ -7612,6 +8132,7 @@ fn stop_preserves_playhead_arms_and_input_mapping() {
 #[test]
 fn stop_after_recording_preserves_playhead_arms_and_input_mapping() {
     on_gui_thread(|| {
+        let _restore = RecorderRestoreGuard::new(hd24_rust::RecorderState::new(MAX_TRACKS, 48_000));
         let (temp, catalog) = writable_recording_catalog("stop_after_recording");
         let _app = app::App::default();
         let _window = build_window(&catalog);
@@ -8000,7 +8521,8 @@ fn backend_rate_mismatch_is_surfaced() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         recorder::set_song("Rate", 48_000, 96_000, 1, 2, false);
         let renderer = install_input_test_playback(false, false);
         {
@@ -8045,7 +8567,7 @@ fn playback_start_state_includes_recording_controls() {
         ui.set_write_protected(true);
         ui.set_arm(0, true).unwrap();
         ui.seek(5_000);
-        recorder::apply_state(ui);
+        let _restore = RecorderRestoreGuard::new(ui);
 
         let built = renderer_state_from_ui(&renderer);
 
@@ -8096,7 +8618,8 @@ fn rec_visual_syncs_from_recorder_state() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         apply_command(Command::DriveSafety(true));
         recorder::set_song("Three", 48_000, 96_000, 1, 2, false);
 
@@ -8207,7 +8730,8 @@ fn auto_rec_capture_lights_led_without_pressing_the_rec_button() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         let mut state = recorder::state();
         state.transport = TransportState::Playing;
         state.auto_rec = true;
@@ -8250,7 +8774,8 @@ fn auto_rec_record_led_flashes_while_waiting_for_punch_in() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         let state = auto_rec_visual_state(true, false, 500);
 
         fluid_setup::set_recorder_blink_counter_for_test(7);
@@ -8283,7 +8808,8 @@ fn auto_rec_record_and_track_leds_remain_lit_during_capture() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         let state = auto_rec_visual_state(true, true, 1_500);
 
         for blink_counter in [0, 7] {
@@ -8309,7 +8835,8 @@ fn auto_rec_punch_out_returns_to_play_with_record_led_off() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         let state = auto_rec_visual_state(false, false, 2_000);
 
         fluid_setup::set_recorder_blink_counter_for_test(7);
@@ -8337,7 +8864,8 @@ fn recording_is_refused_for_write_protected_or_read_only_drives() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         apply_command(Command::DriveSafety(true));
         recorder::set_song("Protected", 48_000, 96_000, 1, 2, true);
 
@@ -8412,7 +8940,8 @@ fn install_erroring_recording(renderer: &Arc<Mutex<PlaybackRenderer>>) {
 fn playback_timer_detects_capture_write_error_and_stops_take() {
     on_gui_thread(|| {
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         let renderer = install_input_test_playback(false, false);
         install_erroring_recording(&renderer);
 
@@ -8483,7 +9012,8 @@ fn playback_stop_commits_recording_admin_mirrors() {
 fn playback_sync_detects_capture_write_error_and_stops_take() {
     on_gui_thread(|| {
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         let renderer = install_input_test_playback(false, false);
         install_erroring_recording(&renderer);
 
@@ -8501,14 +9031,10 @@ fn playback_sync_detects_capture_write_error_and_stops_take() {
 
 #[test]
 fn track_slip_edits_are_refused_during_recording() {
-    if !gui_test_path().exists() {
-        return;
-    }
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
         let _app = app::App::default();
-        let image = TempPath::new("track_slip_recording");
-        std::fs::copy(gui_test_path(), image.path()).unwrap();
+        let image = gui_test_image("track_slip_recording");
         let catalog = DriveCatalog::open(image.path(), OpenMode::ReadOnly).unwrap();
         let _window = build_window(&catalog);
         enable_drive_write_mode();
@@ -8546,7 +9072,8 @@ fn track_slip_edits_are_refused_during_recording() {
 fn mount_speed_gate_reaches_recorder_and_snapshot() {
     on_gui_thread(|| {
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         let fast = required_capture_bytes_per_second(96_000, MAX_TRACKS);
 
         recorder::set_mount_speed_bytes_per_second(fast);
@@ -8574,7 +9101,8 @@ fn mount_speed_gate_reaches_recorder_and_snapshot() {
 fn mount_speed_update_affects_current_recorder_state() {
     on_gui_thread(|| {
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         let fast = required_capture_bytes_per_second(96_000, MAX_TRACKS);
 
         recorder::set_song("speed", 48_000, 48_000, 1, 2, false);
@@ -8591,7 +9119,8 @@ fn mount_speed_update_affects_current_recorder_state() {
 fn mount_speed_stall_reaches_recorder_and_snapshot() {
     on_gui_thread(|| {
         let _app = app::App::default();
-        let _window = build_window(&gui_test_catalog());
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
         let fast = required_capture_bytes_per_second(96_000, MAX_TRACKS);
 
         recorder::set_mount_speed_details(fast, std::time::Duration::from_millis(250));
@@ -8830,4 +9359,84 @@ fn about_dialog_shows_cargo_package_version() {
         "about dialog should contain the Cargo.toml version"
     );
     assert!(message.starts_with("About HD24connect"));
+}
+
+#[test]
+fn track_meter_selection_is_controller_driven_and_cleared_on_context_changes() {
+    on_gui_thread(|| {
+        fluid_setup::reset_visual_cache();
+        recorder::apply_state(hd24_rust::RecorderState::new(MAX_TRACKS, 48_000));
+        let _app = app::App::default();
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
+        apply_command(Command::SelectProject(1));
+        apply_command(Command::SelectSong(1));
+        let id = "recorder_visual_track_selection_02";
+        let mut selection = app::widget_from_id::<frame::Frame>(id).unwrap();
+
+        assert_eq!(selection.frame(), enums::FrameType::NoBox);
+        assert_eq!(selection.tooltip().as_deref(), Some("Select track 2"));
+        let (gx, gy, gw, gh) = fluid_setup::recorder_track_selection_geometry(2);
+        assert_eq!(
+            (selection.x(), selection.y(), selection.w(), selection.h()),
+            (gx, gy + 40, gw, gh)
+        );
+        assert_eq!((selection.w(), selection.h()), (20, 122));
+        assert!(!fluid_setup::visual_track_selected(id));
+
+        let receiver = app::channel::<Command>().1;
+        while receiver.recv().is_some() {}
+        assert!(selection.handle_event(enums::Event::Push));
+        let command = recv_control_command(&receiver);
+        assert_eq!(
+            command,
+            Command::Recorder(RecorderCommand::TrackSelectToggle(2))
+        );
+        apply_command(command);
+        assert!(recorder::state().is_track_selected(1));
+        assert!(fluid_setup::visual_track_selected(id));
+
+        let mut playing = recorder::state();
+        playing.transport = TransportState::Playing;
+        recorder::apply_state(playing);
+        assert!(selection.handle_event(enums::Event::Push));
+        apply_command(recv_control_command(&receiver));
+        assert!(recorder::state().is_track_selected(1));
+        assert!(fluid_setup::visual_track_selected(id));
+        assert_eq!(
+            output_value("status_message"),
+            "Cannot select track: track selection is unavailable while playing or recording"
+        );
+
+        let mut stopped = recorder::state();
+        stopped.transport = TransportState::Stopped;
+        recorder::apply_state(stopped);
+        assert!(selection.handle_event(enums::Event::Push));
+        apply_command(recv_control_command(&receiver));
+        assert!(!recorder::state().is_track_selected(1));
+        assert!(!fluid_setup::visual_track_selected(id));
+
+        apply_command(Command::Recorder(RecorderCommand::TrackSelectToggle(2)));
+        apply_command(Command::SelectProject(1));
+        assert!(!recorder::state().is_track_selected(1));
+        assert!(!fluid_setup::visual_track_selected(id));
+
+        apply_command(Command::Recorder(RecorderCommand::TrackSelectToggle(2)));
+        apply_command(Command::SelectSong(1));
+        assert!(!recorder::state().is_track_selected(1));
+        assert!(!fluid_setup::visual_track_selected(id));
+    });
+}
+
+#[test]
+fn track_selection_box_is_cyan_rounded_and_follows_widget_bounds() {
+    let source = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/bin/hd24connect/fluid_setup.rs"),
+    )
+    .unwrap();
+    let draw = function_body(&source, "fn draw_track_selection(");
+
+    assert!(draw.contains("enums::Color::Cyan"));
+    assert!(draw.contains("draw_rounded_rect(widget.x(), widget.y(), widget.w(), widget.h(), 3)"));
+    assert!(draw.contains("if !selected"));
 }

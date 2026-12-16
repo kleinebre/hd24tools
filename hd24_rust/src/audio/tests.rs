@@ -763,3 +763,30 @@ fn write_block_wamples_writes_at_absolute_wample_inside_nonzero_block() {
     assert_eq!(decode_be_sample(&bytes[3..6], 24), Some(-4_000_000));
     assert_eq!(decode_be_sample(&bytes[0..3], 24), Some(0));
 }
+
+#[test]
+fn reads_track_wamples_across_audio_blocks() {
+    let probe =
+        SongAudio::new(superblock(3), song(2, 48_000, 24, 1), allocation(&[(1, 1)])).unwrap();
+    let wamples_per_block = probe.wamples_per_block();
+    let mut source = MemorySource::with_sectors(8);
+    write_be_sample(source.block_mut(1, 3), 0, 0x01_0203);
+    write_be_sample(source.block_mut(4, 3), 0, 0x04_0506);
+    let audio = SongAudio::new(
+        superblock(3),
+        song(2, 48_000, 24, wamples_per_block * 2),
+        allocation(&[(1, 2)]),
+    )
+    .unwrap();
+
+    let bytes = audio
+        .read_track_wamples(&mut source, 0, 0, wamples_per_block * 2)
+        .unwrap();
+
+    assert_eq!(bytes.len(), wamples_per_block as usize * 6);
+    assert_eq!(&bytes[0..3], &[0x01, 0x02, 0x03]);
+    assert_eq!(
+        &bytes[wamples_per_block as usize * 3..][..3],
+        &[0x04, 0x05, 0x06]
+    );
+}

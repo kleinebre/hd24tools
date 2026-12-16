@@ -10,7 +10,7 @@ use crate::fst::{WordSwapSource, physical_track_slot};
 use crate::mixer::MixerState;
 use crate::pcm::{decode_be_sample, encode_be_sample};
 use crate::pcm_input::{InputSample, input_sample_to_i24};
-use crate::recorder::{RecorderState, TransportState};
+use crate::recorder::{RecorderState, ScrubDirection, TransportState};
 use crate::sector::SectorSource;
 
 #[derive(Debug)]
@@ -81,6 +81,56 @@ pub trait WampleSource: Send {
 }
 
 pub const CAPTURE_BLOCK_WAMPLES: usize = 170;
+
+/// Slowest scrub playback rate (fraction of normal speed) when a scrub starts.
+pub const SCRUB_MIN_RATE: f64 = 0.1;
+/// Fastest scrub playback rate reached once the wheel has been held long enough.
+pub const SCRUB_MAX_RATE: f64 = 2.0;
+/// Seconds a scrub stays at minimum speed before the ramp begins.
+pub const SCRUB_RAMP_DELAY_SECONDS: f64 = 3.0;
+/// Seconds after the delay to ramp from the minimum to the maximum rate.
+pub const SCRUB_RAMP_HOLD_SECONDS: f64 = 3.0;
+
+/// Scrubbable playback rate for a scrub held for `frames_held` output frames.
+///
+/// The rate stays at [`SCRUB_MIN_RATE`] for [`SCRUB_RAMP_DELAY_SECONDS`], then
+/// ramps linearly to [`SCRUB_MAX_RATE`] over [`SCRUB_RAMP_HOLD_SECONDS`].
+pub fn scrub_rate(frames_held: u64, sample_rate: u32) -> f64 {
+    if sample_rate == 0 {
+        return SCRUB_MIN_RATE;
+    }
+    let elapsed = frames_held as f64 / f64::from(sample_rate);
+    let ramp_elapsed = (elapsed - SCRUB_RAMP_DELAY_SECONDS).max(0.0);
+    let ramp = (ramp_elapsed / SCRUB_RAMP_HOLD_SECONDS).clamp(0.0, 1.0);
+    SCRUB_MIN_RATE + (SCRUB_MAX_RATE - SCRUB_MIN_RATE) * ramp
+}
+
+/// Mutable scrub state kept by the renderer while STOP+REW/FFWD is held.
+#[derive(Debug, Clone, Copy)]
+struct ScrubRun {
+    direction: ScrubDirection,
+    frames_held: u64,
+    position: f64,
+}
+
+impl ScrubRun {
+    fn new(direction: ScrubDirection, position: u32) -> Self {
+        Self {
+            direction,
+            frames_held: 0,
+            position: f64::from(position),
+        }
+    }
+
+    fn rate(&self, sample_rate: u32) -> f64 {
+        scrub_rate(self.frames_held, sample_rate)
+    }
+
+    fn advance(&mut self, sample_rate: u32) {
+        self.position += self.direction.sign() * self.rate(sample_rate);
+        self.frames_held = self.frames_held.saturating_add(1);
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CapturedWample {
@@ -512,6 +562,7 @@ pub struct PlaybackRenderer {
     pending_record_event: Option<RecordEvent>,
     crossfade_table: Vec<f32>,
     capture_latency_wamples: u32,
+    scrub: Option<ScrubRun>,
 }
 
 impl PlaybackRenderer {
@@ -553,6 +604,7 @@ impl PlaybackRenderer {
             pending_record_event: None,
             crossfade_table,
             capture_latency_wamples: 0,
+            scrub: None,
         }
     }
 
@@ -823,6 +875,32 @@ impl PlaybackRenderer {
         if self.capture_error.is_some() || self.playback_error.is_some() {
             self.recorder.stop();
         }
+    }
+
+    /// Begin a stop+REW/FFWD scrub from the current playhead position.
+    ///
+    /// The rate starts at [`SCRUB_MIN_RATE`] and ramps up while the button is
+    /// held. Calling this while already scrubbing changes direction without
+    /// restarting the ramp.
+    pub fn start_scrub(&mut self, direction: ScrubDirection) {
+        self.recorder.scrub_start();
+        match &mut self.scrub {
+            Some(scrub) => scrub.direction = direction,
+            None => {
+                self.scrub = Some(ScrubRun::new(direction, self.recorder.position_wample));
+            }
+        }
+    }
+
+    /// Stop scrubbing and return the transport to stopped.
+    pub fn stop_scrub(&mut self) {
+        self.scrub = None;
+        self.recorder.scrub_stop();
+    }
+
+    /// Whether a scrub burst is currently active.
+    pub fn is_scrubbing(&self) -> bool {
+        self.scrub.is_some()
     }
 
     pub fn render_capture(
@@ -1110,6 +1188,56 @@ impl PlaybackRenderer {
         false
     }
 
+    /// Read an interpolated frame at fractional wample `position` for scrubbing.
+    fn read_scrub_frame(&mut self, position: f64) -> bool {
+        let last = self.source.wamples().saturating_sub(1);
+        let base = (position.floor().max(0.0) as u32).min(last);
+        let frac = (position - f64::from(base)).clamp(0.0, 1.0) as f32;
+        let next = base.saturating_add(1).min(last);
+        self.frame_samples.clear();
+        for track in 0..self.tracks {
+            let Ok(current) = self.source.read_sample(track, base) else {
+                return false;
+            };
+            let Ok(following) = self.source.read_sample(track, next) else {
+                return false;
+            };
+            let value =
+                (current as f32 * (1.0 - frac) + following as f32 * frac) / self.sample_scale;
+            self.frame_samples.push(value);
+        }
+        self.frame_samples.len() == self.tracks
+    }
+
+    /// Emit scrubbed frames through `emit`, advancing the variable-rate cursor.
+    fn render_scrub_frames<F>(&mut self, frames: usize, rendered: &mut usize, mut emit: F) -> usize
+    where
+        F: FnMut(usize, &[f32], f32, f32),
+    {
+        let Some(mut scrub) = self.scrub.take() else {
+            return 0;
+        };
+        let start = *rendered;
+        let song = self.recorder.song_wamples as f64;
+        while *rendered < frames {
+            let position = scrub.position;
+            let in_range = position >= 0.0 && position < song;
+            if in_range && self.read_scrub_frame(position) {
+                // frame_samples holds the interpolated frame
+            } else {
+                self.frame_samples.fill(0.0);
+            }
+            self.meter_disk_samples(false);
+            let (left, right) = self.mixer.mix_frame(&self.frame_samples);
+            emit(*rendered, &self.frame_samples, left, right);
+            scrub.advance(self.sample_rate);
+            *rendered += 1;
+        }
+        self.recorder.position_wample = scrub.position.round().clamp(0.0, song) as u32;
+        self.scrub = Some(scrub);
+        *rendered - start
+    }
+
     fn meter_disk_samples(&mut self, skip_monitored: bool) {
         for (track, value) in self.frame_samples.iter().enumerate() {
             if skip_monitored && self.recorder.is_track_monitoring_input(track) {
@@ -1140,6 +1268,23 @@ impl AudioSource for PlaybackRenderer {
             right.push(input.get(base + 1).copied().unwrap_or(0.0));
         }
         let capture = CaptureFrames::stereo(left, right);
+        if self.recorder.transport == TransportState::Scrubbing {
+            self.meter_peaks.fill(0.0);
+            self.mixer.clear_peaks();
+            let mut rendered = 0;
+            self.render_scrub_frames(frames, &mut rendered, |frame, _samples, left, right| {
+                output[frame * 2] = left;
+                output[frame * 2 + 1] = right;
+            });
+            if rendered < frames {
+                output[rendered * 2..frames * 2].fill(0.0);
+            }
+            self.master_peaks = [
+                self.mixer.master_peak_left(),
+                self.mixer.master_peak_right(),
+            ];
+            return rendered;
+        }
         if self.recorder.transport != TransportState::Playing || self.capture_error.is_some() {
             self.monitor_input_peaks(frames, &capture);
             output[..frames * 2].fill(0.0);
@@ -1154,10 +1299,18 @@ impl AudioSource for PlaybackRenderer {
         self.mixer.clear_peaks();
         let mut rendered = 0;
 
+        self.render_scrub_frames(frames, &mut rendered, |frame, _samples, left, right| {
+            output[frame * 2] = left;
+            output[frame * 2 + 1] = right;
+        });
+        let scrubbed = rendered;
+
         while rendered < frames {
             if self.recorder.transport != crate::recorder::TransportState::Playing {
-                self.meter_peaks.fill(0.0);
-                self.master_peaks = [0.0, 0.0];
+                if scrubbed == 0 {
+                    self.meter_peaks.fill(0.0);
+                    self.master_peaks = [0.0, 0.0];
+                }
                 break;
             }
             let position = self.recorder.position_wample;
@@ -1199,6 +1352,23 @@ impl AudioSource for PlaybackRenderer {
         self.master_peaks = [0.0, 0.0];
         for buffer in outputs.iter_mut() {
             buffer.fill(0.0);
+        }
+        if self.scrub.is_some() {
+            self.meter_peaks.fill(0.0);
+            self.mixer.clear_peaks();
+            let mut rendered = 0;
+            self.render_scrub_frames(frames, &mut rendered, |frame, samples, left, right| {
+                for (index, sample) in samples.iter().enumerate() {
+                    set_channel(outputs, index, frame, *sample);
+                }
+                set_channel(outputs, JACK_TRACK_PORTS, frame, left);
+                set_channel(outputs, JACK_TRACK_PORTS + 1, frame, right);
+            });
+            self.master_peaks = [
+                self.mixer.master_peak_left(),
+                self.mixer.master_peak_right(),
+            ];
+            return rendered;
         }
         if self.capture_error.is_some() || !request.playing {
             self.recorder.stop();

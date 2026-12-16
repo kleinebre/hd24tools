@@ -212,3 +212,28 @@ fn frame_numbers_wrap_after_twenty_four_hours() {
         Timecode::new(9, 2, 0, 15).unwrap()
     );
 }
+
+#[test]
+fn timecode_converts_to_its_frame_number() {
+    let timecode = Timecode::new(1, 2, 3, 4).unwrap();
+
+    assert_eq!(timecode.to_frame_number(FrameRate::Fps30), 111_694);
+    assert_eq!(
+        Timecode::from_frame_number(111_694, FrameRate::Fps30),
+        timecode
+    );
+}
+
+#[test]
+fn generator_starts_at_the_requested_timecode() {
+    let start = Timecode::new(0, 0, 1, 0).unwrap();
+    let generator = LtcGenerator::with_start_timecode(48_000, FrameRate::Fps30, start).unwrap();
+    let generated: Vec<i32> = generator.take(1_600).collect();
+    let expected: Vec<i32> = LtcGenerator::new(48_000, FrameRate::Fps30)
+        .unwrap()
+        .skip(48_000)
+        .take(1_600)
+        .collect();
+
+    assert_eq!(generated, expected);
+}

@@ -4,7 +4,7 @@ use crate::audio::SongAudio;
 use crate::format::{AUDIO_BLOCK_SECTORS, MIN_TOTAL_SECTORS, create_smart_hd24_image};
 use crate::fst::{DriveInfo, ProjectInfo, SongEntry, Superblock, WordSwapSource};
 use crate::mutation::{create_song, set_song_length_on_source};
-use crate::smpte::{FrameRate, LtcGenerator};
+use crate::smpte::{FrameRate, LtcGenerator, Timecode};
 use crate::wav::WavWriter;
 use crate::{OpenMode, open_sector_source};
 use std::cell::RefCell;
@@ -426,6 +426,25 @@ fn stripes_ltc_onto_track_without_source_files() {
         .collect();
     assert_eq!(read_track_samples(image.path(), 0, 2), expected);
     assert_eq!(read_track_samples(image.path(), 1, 2), [0u8; 6]);
+}
+
+#[test]
+fn stripes_ltc_from_the_requested_start_timecode() {
+    let image = empty_image();
+    create_song(image.path(), 1, "Stripe Offset", 48_000, 2).unwrap();
+    let mut source =
+        WordSwapSource::new(open_sector_source(image.path(), OpenMode::ReadWrite).unwrap());
+    set_song_length_on_source(&mut source, 1, 1, 40, true).unwrap();
+
+    let start = Timecode::new(0, 0, 1, 0).unwrap();
+    stripe_smpte_track_with_timecode(image.path(), 1, 1, 0, start).unwrap();
+
+    let expected: Vec<u8> = LtcGenerator::with_start_timecode(48_000, FrameRate::Fps30, start)
+        .unwrap()
+        .take(2)
+        .flat_map(be_i24)
+        .collect();
+    assert_eq!(read_track_samples(image.path(), 0, 2), expected);
 }
 
 #[test]

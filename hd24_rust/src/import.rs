@@ -15,7 +15,7 @@ use crate::pcm_input::{
 };
 use crate::progress::{TransferController, TransferProgress};
 use crate::sector::{SECTOR_SIZE, SectorSource};
-use crate::smpte::{FrameRate, LtcGenerator};
+use crate::smpte::{FrameRate, LtcGenerator, Timecode};
 use crate::{MAX_TRACKS, OpenMode, open_sector_source};
 
 const I24_MIN: i64 = -8_388_608;
@@ -486,9 +486,20 @@ pub fn stripe_smpte_track(
     song_index: usize,
     track: u32,
 ) -> Result<(), ImportError> {
+    stripe_smpte_track_with_timecode(path, project_index, song_index, track, Timecode::default())
+}
+
+/// Stripe a full song-length SMPTE/LTC signal from a chosen start time.
+pub fn stripe_smpte_track_with_timecode(
+    path: impl AsRef<Path>,
+    project_index: usize,
+    song_index: usize,
+    track: u32,
+    start: Timecode,
+) -> Result<(), ImportError> {
     let source = open_sector_source(path, OpenMode::ReadWrite)?;
     let mut fst = WordSwapSource::new(source);
-    stripe_smpte_track_on_source(&mut fst, project_index, song_index, track)
+    stripe_smpte_track_with_timecode_on_source(&mut fst, project_index, song_index, track, start)
 }
 
 /// Stripe SMPTE/LTC onto a track using an already-opened writable source.
@@ -497,6 +508,23 @@ pub fn stripe_smpte_track_on_source<S: SectorSource>(
     project_index: usize,
     song_index: usize,
     track: u32,
+) -> Result<(), ImportError> {
+    stripe_smpte_track_with_timecode_on_source(
+        source,
+        project_index,
+        song_index,
+        track,
+        Timecode::default(),
+    )
+}
+
+/// Stripe offset SMPTE/LTC using an already-opened writable source.
+pub fn stripe_smpte_track_with_timecode_on_source<S: SectorSource>(
+    source: &mut WordSwapSource<S>,
+    project_index: usize,
+    song_index: usize,
+    track: u32,
+    start: Timecode,
 ) -> Result<(), ImportError> {
     if !source.is_writable() {
         return Err(ImportError::ReadOnly);
@@ -519,8 +547,14 @@ pub fn stripe_smpte_track_on_source<S: SectorSource>(
             "song channel multiplier must be one or two",
         ));
     }
-    let mut generator = LtcGenerator::new(located.song.sample_rate, FrameRate::Fps30)
-        .map_err(|_| ImportError::InvalidMetadata("song has an invalid sample rate"))?;
+    if located.song.sample_rate == 0 {
+        return Err(ImportError::InvalidMetadata(
+            "song has an invalid sample rate",
+        ));
+    }
+    let mut generator =
+        LtcGenerator::with_start_timecode(located.song.sample_rate, FrameRate::Fps30, start)
+            .map_err(|_| ImportError::InvalidMetadata("invalid SMPTE stripe start time"))?;
     let audio = SongAudio::new(
         located.superblock,
         located.song.clone(),

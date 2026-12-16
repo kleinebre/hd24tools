@@ -693,3 +693,18 @@ fn parses_realtime_recording_commands() {
     assert!(parse_command("rec-route right-only").is_ok());
     assert!(parse_command("rec-route sideways").is_err());
 }
+
+#[test]
+fn parses_track_selection_commands() {
+    assert_eq!(
+        parse_command("track-select 3").unwrap(),
+        Command::Recorder(RecorderCommand::TrackSelectToggle(3))
+    );
+    assert_eq!(
+        parse_command("rec-track-select 24").unwrap(),
+        Command::Recorder(RecorderCommand::TrackSelectToggle(24))
+    );
+    assert!(parse_command("track-select 0").is_err());
+    assert!(parse_command("rec-track-select 25").is_err());
+    assert!(parse_command("track-select").is_err());
+}

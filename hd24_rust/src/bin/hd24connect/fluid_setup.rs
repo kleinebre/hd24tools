@@ -653,6 +653,11 @@ fn visual_led_cache() -> &'static Mutex<HashMap<String, bool>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+fn visual_selection_cache() -> &'static Mutex<HashMap<String, bool>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 fn recorder_blink_counter() -> &'static Mutex<u32> {
     static COUNTER: OnceLock<Mutex<u32>> = OnceLock::new();
     COUNTER.get_or_init(|| Mutex::new(0))
@@ -694,6 +699,18 @@ pub fn led_visible(id: &str) -> bool {
         return false;
     };
     cache.get(id).copied().unwrap_or(false)
+}
+
+fn track_selected_cached(id: &str) -> bool {
+    let Some(cache) = visual_selection_cache().lock().ok() else {
+        return false;
+    };
+    cache.get(id).copied().unwrap_or(false)
+}
+
+#[cfg(test)]
+pub fn visual_track_selected(id: &str) -> bool {
+    track_selected_cached(id)
 }
 
 #[cfg(test)]
@@ -805,6 +822,9 @@ pub fn reset_visual_cache() {
     if let Ok(mut cache) = visual_led_cache().lock() {
         cache.clear();
     }
+    if let Ok(mut cache) = visual_selection_cache().lock() {
+        cache.clear();
+    }
     set_recorder_blink_counter_for_test(0);
     set_jog_last_x(0);
     recorder::reset_arm_history();
@@ -905,15 +925,6 @@ where
     cache.insert(id.to_owned(), gif.to_owned());
 }
 
-fn set_state_gif<W>(id: &str, active: bool, up_gif: &str, down_gif: &str)
-where
-    W: WidgetExt + fltk::app::WidgetId<W> + Clone + Send + Sync + 'static,
-{
-    let display = if active { down_gif } else { up_gif };
-    set_visual_gif::<W>(id, display);
-    set_visual_deimage::<W>(id, display);
-}
-
 fn set_toggle_gif<W>(id: &str, up_gif: &'static str, down_gif: &'static str, lit: bool)
 where
     W: WidgetExt + fltk::app::WidgetId<W> + Clone + Send + Sync + 'static,
@@ -987,24 +998,74 @@ fn setup_recorder_layout(layout: &mut fluid_ui::RecorderLayout) {
         }
         _ => false,
     });
-    wire_recorder_transport(
-        &mut layout.button_stop,
-        "recorder_visual_stop",
-        "button_stop.gif",
-        Command::Recorder(RecorderCommand::Stop),
-    );
-    wire_recorder_transport(
-        &mut layout.button_rew,
-        "recorder_visual_rew",
-        "button_rew.gif",
-        Command::Recorder(RecorderCommand::Rewind),
-    );
-    wire_recorder_transport(
-        &mut layout.button_ffwd,
-        "recorder_visual_ffwd",
-        "button_ffwd.gif",
-        Command::Recorder(RecorderCommand::FastForward),
-    );
+    set_id(&mut layout.button_stop, "recorder_visual_stop");
+    set_gif(&mut layout.button_stop, "button_stop.gif");
+    layout.button_stop.set_type(button::ButtonType::Normal);
+    layout.button_stop.handle(|_, event| match event {
+        enums::Event::Push => {
+            if app::event_button() == app::MouseButton::Right as i32 {
+                recorder::stop_button_right_press();
+            } else {
+                recorder::stop_button_press();
+            }
+            true
+        }
+        enums::Event::Released => {
+            if app::event_button() != app::MouseButton::Right as i32 {
+                recorder::stop_button_release();
+            }
+            true
+        }
+        enums::Event::Leave => {
+            recorder::stop_button_release();
+            true
+        }
+        _ => false,
+    });
+    set_id(&mut layout.button_rew, "recorder_visual_rew");
+    set_gif(&mut layout.button_rew, "button_rew.gif");
+    layout.button_rew.set_type(button::ButtonType::Normal);
+    layout.button_rew.handle(|_, event| match event {
+        enums::Event::Push => {
+            if app::event_button() != app::MouseButton::Right as i32 {
+                recorder::rewind_button_press();
+            }
+            true
+        }
+        enums::Event::Released => {
+            if app::event_button() != app::MouseButton::Right as i32 {
+                recorder::rewind_button_release();
+            }
+            true
+        }
+        enums::Event::Leave => {
+            recorder::rewind_button_release();
+            true
+        }
+        _ => false,
+    });
+    set_id(&mut layout.button_ffwd, "recorder_visual_ffwd");
+    set_gif(&mut layout.button_ffwd, "button_ffwd.gif");
+    layout.button_ffwd.set_type(button::ButtonType::Normal);
+    layout.button_ffwd.handle(|_, event| match event {
+        enums::Event::Push => {
+            if app::event_button() != app::MouseButton::Right as i32 {
+                recorder::fast_forward_button_press();
+            }
+            true
+        }
+        enums::Event::Released => {
+            if app::event_button() != app::MouseButton::Right as i32 {
+                recorder::fast_forward_button_release();
+            }
+            true
+        }
+        enums::Event::Leave => {
+            recorder::fast_forward_button_release();
+            true
+        }
+        _ => false,
+    });
     set_id(&mut layout.button_rec, "recorder_visual_rec");
     set_gif(&mut layout.button_rec, "button_rec_up_off.gif");
     layout.button_rec.handle(|_, event| match event {
@@ -1320,12 +1381,30 @@ fn add_recorder_track_info_group(group: &mut group::Group, slot: usize, x: i32) 
     }
 }
 
-fn add_recorder_track_channel(channel: &mut group::Group, number: usize) {
+fn recorder_track_x(number: usize) -> i32 {
     let coloff = ((number - ((number - 1) % 8)) - 1) / 8;
-    let x = 16 + 15 * coloff as i32 + ((number - 1) as i32) * 23;
+    16 + 15 * coloff as i32 + ((number - 1) as i32) * 23
+}
+
+pub(crate) fn recorder_track_selection_geometry(number: usize) -> (i32, i32, i32, i32) {
+    (recorder_track_x(number) + 6, 24, 20, 122)
+}
+
+fn draw_track_selection(widget: &mut frame::Frame, selected: bool) {
+    if !selected {
+        return;
+    }
+    fltk::draw::set_draw_color(enums::Color::Cyan);
+    fltk::draw::draw_rounded_rect(widget.x(), widget.y(), widget.w(), widget.h(), 3);
+}
+
+fn add_recorder_track_channel(channel: &mut group::Group, number: usize) {
+    let x = recorder_track_x(number);
     channel.set_id(&format!("recorder_visual_track_group_{number:02}"));
     channel.set_pos(x, 25);
-    let mut led_group = group::Group::default().with_pos(x, 25).with_size(20, 120);
+    let mut led_group = group::Group::default()
+        .with_pos(x + 9, 25)
+        .with_size(16, 120);
     led_group.set_id(&format!("recorder_visual_led_group_{number:02}"));
     led_group.set_frame(enums::FrameType::FlatBox);
     led_group.set_color(enums::Color::Black);
@@ -1372,11 +1451,39 @@ fn add_recorder_track_channel(channel: &mut group::Group, number: usize) {
     inputled.set_frame(enums::FrameType::FlatBox);
     inputled.set_color(enums::Color::from_rgbi(6));
     inputled.hide();
+    let (selection_x, selection_y, selection_w, selection_h) =
+        recorder_track_selection_geometry(number);
+    let mut selection = frame::Frame::default()
+        .with_pos(selection_x, selection_y)
+        .with_size(selection_w, selection_h);
+    let selection_id = format!("recorder_visual_track_selection_{number:02}");
+    set_id(&mut selection, &selection_id);
+    selection.set_frame(enums::FrameType::NoBox);
+    selection.set_tooltip(&format!("Select track {number}"));
+    set_track_selection_visual(&selection_id, false);
+    {
+        let selection_id = selection_id.clone();
+        selection.handle(move |_, event| {
+            if event == enums::Event::Push {
+                send_command(Command::Recorder(RecorderCommand::TrackSelectToggle(
+                    number as u32,
+                )));
+                return true;
+            }
+            false
+        });
+        selection.draw(move |widget| {
+            draw_track_selection(widget, track_selected_cached(&selection_id));
+        });
+    }
 }
 
 fn setup_recorder_freespace(layout: &mut fluid_ui::RecorderLayout) {
     set_id(&mut layout.freespace1, "recorder_visual_freespace1");
     set_gif(&mut layout.freespace1, SMALL_SEG_DASH_GIF);
+    layout
+        .freespace1
+        .set_pos(layout.freespace1.x() - 2, layout.freespace1.y());
     set_id(&mut layout.freespace2, "recorder_visual_freespace2");
     set_gif(&mut layout.freespace2, SMALL_SEG_DASH_GIF);
     set_id(&mut layout.freespace_dot, "recorder_visual_freespace_dot");
@@ -1385,8 +1492,8 @@ fn setup_recorder_freespace(layout: &mut fluid_ui::RecorderLayout) {
     layout.freespace_dot.draw(|widget| {
         fltk::draw::set_draw_color(enums::Color::from_rgbi(6));
         fltk::draw::draw_pie(
-            widget.x() + widget.w() - 4,
-            widget.y() + widget.h() - 5,
+            widget.x() + widget.w() - 9,
+            widget.y() + widget.h() - 3,
             4,
             4,
             0.0,
@@ -1558,6 +1665,10 @@ pub fn lcd_show_set_locate_hint() {
 
 pub fn lcd_show_no_tracks_armed() {
     lcd_show_timed("No Tracks Armed ");
+}
+
+pub fn lcd_show_no_track_selected() {
+    lcd_show_timed("    No Track        Selected    ");
 }
 
 pub fn lcd_show_punch_range_error() {
@@ -1739,6 +1850,7 @@ pub fn sync_recorder_meters(peaks: &[f32]) {
             );
         }
     }
+    redraw_track_selections();
 }
 
 pub fn copy_track_led_color(peak: f32) -> enums::Color {
@@ -1768,22 +1880,6 @@ pub fn sync_copy_track_leds(peaks: &[f32]) {
         led.set_color(color);
         led.redraw();
     }
-}
-
-/// Wire a transport button that relies solely on its FLTK callback.
-///
-/// Do not use this for a widget that also gets a custom `.handle()`: fltk-rs
-/// runs the built-in handler (and therefore this callback) in addition to the
-/// custom handler, so the button action fires twice or bypasses paired-button
-/// logic. Custom-handled transport buttons must use `set_id` + `set_gif` and
-/// send their command from the custom handler instead.
-fn wire_recorder_transport<W>(widget: &mut W, id: &str, gif: &str, command: Command)
-where
-    W: WidgetExt + fltk::app::WidgetId<W> + Clone + Send + Sync + 'static,
-{
-    set_id(widget, id);
-    set_gif(widget, gif);
-    widget.set_callback(move |_| send_command(command.clone()));
 }
 
 fn wire_recorder_i7seg(widget: &mut frame::Frame, digit: u8) {
@@ -2405,16 +2501,20 @@ fn add_mixer_channel_bridges(track: usize) {
 fn sync_transport_images(state: &hd24_rust::RecorderState, blink_counter: u32) {
     let held = recorder::held_button();
     let pressed = recorder::pressed_button();
-    let playing = state.transport == TransportState::Playing;
+    let scrubbing = state.transport == TransportState::Scrubbing;
     let stopped = state.transport == TransportState::Stopped;
-    let play_down =
-        playing || held == recorder::HeldButton::Play || pressed == recorder::HeldButton::Play;
-    set_state_gif::<button::Button>(
-        "recorder_visual_play",
-        play_down,
-        "button_play.gif",
-        "button_play_dn.gif",
-    );
+    let play_down = state.transport == TransportState::Playing
+        || held == recorder::HeldButton::Play
+        || pressed == recorder::HeldButton::Play;
+    let play_gif = if play_down {
+        "button_play_dn.gif"
+    } else if scrubbing {
+        "button_play_uplit.gif"
+    } else {
+        "button_play.gif"
+    };
+    set_visual_gif::<button::Button>("recorder_visual_play", play_gif);
+    set_visual_deimage::<button::Button>("recorder_visual_play", play_gif);
     let auto_rec_capture = state.recording && state.auto_rec;
     let manual_rec_capture = state.recording && !state.auto_rec;
     let auto_rec_ready = state.auto_rec && state.record_ready && !state.recording;
@@ -2433,14 +2533,34 @@ fn sync_transport_images(state: &hd24_rust::RecorderState, blink_counter: u32) {
     };
     set_visual_gif::<button::Button>("recorder_visual_rec", rec_gif);
     set_visual_deimage::<button::Button>("recorder_visual_rec", rec_gif);
-    set_state_gif::<button::Button>(
-        "recorder_visual_stop",
-        stopped,
-        "button_stop.gif",
-        "button_stop_uplit.gif",
+    let stop_down = held == recorder::HeldButton::Stop || pressed == recorder::HeldButton::Stop;
+    let stop_gif = if stop_down {
+        "button_stop_dn.gif"
+    } else if stopped {
+        "button_stop_uplit.gif"
+    } else {
+        "button_stop.gif"
+    };
+    set_visual_gif::<button::Button>("recorder_visual_stop", stop_gif);
+    set_visual_deimage::<button::Button>("recorder_visual_stop", stop_gif);
+    let rew_down = scrubbing && pressed == recorder::HeldButton::Rewind;
+    let ffwd_down = scrubbing && pressed == recorder::HeldButton::FastForward;
+    set_visual_gif::<button::Button>(
+        "recorder_visual_rew",
+        if rew_down {
+            "button_rew_dn.gif"
+        } else {
+            "button_rew.gif"
+        },
     );
-    set_visual_gif::<button::RepeatButton>("recorder_visual_rew", "button_rew.gif");
-    set_visual_gif::<button::RepeatButton>("recorder_visual_ffwd", "button_ffwd.gif");
+    set_visual_gif::<button::Button>(
+        "recorder_visual_ffwd",
+        if ffwd_down {
+            "button_ffwd_dn.gif"
+        } else {
+            "button_ffwd.gif"
+        },
+    );
 }
 
 pub fn tick_recorder_indicators() {
@@ -2456,6 +2576,7 @@ pub fn tick_recorder_indicators() {
             armed_rec_led_visible(*armed, &state, blink_counter),
         );
     }
+    redraw_track_selections();
 }
 
 pub fn sync_recorder() {
@@ -2485,6 +2606,10 @@ pub fn sync_recorder() {
         set_led_visible(
             &format!("recorder_visual_inputled_{track:02}"),
             state.is_track_monitoring_input(index),
+        );
+        set_track_selection_visual(
+            &format!("recorder_visual_track_selection_{track:02}"),
+            state.is_track_selected(index),
         );
     }
     set_visual_button("recorder_visual_auto_input", state.auto_input);
@@ -2681,6 +2806,34 @@ fn set_led_visible(id: &str, visible: bool) {
     }
     led.redraw();
     cache.insert(id.to_owned(), visible);
+}
+
+fn set_track_selection_visual(id: &str, selected: bool) {
+    let mut cache = match visual_selection_cache().lock() {
+        Ok(cache) => cache,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    if cache.get(id) == Some(&selected) {
+        return;
+    }
+    if let Some(mut widget) = app::widget_from_id::<frame::Frame>(id) {
+        widget.redraw();
+        if !selected && let Some(mut parent) = widget.parent() {
+            parent.redraw();
+        }
+    }
+    cache.insert(id.to_owned(), selected);
+}
+
+fn redraw_track_selections() {
+    for track in 0..MAX_TRACKS {
+        let id = format!("recorder_visual_track_selection_{:02}", track + 1);
+        if track_selected_cached(&id)
+            && let Some(mut widget) = app::widget_from_id::<frame::Frame>(&id)
+        {
+            widget.redraw();
+        }
+    }
 }
 
 fn assign_copy_led_ids(layout: &mut fluid_ui::HD24Layout) {

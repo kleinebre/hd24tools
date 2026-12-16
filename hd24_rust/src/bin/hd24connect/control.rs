@@ -7,7 +7,7 @@ use std::thread;
 #[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
 
-use hd24_rust::{CopyFormat, InputRoutingPreset};
+use hd24_rust::{CopyFormat, InputRoutingPreset, ScrubDirection};
 
 /// Top-level tabs exposed by the UI control API.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -162,6 +162,8 @@ pub enum RecorderCommand {
     Pause,
     /// Stop playback.
     Stop,
+    /// Stop playback and latch STOP for stop+REW/FFWD scrubbing.
+    StopLatch,
     /// Move the playhead to a wample offset.
     Seek(u32),
     /// Enable or disable looping.
@@ -182,6 +184,10 @@ pub enum RecorderCommand {
     ArmAll(bool),
     ArmRange(u32, u32, bool),
     Jog(i32),
+    /// Begin a stop+REW/FFWD scrub in the given direction.
+    ScrubStart(ScrubDirection),
+    /// End a stop+REW/FFWD scrub.
+    ScrubStop,
     AutoInput(bool),
     AutoRec(bool),
     AllInput(bool),
@@ -195,6 +201,8 @@ pub enum RecorderCommand {
     PeakMode,
     /// Reset held Recorder peaks.
     PeakClear,
+    /// Toggle one track meter selection.
+    TrackSelectToggle(u32),
     /// Show or hide every recorder LED for visual testing.
     LedTest(bool),
     /// Render a short stereo preview WAV into a directory.
@@ -432,6 +440,7 @@ pub fn parse_command(line: &str) -> Result<Command, String> {
         }
         "rec-jog" => parse_i32(argument, "rec-jog")
             .map(|delta| Command::Recorder(RecorderCommand::Jog(delta))),
+        "rec-scrub" => parse_scrub(argument).map(Command::Recorder),
         "rec-auto-input" => parse_bool(argument, "rec-auto-input")
             .map(|enabled| Command::Recorder(RecorderCommand::AutoInput(enabled))),
         "rec-auto-rec" => parse_bool(argument, "rec-auto-rec")
@@ -455,10 +464,14 @@ pub fn parse_command(line: &str) -> Result<Command, String> {
             true => Ok(Command::Recorder(RecorderCommand::PeakClear)),
             false => Err(format!("invalid rec-peakclear arguments: {argument}")),
         },
+        "rec-track-select" => parse_track(argument, "rec-track-select")
+            .map(|track| Command::Recorder(RecorderCommand::TrackSelectToggle(track))),
         "rec-leds" => parse_bool(argument, "rec-leds")
             .map(|enabled| Command::Recorder(RecorderCommand::LedTest(enabled))),
         "rec-preview" => parse_path(argument, "rec-preview")
             .map(|path| Command::Recorder(RecorderCommand::Preview(path))),
+        "track-select" => parse_track(argument, "track-select")
+            .map(|track| Command::Recorder(RecorderCommand::TrackSelectToggle(track))),
         "mix-select" => parse_track(argument, "mix-select")
             .map(|track| Command::Mixer(MixerCommand::Select(track))),
         "mix-fader" => parse_track_float(argument, "mix-fader")
@@ -1118,6 +1131,15 @@ fn parse_bool(argument: &str, name: &str) -> Result<bool, String> {
         "on" | "true" | "1" => Ok(true),
         "off" | "false" | "0" => Ok(false),
         _ => Err(format!("invalid {name} value: {argument}")),
+    }
+}
+
+fn parse_scrub(argument: &str) -> Result<RecorderCommand, String> {
+    match argument.trim().to_ascii_lowercase().as_str() {
+        "forward" | "ffwd" => Ok(RecorderCommand::ScrubStart(ScrubDirection::Forward)),
+        "backward" | "rew" => Ok(RecorderCommand::ScrubStart(ScrubDirection::Backward)),
+        "stop" | "off" | "0" => Ok(RecorderCommand::ScrubStop),
+        _ => Err(format!("invalid rec-scrub direction: {argument}")),
     }
 }
 

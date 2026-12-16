@@ -3,7 +3,7 @@ use super::*;
 use crate::audio_backend::JackRenderRequest;
 use crate::mount_speed::required_capture_bytes_per_second;
 use crate::pcm::encode_be_sample;
-use crate::recorder::{InputRoutingPreset, RecorderState, TransportState};
+use crate::recorder::{InputRoutingPreset, RecorderState, ScrubDirection, TransportState};
 use crate::sector::SECTOR_SIZE;
 use crate::tests::support::{CountingSource, allocation, song, superblock};
 use crate::{EqBand, MixerState};
@@ -1882,4 +1882,128 @@ fn zero_length_song_can_be_recorded_into() {
         renderer.recorder().recording,
         "recording should continue past the end of a zero-length song"
     );
+}
+
+fn scrub_renderer(samples: Vec<i32>, start: u32) -> PlaybackRenderer {
+    let tracks = 1;
+    let total = samples.len() as u32 / tracks as u32;
+    let mut recorder = RecorderState::new(tracks, 48_000);
+    recorder.set_song_length(total);
+    recorder.seek(start);
+    PlaybackRenderer::new(
+        Box::new(FakeWampleSource::new(samples, tracks)),
+        recorder,
+        MixerState::new(24, 48_000),
+    )
+}
+
+#[test]
+fn scrub_rate_stays_min_during_delay_then_ramps_to_max() {
+    assert!((scrub_rate(0, 48_000) - SCRUB_MIN_RATE).abs() < 1e-9);
+    let during_delay = (2.0 * 48_000.0) as u64;
+    assert!((scrub_rate(during_delay, 48_000) - SCRUB_MIN_RATE).abs() < 1e-9);
+    let delay_end = (SCRUB_RAMP_DELAY_SECONDS * 48_000.0) as u64;
+    assert!((scrub_rate(delay_end, 48_000) - SCRUB_MIN_RATE).abs() < 1e-9);
+    let mid = ((SCRUB_RAMP_DELAY_SECONDS + SCRUB_RAMP_HOLD_SECONDS / 2.0) * 48_000.0) as u64;
+    let expected_mid = (SCRUB_MIN_RATE + SCRUB_MAX_RATE) / 2.0;
+    assert!((scrub_rate(mid, 48_000) - expected_mid).abs() < 1e-6);
+    let full = ((SCRUB_RAMP_DELAY_SECONDS + SCRUB_RAMP_HOLD_SECONDS) * 48_000.0) as u64;
+    assert!((scrub_rate(full, 48_000) - SCRUB_MAX_RATE).abs() < 1e-9);
+    assert!((scrub_rate(10_000_000, 48_000) - SCRUB_MAX_RATE).abs() < 1e-9);
+}
+
+#[test]
+fn scrub_forward_advances_the_playhead_at_the_slow_crawl() {
+    let samples: Vec<i32> = (0..48_000).collect();
+    let mut renderer = scrub_renderer(samples, 0);
+    renderer.start_scrub(ScrubDirection::Forward);
+
+    let mut output = vec![0.0; 480 * 2];
+    let rendered = renderer.render(480, &mut output);
+
+    assert_eq!(rendered, 480);
+    assert!(renderer.is_scrubbing());
+    assert_eq!(renderer.recorder().transport, TransportState::Scrubbing);
+    let position = renderer.recorder().position_wample;
+    assert!(
+        (40..60).contains(&position),
+        "slow crawl moved to {position}"
+    );
+}
+
+#[test]
+fn scrub_backward_clamps_at_the_start_but_keeps_scrubbing() {
+    let samples: Vec<i32> = (0..48_000).collect();
+    let mut renderer = scrub_renderer(samples, 10);
+    renderer.start_scrub(ScrubDirection::Backward);
+
+    let mut output = vec![0.0; 480 * 2];
+    renderer.render(480, &mut output);
+
+    assert_eq!(renderer.recorder().position_wample, 0);
+    assert!(renderer.is_scrubbing());
+    assert_eq!(renderer.recorder().transport, TransportState::Scrubbing);
+}
+
+#[test]
+fn scrub_interpolates_between_neighbouring_wamples() {
+    let samples: Vec<i32> = (0..48_000).map(|index| index * 1_000).collect();
+    let mut renderer = scrub_renderer(samples, 0);
+    renderer.start_scrub(ScrubDirection::Forward);
+
+    let mut output = vec![0.0; 2 * 2];
+    renderer.render(2, &mut output);
+
+    let first = output[0];
+    let second = output[2];
+    assert_eq!(first, 0.0);
+    assert!(
+        second > first,
+        "interpolated frame should be above the origin"
+    );
+    let one_wample = 1_000.0 / 8_388_608.0 * 0.25;
+    assert!(
+        second < one_wample,
+        "first step must interpolate below a full wample: {second} vs {one_wample}"
+    );
+}
+
+#[test]
+fn scrub_meters_track_audio_and_clear_after_release() {
+    let samples = vec![8_000_000; 48_000];
+    let mut renderer = scrub_renderer(samples, 1_000);
+    renderer.start_scrub(ScrubDirection::Forward);
+
+    let mut output = vec![0.0; 64 * 2];
+    renderer.render(64, &mut output);
+    assert!(
+        renderer.meter_peaks().iter().any(|peak| *peak > 0.0),
+        "scrub should drive the meters"
+    );
+
+    renderer.stop_scrub();
+    assert!(!renderer.is_scrubbing());
+    assert_eq!(renderer.recorder().transport, TransportState::Stopped);
+
+    let mut tail = vec![1.0; 64 * 2];
+    let rendered = renderer.render(64, &mut tail);
+    assert_eq!(rendered, 0);
+    assert!(tail.iter().all(|sample| *sample == 0.0));
+    assert!(renderer.meter_peaks().iter().all(|peak| *peak == 0.0));
+}
+
+#[test]
+fn scrub_direction_can_be_changed_without_restarting() {
+    let samples: Vec<i32> = (0..48_000).collect();
+    let mut renderer = scrub_renderer(samples, 1_000);
+    renderer.start_scrub(ScrubDirection::Forward);
+    let mut output = vec![0.0; 480 * 2];
+    renderer.render(480, &mut output);
+    let forward = renderer.recorder().position_wample;
+    assert!(forward > 1_000);
+
+    renderer.start_scrub(ScrubDirection::Backward);
+    renderer.render(480, &mut output);
+    let backward = renderer.recorder().position_wample;
+    assert!(backward < forward, "reverse scrub should move back");
 }
