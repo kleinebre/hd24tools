@@ -37,6 +37,7 @@ pub mod smpte;
 pub mod song_copy;
 pub mod syx;
 pub mod transfer;
+pub mod undo;
 pub mod wav;
 
 #[cfg(test)]

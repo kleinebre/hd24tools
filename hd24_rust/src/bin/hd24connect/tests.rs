@@ -9440,3 +9440,39 @@ fn track_selection_box_is_cyan_rounded_and_follows_widget_bounds() {
     assert!(draw.contains("draw_rounded_rect(widget.x(), widget.y(), widget.w(), widget.h(), 3)"));
     assert!(draw.contains("if !selected"));
 }
+
+#[test]
+fn edit_menu_shortcuts_map_to_actions() {
+    assert_eq!(
+        menu_shortcut_action(enums::Shortcut::Ctrl | 'z'),
+        Some(MenuAction::Undo)
+    );
+    assert_eq!(
+        menu_shortcut_action(enums::Shortcut::Ctrl | enums::Shortcut::Shift | 'z'),
+        Some(MenuAction::Redo)
+    );
+    assert_eq!(
+        menu_shortcut_action(enums::Shortcut::Ctrl | '['),
+        Some(MenuAction::SetEditStart)
+    );
+    assert_eq!(
+        menu_shortcut_action(enums::Shortcut::Ctrl | ']'),
+        Some(MenuAction::SetEditEnd)
+    );
+}
+
+#[test]
+fn edit_menu_undo_redo_labels_and_enabled_state() {
+    let (undo, undo_enabled, redo, redo_enabled) = edit_menu_state_for_test(None, None);
+    assert_eq!(undo, "&Edit/&Undo\t");
+    assert!(!undo_enabled);
+    assert_eq!(redo, "&Edit/&Redo\t");
+    assert!(!redo_enabled);
+
+    let (undo, undo_enabled, redo, redo_enabled) =
+        edit_menu_state_for_test(Some("Reverse track"), Some("Punch in"));
+    assert_eq!(undo, "&Edit/&Undo Reverse track\t");
+    assert!(undo_enabled);
+    assert_eq!(redo, "&Edit/&Redo Punch in\t");
+    assert!(redo_enabled);
+}

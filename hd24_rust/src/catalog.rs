@@ -354,6 +354,11 @@ fn append_song_size(text: &mut String, song: &SongCatalog, mode: u8) {
     let _ = writeln!(text, "{label}{recorded}  {allocated}");
 }
 
+/// Format wamples as `HH:MM:SS.FF` (30 fps frames), user-facing timecode.
+pub fn format_wamples_timecode(wamples: u32, sample_rate: u32) -> String {
+    format_duration(wamples, sample_rate)
+}
+
 fn format_duration(wamples: u32, sample_rate: u32) -> String {
     let rate = if sample_rate >= 88_200 {
         sample_rate / 2

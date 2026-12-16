@@ -292,11 +292,13 @@ fn finalize_recording_capture(final_wamples: u32) {
     }
     match capture.commit(final_wamples) {
         Ok(commit) => {
+            let sample_rate = recorder::state().sample_rate.max(1);
+            let duration = hd24_rust::catalog::format_wamples_timecode(commit.final_wamples, sample_rate);
             set_output(
                 "status_message",
                 &format!(
-                    "Recording committed: {} wamples, {} clusters",
-                    commit.final_wamples,
+                    "Recording committed: {} ({} clusters)",
+                    duration,
                     commit.used_clusters.len()
                 ),
             );
@@ -1890,12 +1892,30 @@ fn build_window(catalog: &DriveCatalog) -> window::Window {
         menu::MenuFlag::Normal,
     );
     add_menu_item(&mut menu_bar, "&File/E&xit", menu::MenuFlag::Normal);
-    add_menu_item(
+    add_menu_item_with_shortcut(
+        &mut menu_bar,
+        "&Edit/&Undo",
+        enums::Shortcut::Ctrl | 'z',
+        menu::MenuFlag::Inactive,
+    );
+    add_menu_item_with_shortcut(
+        &mut menu_bar,
+        "&Edit/&Redo",
+        enums::Shortcut::Ctrl | enums::Shortcut::Shift | 'z',
+        menu::MenuFlag::Inactive,
+    );
+    add_menu_item_with_shortcut(
         &mut menu_bar,
         "&Edit/&Set Edit Start",
+        enums::Shortcut::Ctrl | '[',
         menu::MenuFlag::Normal,
     );
-    add_menu_item(&mut menu_bar, "&Edit/Set Edit &End", menu::MenuFlag::Normal);
+    add_menu_item_with_shortcut(
+        &mut menu_bar,
+        "&Edit/Set Edit &End",
+        enums::Shortcut::Ctrl | ']',
+        menu::MenuFlag::Normal,
+    );
     add_menu_item(
         &mut menu_bar,
         "&Tools/Alter &order of songs in project",
@@ -1957,7 +1977,32 @@ fn build_window(catalog: &DriveCatalog) -> window::Window {
 
     add_status_bar();
     main_window.end();
+    main_window.handle({
+        let menu_bar_handle = menu_bar.clone();
+        move |_, event| {
+            if event != enums::Event::Shortcut && event != enums::Event::KeyDown {
+                return false;
+            }
+            let shortcut = app::event_state();
+            let key = app::event_key();
+            let normalized = shortcut | enums::Shortcut::from_key(key);
+            let Some(action) = menu_shortcut_action(normalized) else {
+                return false;
+            };
+            let Some(path) = menu_path_for_action(action) else {
+                return false;
+            };
+            if let Some(item) = menu_bar_handle.find_item(&path) {
+                if !item.active() {
+                    return true;
+                }
+            }
+            apply_menu_action(action);
+            true
+        }
+    });
     icon::apply(&mut main_window);
+    refresh_edit_menu();
     update_widgets(catalog);
     main_window
 }
@@ -3583,6 +3628,18 @@ fn current_song_wample() -> u32 {
         .unwrap_or_else(|| recorder::state().position_wample)
 }
 
+fn selected_catalog_song_sample_rate() -> Option<u32> {
+    let catalog = stored_catalog()?;
+    let project_index = choice_value_opt("project_name")?;
+    let song_index = choice_value_opt("song_name")?;
+    catalog
+        .projects
+        .get(project_index)?
+        .songs
+        .get(song_index)
+        .map(|song| song.sample_rate)
+}
+
 fn set_edit_locate_ui(locate_index: usize) {
     let Some((catalog, project_index, song_index, song)) = selected_song("set edit point") else {
         return;
@@ -3616,9 +3673,11 @@ fn set_edit_locate_ui(locate_index: usize) {
     } else {
         "Edit end"
     };
+    let sample_rate = selected_catalog_song_sample_rate().unwrap_or_else(|| recorder::state().sample_rate.max(1));
+    let timecode = hd24_rust::catalog::format_wamples_timecode(wamples, sample_rate.max(1));
     set_output(
         "status_message",
-        &format!("{label} set to {wamples} wamples"),
+        &format!("{label} set to {timecode}"),
     );
     update_snapshot();
 }
@@ -4506,7 +4565,23 @@ fn add_status_bar() {
 }
 
 fn add_menu_item(menu: &mut menu::MenuBar, label: &str, flag: menu::MenuFlag) {
-    menu.add(label, enums::Shortcut::None, flag, menu_callback);
+    add_menu_item_with_shortcut(menu, label, enums::Shortcut::None, flag);
+}
+
+fn add_menu_item_with_shortcut(
+    menu: &mut menu::MenuBar,
+    label: &str,
+    shortcut: enums::Shortcut,
+    flag: menu::MenuFlag,
+) {
+    menu.add(label, shortcut, flag, menu_callback);
+}
+
+#[cfg(test)]
+fn edit_menu_state_for_test(undo: Option<&str>, redo: Option<&str>) -> (String, bool, String, bool) {
+    let undo_label = menu_label_undo(undo);
+    let redo_label = menu_label_redo(redo);
+    (undo_label, undo.is_some(), redo_label, redo.is_some())
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -4526,6 +4601,8 @@ enum MenuAction {
     RecoverPowerFailure,
     Wavefix,
     Exit,
+    Undo,
+    Redo,
     SetEditStart,
     SetEditEnd,
     ReverseEditRange,
@@ -4558,6 +4635,8 @@ fn menu_action(path: &str) -> Option<MenuAction> {
         "&File/&Recovery/Recover song from &power failure" => MenuAction::RecoverPowerFailure,
         "&File/&Recovery/&Wavefix..." => MenuAction::Wavefix,
         "&File/E&xit" => MenuAction::Exit,
+        p if p == menu_label_undo(None) || p.starts_with("&Edit/&Undo ") => MenuAction::Undo,
+        p if p == menu_label_redo(None) || p.starts_with("&Edit/&Redo ") => MenuAction::Redo,
         "&Edit/&Set Edit Start" => MenuAction::SetEditStart,
         "&Edit/Set Edit &End" => MenuAction::SetEditEnd,
         "&Tools/&Reverse edit range" => MenuAction::ReverseEditRange,
@@ -4574,6 +4653,108 @@ fn menu_action(path: &str) -> Option<MenuAction> {
         _ => return None,
     };
     Some(action)
+}
+
+fn menu_label_undo(name: Option<&str>) -> String {
+    match name {
+        Some(name) if !name.is_empty() => format!("&Edit/&Undo {name}\t"),
+        _ => "&Edit/&Undo\t".to_owned(),
+    }
+}
+
+fn menu_label_redo(name: Option<&str>) -> String {
+    match name {
+        Some(name) if !name.is_empty() => format!("&Edit/&Redo {name}\t"),
+        _ => "&Edit/&Redo\t".to_owned(),
+    }
+}
+
+fn set_menu_item_enabled_by_path(menu: &menu::MenuBar, path: &str, enabled: bool) {
+    let Some(mut item) = menu.find_item(path) else {
+        return;
+    };
+    if enabled {
+        item.activate();
+    } else {
+        item.deactivate();
+    }
+}
+
+fn refresh_edit_menu_bar(menu: &menu::MenuBar) {
+    let undo = undo_label();
+    let redo = redo_label();
+    let undo_path = menu_label_undo(undo.as_deref());
+    let redo_path = menu_label_redo(redo.as_deref());
+    if let Some(mut item) = menu.find_item("&Edit/&Undo\t") {
+        item.set_label(&undo_path);
+    }
+    if let Some(mut item) = menu.find_item(&undo_path) {
+        item.set_label(&undo_path);
+    }
+    set_menu_item_enabled_by_path(menu, &undo_path, undo.is_some());
+    if let Some(mut item) = menu.find_item("&Edit/&Redo\t") {
+        item.set_label(&redo_path);
+    }
+    if let Some(mut item) = menu.find_item(&redo_path) {
+        item.set_label(&redo_path);
+    }
+    set_menu_item_enabled_by_path(menu, &redo_path, redo.is_some());
+}
+
+fn refresh_edit_menu() {
+    let Some(menu) = app::widget_from_id::<menu::MenuBar>("main_menu_bar") else {
+        return;
+    };
+    refresh_edit_menu_bar(&menu);
+}
+
+fn undo_label() -> Option<String> {
+    None
+}
+
+fn redo_label() -> Option<String> {
+    None
+}
+
+fn undo_action_ui() {
+    show_unavailable("Undo");
+}
+
+fn redo_action_ui() {
+    show_unavailable("Redo");
+}
+
+fn menu_path_for_action(action: MenuAction) -> Option<&'static str> {
+    match action {
+        MenuAction::Undo => Some("&Edit/&Undo\t"),
+        MenuAction::Redo => Some("&Edit/&Redo\t"),
+        MenuAction::SetEditStart => Some("&Edit/&Set Edit Start"),
+        MenuAction::SetEditEnd => Some("&Edit/Set Edit &End"),
+        _ => None,
+    }
+}
+
+fn menu_shortcut_action(shortcut: enums::Shortcut) -> Option<MenuAction> {
+    // FLTK menu shortcuts may not fire globally in this layout; handle explicitly.
+    let cmd = shortcut.contains(enums::Shortcut::Ctrl);
+    let shift = shortcut.contains(enums::Shortcut::Shift);
+    let key = shortcut.key();
+    if !cmd {
+        return None;
+    }
+    if key == enums::Key::from_char('z') || key == enums::Key::from_char('Z') {
+        if shift {
+            return Some(MenuAction::Redo);
+        }
+        return Some(MenuAction::Undo);
+    }
+    if key == enums::Key::from_char('[') {
+        return Some(MenuAction::SetEditStart);
+    }
+    if key == enums::Key::from_char(']') {
+        return Some(MenuAction::SetEditEnd);
+    }
+    None
 }
 
 fn menu_callback(menu: &mut impl MenuExt) {
@@ -4603,6 +4784,8 @@ fn apply_menu_action(action: MenuAction) {
         MenuAction::RecoverPowerFailure => recover_song_dialog(),
         MenuAction::Wavefix => show_unavailable("Wavefix"),
         MenuAction::Exit => app::quit(),
+        MenuAction::Undo => undo_action_ui(),
+        MenuAction::Redo => redo_action_ui(),
         MenuAction::SetEditStart => set_edit_locate_ui(LOCATE_EDIT_IN),
         MenuAction::SetEditEnd => set_edit_locate_ui(LOCATE_EDIT_OUT),
         MenuAction::ReverseEditRange => reverse_edit_range_ui(),
