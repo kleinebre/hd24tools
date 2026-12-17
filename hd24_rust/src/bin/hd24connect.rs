@@ -688,12 +688,14 @@ fn install_jack_session_after_stop(
 fn playback_stop() -> Result<(), AudioBackendError> {
     let final_wamples = playback_renderer_state()
         .map(|state| state.position_wample)
-        .unwrap_or(0);
+        .unwrap_or_else(recorder::position_wample);
     let preserved = recorder::state();
     let result = playback_stop_inner();
     finalize_recording_capture(final_wamples);
     flush_pending_track_slips();
+    let _ = take_playback_realtime_error();
     recorder::restore_user_state(&preserved);
+    refresh_edit_menu();
     result
 }
 
@@ -982,6 +984,7 @@ fn playback_start() {
         return;
     }
     recorder::play();
+    refresh_edit_menu();
     if playback_is_playing() {
         playback_sync_recorder();
         return;
@@ -1135,6 +1138,7 @@ fn playback_pause() {
     if is_jack(session.kind) {
         let _ = session.backend.set_transport(false);
     }
+    refresh_edit_menu();
 }
 
 fn playback_seek(wample: u32) {
@@ -4778,9 +4782,14 @@ fn find_edit_menu_item(menu: &menu::MenuBar, prefix: &str) -> Option<menu::MenuI
     None
 }
 
+fn undo_redo_blocked() -> bool {
+    recording_is_active() || playback_is_active()
+}
+
 fn refresh_edit_menu_bar(menu: &menu::MenuBar) {
-    let undo = undo_label();
-    let redo = redo_label();
+    let blocked = undo_redo_blocked();
+    let undo = if blocked { None } else { undo_label() };
+    let redo = if blocked { None } else { redo_label() };
     let undo_item_label = menu_item_label_undo(undo.as_deref());
     let redo_item_label = menu_item_label_redo(redo.as_deref());
     if let Some(mut item) = find_edit_menu_item(menu, "&Undo") {
@@ -4813,6 +4822,10 @@ fn redo_label() -> Option<String> {
 }
 
 fn undo_action_ui() {
+    if undo_redo_blocked() {
+        show_action_error("Stop playback/recording before undo");
+        return;
+    }
     let label = {
         let mut state = undo_state();
         let Some(entry) = state.as_mut() else {
@@ -4838,6 +4851,10 @@ fn undo_action_ui() {
 }
 
 fn redo_action_ui() {
+    if undo_redo_blocked() {
+        show_action_error("Stop playback/recording before redo");
+        return;
+    }
     let label = {
         let mut state = undo_state();
         let Some(entry) = state.as_mut() else {
@@ -7023,6 +7040,7 @@ fn select_song(index: usize) {
 
 fn update_snapshot() {
     update_track_slip_controls();
+    refresh_edit_menu();
     store_snapshot(snapshot_from_widgets());
 }
 

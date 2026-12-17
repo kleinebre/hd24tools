@@ -4369,6 +4369,8 @@ fn control_api_selects_project_song_and_reports_state() {
 
         create_song(grown.path(), 1, "Recover", 48_000, 24).unwrap();
         apply_command(Command::LoadHeader(grown.path().to_path_buf()));
+        apply_command(Command::SelectProject(1));
+        apply_command(Command::SelectSong(1));
 
         let header = TempPath::new("header");
         apply_command(Command::SaveHeader(header.path().to_path_buf(), false));
