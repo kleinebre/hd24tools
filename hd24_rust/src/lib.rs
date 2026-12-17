@@ -31,6 +31,7 @@ pub mod realtime_ring;
 pub mod recorder;
 pub mod recording;
 pub mod reverse;
+pub mod fade;
 pub mod sector;
 pub mod smart;
 pub mod smpte;
@@ -150,6 +151,10 @@ pub use recording::{
 pub use reverse::{
     ReverseError, reverse_edit_range, reverse_edit_range_on_source, reverse_samples,
     reverse_track_wamples, reverse_track_wamples_on_source, validated_range,
+};
+pub use fade::{
+    FadeError, FadeKind, apply_fade_to_samples, fade_edit_range, fade_edit_range_on_source,
+    fade_gain, fade_track_wamples, fade_track_wamples_on_source,
 };
 pub use sector::{SECTOR_SIZE, SectorSource};
 pub use smart::{SMART_IMAGE_SIGNATURE, SmartHeader, SmartSectorSource};

@@ -29,7 +29,7 @@ use hd24_rust::{
     delete_song, erase_track, find_orphan_clusters, format_image,
     import_track_list_with_progress_and_warnings, import_wav_to_track_with_warnings,
     normalize_directory_path, open_undo_stack, plan_copy, read_track_list, recover_orphan_clusters,
-    recover_song_from_power_failure, reverse_edit_range_on_source, save_drive_image,
+    recover_song_from_power_failure, reverse_edit_range_on_source, fade_edit_range_on_source, FadeKind, save_drive_image,
     save_header_file, set_last_project, set_last_song, set_project_name, set_song_length,
     set_song_locate_point, set_song_locate_position, set_song_name, set_song_sample_rate,
     set_song_track_slip, set_song_write_protected, set_volume_name, sort_project_songs,
@@ -1967,31 +1967,37 @@ fn build_window(catalog: &DriveCatalog) -> window::Window {
         "&Tools/Alter &order of songs in project/Sort &Alphabetically",
         menu::MenuFlag::Normal,
     );
-    add_menu_item(
-        &mut menu_bar,
-        "&Tools/&Generate",
-        menu::MenuFlag::Submenu | menu::MenuFlag::MenuDivider,
-    );
-    add_menu_item(
-        &mut menu_bar,
-        "&Tools/&Generate/SMPTE",
-        menu::MenuFlag::Normal,
-    );
-    add_menu_item(
-        &mut menu_bar,
-        "&Tools/&Generate/Silence",
-        menu::MenuFlag::Normal,
-    );
-    add_menu_item(
-        &mut menu_bar,
-        "&Tools/&Reverse audio",
-        menu::MenuFlag::Normal,
-    );
     add_menu_item(&mut menu_bar, "&Tools/&Options...", menu::MenuFlag::Normal);
     add_menu_item(
         &mut menu_bar,
         "&Tools/Format...",
         menu::MenuFlag::MenuDivider,
+    );
+    add_menu_item(&mut menu_bar, "&Effects/&Generate", menu::MenuFlag::Submenu);
+    add_menu_item(
+        &mut menu_bar,
+        "&Effects/&Generate/SMPTE",
+        menu::MenuFlag::Normal,
+    );
+    add_menu_item(
+        &mut menu_bar,
+        "&Effects/&Generate/Silence",
+        menu::MenuFlag::Normal,
+    );
+    add_menu_item(
+        &mut menu_bar,
+        "&Effects/&Reverse audio",
+        menu::MenuFlag::Normal,
+    );
+    add_menu_item(
+        &mut menu_bar,
+        "&Effects/&Fade in",
+        menu::MenuFlag::Normal,
+    );
+    add_menu_item(
+        &mut menu_bar,
+        "&Effects/Fade &out",
+        menu::MenuFlag::Normal,
     );
     add_menu_item(&mut menu_bar, "&Help/&About", menu::MenuFlag::Normal);
     add_menu_item(&mut menu_bar, "&Help/System &Info", menu::MenuFlag::Normal);
@@ -4507,6 +4513,91 @@ fn reverse_edit_range_ui() {
     update_snapshot();
 }
 
+fn fade_edit_range_ui(kind: FadeKind) {
+    let action_name = match kind {
+        FadeKind::In => "fade in",
+        FadeKind::Out => "fade out",
+    };
+    let label = kind.label();
+    let tracks = selected_track_indices();
+    if tracks.is_empty() {
+        fluid_setup::lcd_show_no_track_selected();
+        show_action_error(&format!("No tracks selected for {label}"));
+        return;
+    }
+    let Some((catalog, project_index, song_index, _)) = selected_song(action_name) else {
+        return;
+    };
+    if !require_write_mode() {
+        return;
+    }
+    if recording_is_active() {
+        show_action_error(&format!("Stop recording before applying {action_name}"));
+        return;
+    }
+    if playback_is_playing() {
+        show_action_error(&format!("Stop playback before applying {action_name}"));
+        return;
+    }
+    if let Err(error) = ensure_undo_stack(&catalog.path) {
+        show_action_error(&format!("Cannot prepare undo for {action_name}: {error}"));
+        return;
+    }
+
+    let mut completed = 0usize;
+    let mut errors = Vec::new();
+    let mut sync_error = None;
+    {
+        let mut state = undo_state();
+        let Some(entry) = state.as_mut() else {
+            show_action_error(&format!("Cannot prepare undo for {action_name}"));
+            return;
+        };
+        if entry.stack.can_redo() {
+            entry.stack.redo();
+        }
+        if !entry.stack.rename_top_layer(label) {
+            show_action_error(&format!("Cannot prepare undo for {action_name}"));
+            return;
+        }
+        for track in tracks {
+            let result = fade_edit_range_on_source(
+                &mut entry.stack,
+                project_index + 1,
+                song_index,
+                &[track],
+                kind,
+            );
+            match result {
+                Ok(_) => completed += 1,
+                Err(error) => errors.push(format!("track {}: {error}", track + 1)),
+            }
+        }
+        if let Err(error) = entry.stack.sync() {
+            sync_error = Some(error.to_string());
+        }
+    }
+    if let Some(error) = sync_error {
+        show_action_error(&format!("Cannot save undo state: {error}"));
+        return;
+    }
+    if errors.is_empty() {
+        set_output(
+            "status_message",
+            &format!("{label} applied on {completed} selected track(s)"),
+        );
+    } else {
+        let message = format!(
+            "{label} applied on {completed} selected track(s), {} failed: {}",
+            errors.len(),
+            errors.join("; ")
+        );
+        show_action_error(&message);
+    }
+    refresh_edit_menu();
+    update_snapshot();
+}
+
 fn prompt_import_warning(warning: &ImportWarning) -> bool {
     let proceed = confirm_import_warning(dialog::choice2_default(
         &warning.dialog_text(),
@@ -4714,6 +4805,8 @@ enum MenuAction {
     SetEditStart,
     SetEditEnd,
     ReverseEditRange,
+    FadeInEditRange,
+    FadeOutEditRange,
     SortSongs,
     GenerateSmpte,
     GenerateSilence,
@@ -4749,10 +4842,12 @@ fn menu_action(path: &str) -> Option<MenuAction> {
         p if p == menu_path_redo(None) || p.starts_with("&Edit/&Redo ") => MenuAction::Redo,
         "&Edit/&Set Edit Start" => MenuAction::SetEditStart,
         "&Edit/Set Edit &End" => MenuAction::SetEditEnd,
-        "&Tools/&Reverse audio" => MenuAction::ReverseEditRange,
+        "&Effects/&Reverse audio" => MenuAction::ReverseEditRange,
+        "&Effects/&Fade in" => MenuAction::FadeInEditRange,
+        "&Effects/Fade &out" => MenuAction::FadeOutEditRange,
         "&Tools/Alter &order of songs in project/Sort &Alphabetically" => MenuAction::SortSongs,
-        "&Tools/&Generate/SMPTE" => MenuAction::GenerateSmpte,
-        "&Tools/&Generate/Silence" => MenuAction::GenerateSilence,
+        "&Effects/&Generate/SMPTE" => MenuAction::GenerateSmpte,
+        "&Effects/&Generate/Silence" => MenuAction::GenerateSilence,
         "&Tools/&Options..." => MenuAction::Options,
         "&Tools/Format..." => MenuAction::Format,
         "&Help/&About" => MenuAction::About,
@@ -5140,6 +5235,8 @@ fn apply_menu_action(action: MenuAction) {
         MenuAction::SetEditStart => set_edit_locate_ui(LOCATE_EDIT_IN),
         MenuAction::SetEditEnd => set_edit_locate_ui(LOCATE_EDIT_OUT),
         MenuAction::ReverseEditRange => reverse_edit_range_ui(),
+        MenuAction::FadeInEditRange => fade_edit_range_ui(FadeKind::In),
+        MenuAction::FadeOutEditRange => fade_edit_range_ui(FadeKind::Out),
         MenuAction::SortSongs => sort_project_songs_ui(),
         MenuAction::GenerateSmpte => generate_ui(GenerateKind::Smpte),
         MenuAction::GenerateSilence => generate_ui(GenerateKind::Silence),

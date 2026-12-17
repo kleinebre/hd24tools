@@ -7092,12 +7092,15 @@ fn menu_matches_cpp_labels_and_flags() {
             "&Tools",
             "Alter &order of songs in project",
             "Sort &Alphabetically",
+            "&Options...",
+            "Format...",
+            "&Effects",
             "&Generate",
             "SMPTE",
             "Silence",
             "&Reverse audio",
-            "&Options...",
-            "Format...",
+            "&Fade in",
+            "Fade &out",
             "&Help",
             "&About",
             "System &Info",
@@ -7229,13 +7232,15 @@ fn menu_paths_map_to_cpp_actions() {
         ("&Edit/&Redo Reverse audio", MenuAction::Redo),
         ("&Edit/&Set Edit Start", MenuAction::SetEditStart),
         ("&Edit/Set Edit &End", MenuAction::SetEditEnd),
-        ("&Tools/&Reverse audio", MenuAction::ReverseEditRange),
+        ("&Effects/&Reverse audio", MenuAction::ReverseEditRange),
+        ("&Effects/&Fade in", MenuAction::FadeInEditRange),
+        ("&Effects/Fade &out", MenuAction::FadeOutEditRange),
         (
             "&Tools/Alter &order of songs in project/Sort &Alphabetically",
             MenuAction::SortSongs,
         ),
-        ("&Tools/&Generate/SMPTE", MenuAction::GenerateSmpte),
-        ("&Tools/&Generate/Silence", MenuAction::GenerateSilence),
+        ("&Effects/&Generate/SMPTE", MenuAction::GenerateSmpte),
+        ("&Effects/&Generate/Silence", MenuAction::GenerateSilence),
         ("&Tools/&Options...", MenuAction::Options),
         ("&Tools/Format...", MenuAction::Format),
         ("&Help/&About", MenuAction::About),
@@ -7274,6 +7279,21 @@ fn reverse_audio_registers_undo_layer_without_confirmation() {
     assert!(body.contains("rename_top_layer(\"Reverse audio\")"));
     assert!(body.contains("sync()"));
     assert!(!body.contains("refresh_catalog"));
+    assert!(body.contains("update_snapshot()"));
+}
+
+#[test]
+fn fade_audio_registers_undo_layer_without_confirmation() {
+    let source = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/bin/hd24connect.rs"),
+    )
+    .unwrap();
+    let body = function_body(&source, "fn fade_edit_range_ui(");
+
+    assert!(!body.contains("dialog::choice2_default"));
+    assert!(!body.contains("generate_confirmed"));
+    assert!(body.contains("rename_top_layer(label)"));
+    assert!(body.contains("sync()"));
     assert!(body.contains("update_snapshot()"));
 }
 
