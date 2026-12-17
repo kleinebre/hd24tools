@@ -7153,6 +7153,26 @@ fn menu_matches_cpp_labels_and_flags() {
 }
 
 #[test]
+fn loading_mixer_settings_disables_bypass() {
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        let _window = build_window(&DriveCatalog::empty());
+        let path = std::env::temp_dir().join(format!(
+            "hd24connect_mixer_load_{}.mix",
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::write(&path, "[Master]\neqon=true\nmono=false\nfader=90\n").unwrap();
+        mixer::set_global_bypass(true);
+        mixer::load(&path).unwrap();
+        let _ = std::fs::remove_file(path);
+        assert!(!mixer::global_bypass());
+        assert!(!app::widget_from_id::<button::CheckButton>("mixer_bypass")
+            .unwrap()
+            .value());
+    });
+}
+
+#[test]
 fn menu_paths_map_to_cpp_actions() {
     let cases = [
         ("&File/&Detect HD24 drives", MenuAction::DetectDrives),

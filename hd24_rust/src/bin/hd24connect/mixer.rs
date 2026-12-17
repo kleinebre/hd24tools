@@ -323,8 +323,9 @@ pub fn snapshot() -> (usize, f32, bool, bool, Vec<MixerChannel>) {
 pub fn load(path: &Path) -> Result<(), String> {
     let text =
         std::fs::read_to_string(path).map_err(|error| format!("Cannot read mix file: {error}"))?;
-    let loaded = MixerState::from_mix_text(&text)
+    let mut loaded = MixerState::from_mix_text(&text)
         .map_err(|error| format!("Cannot parse mix file: {error}"))?;
+    let _ = loaded.set_bypass(false);
     *mixer() = loaded;
     refresh();
     Ok(())

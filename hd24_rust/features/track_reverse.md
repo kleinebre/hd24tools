@@ -23,9 +23,10 @@ selected logical track, in place. The rest of each track, all unselected
 tracks, all locate points, mixer settings, track slips and song metadata must
 remain unchanged.
 
-The operation is destructive and should follow the Generate/Silence pattern:
-require a selected song, one or more selected tracks, write mode and explicit
-confirmation.
+The operation is destructive at the logical level but writes only to an undo
+overlay. It requires a selected song, one or more selected tracks, write mode,
+stopped recording and stopped playback. It no longer asks for confirmation;
+Edit > Undo reverts it through the layered undo stack.
 
 ## Semantics
 
@@ -88,8 +89,9 @@ which write `LOCATE_EDIT_IN` and `LOCATE_EDIT_OUT` from the cursor.
 - Add a higher-level operation that reads edit-in/edit-out from a song,
   validates them, and reverses the selected tracks.
 - Add a Read-only source and write-protected song guard to both operations.
-- Add a GUI menu action "Reverse edit range" under `&Tools`.
-- Reuse the existing overwrite confirmation prompt.
+- Add a GUI menu action "Reverse audio" under `&Tools`.
+- Register the edit as a named "Reverse audio" layer on the GUI undo stack
+  instead of asking for confirmation.
 - Report success/failure per track in the status LCD/output, like Generate.
 - Unit tests at the library level and GUI tests for menu wiring and selection.
 
@@ -100,7 +102,7 @@ which write `LOCATE_EDIT_IN` and `LOCATE_EDIT_OUT` from the cursor.
 - Reversing the loop, punch, song-start or user locate ranges.
 - Changing edit points after the reverse.
 - Drag/drop or waveform UI changes.
-- Undo or automatic backup of the selected audio.
+- Undo of individual tracks independently; undo applies to the whole reverse layer.
 
 ## Design
 
@@ -192,20 +194,20 @@ across writes.
 
 ### GUI
 
-- Add `&Tools/&Reverse edit range` with the other Tools actions in
-  `build_window()`.
+- Add `&Tools/&Reverse audio` with the other Tools actions in `build_window()`.
 - Add `MenuAction::ReverseEditRange` to the enum, `menu_action()` mapping and
   `apply_menu_action()` dispatch.
 - Implement `reverse_edit_range_ui()` beside `generate_ui()` in
   `src/bin/hd24connect.rs`.
-- Use `selected_song("reverse an edit range")`, `selected_track_indices()`,
+- Use `selected_song("reverse audio")`, `selected_track_indices()`,
   `require_write_mode()` and `recording_is_active()` checks.
-- Read `LOCATE_EDIT_IN`/`LOCATE_EDIT_OUT` from `song.locate_point_wamples`.
-- Use `dialog::choice2_default()` with
-  `GENERATE_OVERWRITE_PROMPT`, or a reverse-specific prompt with the same
-  "Yes"/"No" shape.
-- Call the library `reverse_edit_range()` once per selected track, collect
-  errors as `track {n}: {error}`, and print one status message.
+- Read `LOCATE_EDIT_IN`/`LOCATE_EDIT_OUT` through
+  `reverse_edit_range_on_source()`.
+- Open a typed `UndoStackSource`, name the active layer "Reverse audio" and
+  route all writes through it. No confirmation prompt is shown.
+- Call `reverse_edit_range_on_source()` once per selected track, collect
+  errors as `track {n}: {error}`, sync the undo layer and print one status
+  message.
 - Call `refresh_catalog(&catalog.path)` and `update_snapshot()` at the end.
 - Do not refresh while playback is active; the operation is an offline edit.
   If playing, report that playback must stop first, matching track-slip and
@@ -214,8 +216,8 @@ across writes.
 ### Menu and test impact
 
 The menu-label test in `src/bin/hd24connect/tests.rs` asserts the full label
-list and filters out edit-menu labels by name. Add the new label to that
-filter and to the expected list so the test stays exact.
+list and filters out edit-menu labels by name. It includes the new label in
+the expected list and filters `&Undo`/`&Redo` as edit-menu labels.
 
 ## Tests
 
@@ -251,16 +253,16 @@ there rather than duplicating image setup.
 
 In `src/bin/hd24connect/tests.rs`:
 
-- Menu contains the exact `&Tools/&Reverse edit range` label and maps to
+- Menu contains the exact `&Tools/&Reverse audio` label and maps to
   `MenuAction::ReverseEditRange`.
 - No selected tracks: LCD shows the no-track-selected message and no write
   attempt occurs.
 - Edit range empty: a status message is shown and no write attempt occurs.
 - Read-only mode: status message is shown and no write attempt occurs.
 - Recording active: status message is shown and no write attempt occurs.
-- Cancelled confirmation: no write attempt occurs.
-- Confirmed two-track selection: both tracks are reversed and status reports
-  two tracks.
+- No confirmation prompt is used.
+- Successful two-track selection: both tracks are reversed on the undo layer,
+  status reports two tracks, and Edit > Undo is enabled.
 
 ## Documentation
 

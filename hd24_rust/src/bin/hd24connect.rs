@@ -4766,24 +4766,28 @@ fn set_menu_item_enabled(item: &mut menu::MenuItem, enabled: bool) {
     }
 }
 
+fn find_edit_menu_item(menu: &menu::MenuBar, prefix: &str) -> Option<menu::MenuItem> {
+    for index in 0..menu.size() {
+        let Some(label) = menu.text(index) else {
+            continue;
+        };
+        if label == prefix || label.starts_with(&format!("{prefix} ")) {
+            return menu.at(index);
+        }
+    }
+    None
+}
+
 fn refresh_edit_menu_bar(menu: &menu::MenuBar) {
     let undo = undo_label();
     let redo = redo_label();
-    let undo_path = menu_path_undo(undo.as_deref());
-    let redo_path = menu_path_redo(redo.as_deref());
     let undo_item_label = menu_item_label_undo(undo.as_deref());
     let redo_item_label = menu_item_label_redo(redo.as_deref());
-    if let Some(mut item) = menu
-        .find_item(&undo_path)
-        .or_else(|| menu.find_item(&menu_path_undo(None)))
-    {
+    if let Some(mut item) = find_edit_menu_item(menu, "&Undo") {
         item.set_label(&undo_item_label);
         set_menu_item_enabled(&mut item, undo.is_some());
     }
-    if let Some(mut item) = menu
-        .find_item(&redo_path)
-        .or_else(|| menu.find_item(&menu_path_redo(None)))
-    {
+    if let Some(mut item) = find_edit_menu_item(menu, "&Redo") {
         item.set_label(&redo_item_label);
         set_menu_item_enabled(&mut item, redo.is_some());
     }
