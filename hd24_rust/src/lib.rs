@@ -32,6 +32,7 @@ pub mod recorder;
 pub mod recording;
 pub mod reverse;
 pub mod fade;
+pub mod click;
 pub mod sector;
 pub mod smart;
 pub mod smpte;

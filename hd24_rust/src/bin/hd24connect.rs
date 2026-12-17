@@ -1986,6 +1986,11 @@ fn build_window(catalog: &DriveCatalog) -> window::Window {
     );
     add_menu_item(
         &mut menu_bar,
+        "&Effects/&Generate/Click track...",
+        menu::MenuFlag::Normal,
+    );
+    add_menu_item(
+        &mut menu_bar,
         "&Effects/&Reverse audio",
         menu::MenuFlag::Normal,
     );
@@ -4370,6 +4375,205 @@ fn show_action_error(message: &str) {
     }
 }
 
+fn parse_f32_input(value: &str, default: f32) -> f32 {
+    value.trim().parse::<f32>().ok().filter(|v| v.is_finite() && *v > 0.0).unwrap_or(default)
+}
+
+fn parse_u32_input(value: &str, default: u32) -> u32 {
+    value.trim().parse::<u32>().ok().filter(|v| *v > 0).unwrap_or(default)
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClickDialogResult {
+    start_bpm: f32,
+    end_bpm: f32,
+    beats_per_bar: u32,
+    beat_unit: u32,
+    subdivision: u32,
+}
+
+pub fn click_dialog_result(start_bpm: &str, end_bpm: &str, tsig: &str, subdivision: &str) -> ClickDialogResult {
+    let (beats_per_bar, beat_unit) = parse_time_signature(tsig);
+    ClickDialogResult {
+        start_bpm: parse_f32_input(start_bpm, 120.0),
+        end_bpm: parse_f32_input(end_bpm, 120.0),
+        beats_per_bar,
+        beat_unit,
+        subdivision: parse_u32_input(subdivision, 1),
+    }
+}
+
+pub fn parse_time_signature(value: &str) -> (u32, u32) {
+    let mut parts = value.trim().split('/');
+    let beats = parts.next().and_then(|v| v.trim().parse::<u32>().ok()).filter(|v| *v > 0).unwrap_or(4);
+    let unit = parts.next().and_then(|v| v.trim().parse::<u32>().ok()).filter(|v| matches!(*v, 1|2|4|8|16|32)).unwrap_or(4);
+    (beats, unit)
+}
+
+pub fn tap_bpm_from_intervals_ms(intervals_ms: &[u64]) -> Option<f32> {
+    if intervals_ms.is_empty() {
+        return None;
+    }
+    let sum: u64 = intervals_ms.iter().sum();
+    let avg = sum as f32 / intervals_ms.len() as f32;
+    if avg <= 0.0 {
+        return None;
+    }
+    Some((60_000.0 / avg).clamp(20.0, 400.0))
+}
+
+fn prompt_click_params() -> Option<ClickDialogResult> {
+    if cfg!(test) {
+        return Some(ClickDialogResult { start_bpm: 120.0, end_bpm: 120.0, beats_per_bar: 4, beat_unit: 4, subdivision: 1 });
+    }
+    let mut win = window::Window::default().with_size(320, 220).with_label("Generate Click Track");
+    let mut start = input::FloatInput::default().with_pos(130, 20).with_size(80, 24);
+    start.set_value("120");
+    let mut start_lbl = frame::Frame::default().with_pos(20, 20).with_size(100, 24).with_label("Start BPM:");
+    start_lbl.set_align(enums::Align::Inside | enums::Align::Left);
+    let mut end = input::FloatInput::default().with_pos(130, 50).with_size(80, 24);
+    end.set_value("120");
+    let mut end_lbl = frame::Frame::default().with_pos(20, 50).with_size(100, 24).with_label("End BPM:");
+    end_lbl.set_align(enums::Align::Inside | enums::Align::Left);
+    let mut tsig = input::Input::default().with_pos(130, 80).with_size(80, 24);
+    tsig.set_value("4/4");
+    let mut tsig_lbl = frame::Frame::default().with_pos(20, 80).with_size(100, 24).with_label("Time sig:");
+    tsig_lbl.set_align(enums::Align::Inside | enums::Align::Left);
+    let mut subdiv = input::IntInput::default().with_pos(130, 110).with_size(80, 24);
+    subdiv.set_value("1");
+    let mut subdiv_lbl = frame::Frame::default().with_pos(20, 110).with_size(100, 24).with_label("Subdivision:");
+    subdiv_lbl.set_align(enums::Align::Inside | enums::Align::Left);
+    let mut tap = button::Button::default().with_pos(220, 20).with_size(70, 24).with_label("Tap");
+    let mut ok = button::Button::default().with_pos(130, 160).with_size(70, 28).with_label("OK");
+    let mut cancel = button::Button::default().with_pos(220, 160).with_size(70, 28).with_label("Cancel");
+    win.end();
+    win.make_modal(true);
+
+    let taps: std::rc::Rc<std::cell::RefCell<Vec<std::time::Instant>>> = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let taps_cb = taps.clone();
+    let mut start_tap = start.clone();
+    tap.set_callback(move |_| {
+        let now = std::time::Instant::now();
+        let mut v = taps_cb.borrow_mut();
+        if let Some(last) = v.last() {
+            if now.duration_since(*last).as_secs() > 2 {
+                v.clear();
+            }
+        }
+        v.push(now);
+        if v.len() > 6 {
+            let drain = v.len() - 6;
+            v.drain(0..drain);
+        }
+        if v.len() >= 2 {
+            let intervals: Vec<u64> = v.windows(2).map(|w| w[1].duration_since(w[0]).as_millis() as u64).collect();
+            if let Some(bpm) = tap_bpm_from_intervals_ms(&intervals) {
+                start_tap.set_value(&format!("{:.1}", bpm));
+            }
+        }
+    });
+    let confirmed = std::rc::Rc::new(std::cell::Cell::new(false));
+    let confirmed_ok = confirmed.clone();
+    let mut win_ok = win.clone();
+    ok.set_callback(move |_| { confirmed_ok.set(true); win_ok.hide(); });
+    let mut win_cancel = win.clone();
+    cancel.set_callback(move |_| { win_cancel.hide(); });
+    win.show();
+    while win.shown() {
+        app::wait();
+    }
+    if !confirmed.get() {
+        return None;
+    }
+    Some(click_dialog_result(&start.value(), &end.value(), &tsig.value(), &subdiv.value()))
+}
+
+fn generate_click_ui() {
+    let tracks = selected_track_indices();
+    if tracks.is_empty() {
+        fluid_setup::lcd_show_no_track_selected();
+        show_action_error("No tracks selected for Click");
+        return;
+    }
+    let Some((catalog, project_index, song_index, song)) = selected_song("generate click track") else {
+        return;
+    };
+    if !require_write_mode() {
+        return;
+    }
+    if recording_is_active() {
+        show_action_error("Stop recording before generating click");
+        return;
+    }
+    if playback_is_playing() {
+        show_action_error("Stop playback before generating click");
+        return;
+    }
+    let Some(params) = prompt_click_params() else {
+        set_output("status_message", "Click generation cancelled");
+        return;
+    };
+    let click_params = hd24_rust::click::ClickParams {
+        start_bpm: params.start_bpm,
+        end_bpm: params.end_bpm,
+        beats_per_bar: params.beats_per_bar,
+        beat_unit: params.beat_unit,
+        subdivision: params.subdivision,
+    };
+    if let Err(error) = hd24_rust::click::validate_params(&click_params) {
+        show_action_error(&format!("Invalid click settings: {error}"));
+        return;
+    }
+    if let Err(error) = ensure_undo_stack(&catalog.path) {
+        show_action_error(&format!("Cannot prepare undo for click: {error}"));
+        return;
+    }
+    let mut completed = 0usize;
+    let mut errors = Vec::new();
+    let mut sync_error = None;
+    {
+        let mut state = undo_state();
+        let Some(entry) = state.as_mut() else {
+            show_action_error("Cannot prepare undo for click");
+            return;
+        };
+        if entry.stack.can_redo() {
+            entry.stack.redo();
+        }
+        if !entry.stack.rename_top_layer("Generate click") {
+            show_action_error("Cannot prepare undo for click");
+            return;
+        }
+        let result = hd24_rust::click::generate_click_track_on_source(
+            &mut entry.stack,
+            project_index + 1,
+            song_index,
+            &tracks,
+            &click_params,
+        );
+        match result {
+            Ok(n) => completed = n,
+            Err(error) => errors.push(error.to_string()),
+        }
+        if let Err(error) = entry.stack.sync() {
+            sync_error = Some(error.to_string());
+        }
+    }
+    if let Some(error) = sync_error {
+        show_action_error(&format!("Cannot save undo state: {error}"));
+        return;
+    }
+    if errors.is_empty() {
+        set_output("status_message", &format!("Generated click on {completed} selected track(s) ({}-{} BPM {}/{})", click_params.start_bpm, click_params.end_bpm, click_params.beats_per_bar, click_params.beat_unit));
+    } else {
+        let message = format!("Generate click failed: {}", errors.join("; "));
+        show_action_error(&message);
+    }
+    let _ = song; // keep context
+    refresh_edit_menu();
+    update_snapshot();
+}
+
 fn generate_ui(kind: GenerateKind) {
     let tracks = selected_track_indices();
     if tracks.is_empty() {
@@ -4810,6 +5014,7 @@ enum MenuAction {
     SortSongs,
     GenerateSmpte,
     GenerateSilence,
+    GenerateClick,
     Options,
     Format,
     About,
@@ -4848,6 +5053,7 @@ fn menu_action(path: &str) -> Option<MenuAction> {
         "&Tools/Alter &order of songs in project/Sort &Alphabetically" => MenuAction::SortSongs,
         "&Effects/&Generate/SMPTE" => MenuAction::GenerateSmpte,
         "&Effects/&Generate/Silence" => MenuAction::GenerateSilence,
+        "&Effects/&Generate/Click track..." => MenuAction::GenerateClick,
         "&Tools/&Options..." => MenuAction::Options,
         "&Tools/Format..." => MenuAction::Format,
         "&Help/&About" => MenuAction::About,
@@ -5240,6 +5446,7 @@ fn apply_menu_action(action: MenuAction) {
         MenuAction::SortSongs => sort_project_songs_ui(),
         MenuAction::GenerateSmpte => generate_ui(GenerateKind::Smpte),
         MenuAction::GenerateSilence => generate_ui(GenerateKind::Silence),
+        MenuAction::GenerateClick => generate_click_ui(),
         MenuAction::Options => options_dialog_ui(),
         MenuAction::Format => format_image_dialog(),
         MenuAction::About => show_about(),
@@ -5250,6 +5457,34 @@ fn apply_menu_action(action: MenuAction) {
     }
 }
 
+
+#[cfg(test)]
+mod click_ui_tests {
+    use super::{click_dialog_result, parse_time_signature, tap_bpm_from_intervals_ms};
+
+    #[test]
+    fn parse_time_signature_defaults_and_values() {
+        assert_eq!(parse_time_signature("3/4"), (3, 4));
+        assert_eq!(parse_time_signature("6/8"), (6, 8));
+        assert_eq!(parse_time_signature("bad"), (4, 4));
+    }
+
+    #[test]
+    fn tap_bpm_from_intervals_averages() {
+        let bpm = tap_bpm_from_intervals_ms(&[500, 500, 500]).unwrap();
+        assert!((bpm - 120.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn click_dialog_result_parses_defaults() {
+        let r = click_dialog_result("100", "140", "3/4", "2");
+        assert_eq!(r.start_bpm, 100.0);
+        assert_eq!(r.end_bpm, 140.0);
+        assert_eq!(r.beats_per_bar, 3);
+        assert_eq!(r.beat_unit, 4);
+        assert_eq!(r.subdivision, 2);
+    }
+}
 fn sort_project_target(
     catalog: &DriveCatalog,
     project_index: Option<usize>,
