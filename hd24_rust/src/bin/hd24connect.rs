@@ -4900,6 +4900,9 @@ fn pending_undo_prompt(action: &str) -> bool {
     if !has_pending_undo_changes(&path) {
         return true;
     }
+    if settings::auto_save_pending_changes() {
+        return save_pending_undo_changes(&path);
+    }
     let prompt = format!("There are pending undo changes. Save changes before {action}?");
     let choice = dialog::choice2_default(&prompt, "&Save", "&Discard", "&Cancel");
     match choice {

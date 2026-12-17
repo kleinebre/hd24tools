@@ -13,6 +13,7 @@ const CATALOG_SONGSIZE_ENTRY: &str = "catalog_songsize";
 const SAFETY_FSTMODE_ENTRY: &str = "safety_fstmode";
 const DRIVE_WRITEENABLED_ENTRY: &str = "drive_writeenabled";
 const LAST_ACTIVE_DRIVE_ENTRY: &str = "last_active_drive";
+const AUTO_SAVE_PENDING_CHANGES_ENTRY: &str = "undo_autosave_pending";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Options {
@@ -153,6 +154,35 @@ pub(crate) fn read_drive_write_enabled(prefs: &mut Preferences) -> bool {
 pub(crate) fn write_drive_write_enabled(prefs: &mut Preferences, enabled: bool) {
     let value = if enabled { "1" } else { "0" };
     let _ = prefs.set_str(DRIVE_WRITEENABLED_ENTRY, value);
+}
+
+#[cfg(test)]
+pub fn auto_save_pending_changes() -> bool {
+    true
+}
+
+#[cfg(not(test))]
+pub fn auto_save_pending_changes() -> bool {
+    let Some(mut prefs) = preferences(root(), VENDOR, APPLICATION) else {
+        return true;
+    };
+    read_auto_save_pending_changes(&mut prefs)
+}
+
+pub(crate) fn read_auto_save_pending_changes(prefs: &mut Preferences) -> bool {
+    if !prefs.entry_exists(AUTO_SAVE_PENDING_CHANGES_ENTRY) {
+        return true;
+    }
+    matches!(
+        prefs.get_str(AUTO_SAVE_PENDING_CHANGES_ENTRY).as_deref(),
+        Ok("1")
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn write_auto_save_pending_changes(prefs: &mut Preferences, enabled: bool) {
+    let value = if enabled { "1" } else { "0" };
+    let _ = prefs.set_str(AUTO_SAVE_PENDING_CHANGES_ENTRY, value);
 }
 
 /// Returns the persisted drive selection, or [`LastActiveDrive::Unset`] on

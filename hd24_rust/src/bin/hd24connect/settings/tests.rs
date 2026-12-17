@@ -61,6 +61,21 @@ fn drive_write_enabled_round_trips_through_preferences() {
 }
 
 #[test]
+fn auto_save_pending_changes_defaults_to_true() {
+    let mut prefs = test_preferences("auto_save_pending_default");
+    assert!(read_auto_save_pending_changes(&mut prefs));
+}
+
+#[test]
+fn auto_save_pending_changes_round_trips_through_preferences() {
+    let mut prefs = test_preferences("auto_save_pending_round_trip");
+    write_auto_save_pending_changes(&mut prefs, false);
+    assert!(!read_auto_save_pending_changes(&mut prefs));
+    write_auto_save_pending_changes(&mut prefs, true);
+    assert!(read_auto_save_pending_changes(&mut prefs));
+}
+
+#[test]
 fn last_active_drive_defaults_to_unset_and_round_trips() {
     let mut prefs = test_preferences("last_active_drive");
     assert_eq!(read_last_active_drive(&mut prefs), LastActiveDrive::Unset);
