@@ -6,9 +6,10 @@ use hd24_rust::format::{
     AUDIO_BLOCK_SECTORS, FormatParams, MIN_TOTAL_SECTORS, create_smart_hd24_image,
 };
 use hd24_rust::{
-    BitTable, CaptureSink, CopyFormat, ImportWarning, LOCATE_LOOP_END, LOCATE_LOOP_START,
-    LOCATE_POINT_COUNT, LOCATE_PUNCH_IN, LOCATE_PUNCH_OUT, SECTOR_SIZE, SectorSource, Superblock,
-    WavWriter, WordSwapSource, open_sector_source, required_capture_bytes_per_second,
+    BitTable, CaptureSink, CopyFormat, ImportWarning, LOCATE_EDIT_IN, LOCATE_EDIT_OUT,
+    LOCATE_LOOP_END, LOCATE_LOOP_START, LOCATE_POINT_COUNT, LOCATE_PUNCH_IN, LOCATE_PUNCH_OUT,
+    SECTOR_SIZE, SectorSource, Superblock, WavWriter, WordSwapSource, decode_be_sample,
+    open_sector_source, required_capture_bytes_per_second, sample_bytes,
 };
 use std::fs::File;
 use std::panic::{self, AssertUnwindSafe};
@@ -7053,7 +7054,13 @@ fn menu_matches_cpp_labels_and_flags() {
         let menu_index = |label: &str| {
             (0..menu.size()).find(|&index| menu.text(index).as_deref() == Some(label))
         };
-        let edit_menu_labels = ["&Edit", "&Set Edit Start", "Set Edit &End"];
+        let edit_menu_labels = [
+            "&Edit",
+            "&Undo",
+            "&Redo",
+            "&Set Edit Start",
+            "Set Edit &End",
+        ];
         let labels: Vec<String> = (0..menu.size())
             .filter_map(|index| menu.text(index))
             .filter(|label| !edit_menu_labels.contains(&label.as_str()))
@@ -7084,7 +7091,7 @@ fn menu_matches_cpp_labels_and_flags() {
             "&Generate",
             "SMPTE",
             "Silence",
-            "&Reverse edit range",
+            "&Reverse audio",
             "&Options...",
             "Format...",
             "&Help",
@@ -7190,9 +7197,13 @@ fn menu_paths_map_to_cpp_actions() {
         ),
         ("&File/&Recovery/&Wavefix...", MenuAction::Wavefix),
         ("&File/E&xit", MenuAction::Exit),
+        ("&Edit/&Undo", MenuAction::Undo),
+        ("&Edit/&Undo Reverse audio", MenuAction::Undo),
+        ("&Edit/&Redo", MenuAction::Redo),
+        ("&Edit/&Redo Reverse audio", MenuAction::Redo),
         ("&Edit/&Set Edit Start", MenuAction::SetEditStart),
         ("&Edit/Set Edit &End", MenuAction::SetEditEnd),
-        ("&Tools/&Reverse edit range", MenuAction::ReverseEditRange),
+        ("&Tools/&Reverse audio", MenuAction::ReverseEditRange),
         (
             "&Tools/Alter &order of songs in project/Sort &Alphabetically",
             MenuAction::SortSongs,
@@ -7225,26 +7236,94 @@ fn generate_confirmation_accepts_yes_only() {
 }
 
 #[test]
-fn reverse_confirmation_accepts_yes_only() {
-    assert_eq!(
-        REVERSE_OVERWRITE_PROMPT,
-        "This will reverse the selected edit range, continue?"
-    );
-    assert!(generate_confirmed(Some(0)));
-    assert!(!generate_confirmed(Some(1)));
-    assert!(!generate_confirmed(None));
-}
-
-#[test]
-fn reverse_edit_range_keeps_track_selection() {
+fn reverse_audio_registers_undo_layer_without_confirmation() {
     let source = std::fs::read_to_string(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/bin/hd24connect.rs"),
     )
     .unwrap();
     let body = function_body(&source, "fn reverse_edit_range_ui(");
 
+    assert!(!body.contains("dialog::choice2_default"));
+    assert!(!body.contains("generate_confirmed"));
+    assert!(body.contains("rename_top_layer(\"Reverse audio\")"));
+    assert!(body.contains("sync()"));
     assert!(!body.contains("refresh_catalog"));
     assert!(body.contains("update_snapshot()"));
+}
+
+#[test]
+fn reverse_audio_is_audible_and_enables_undo() {
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        let image = gui_test_image("reverse_audio_audible");
+        let catalog = DriveCatalog::open(image.path(), OpenMode::ReadOnly).unwrap();
+        let _window = build_window(&catalog);
+        let _restore = RecorderRestoreGuard::new(recorder::state());
+        enable_drive_write_mode();
+        apply_command(Command::SelectProject(1));
+        apply_command(Command::SelectSong(1));
+
+        let song = &catalog.projects[0].songs[0];
+        let length = song.locate_point_wamples[LOCATE_EDIT_OUT];
+        let values: Vec<i32> = (0..length).map(|index| index as i32 + 1).collect();
+        let (audio, mut source) = hd24_rust::SongAudio::open_for_write(image.path(), 1, 1).unwrap();
+        audio
+            .write_track_wamples(source.inner_mut(), 0, 0, &values)
+            .unwrap();
+        drop(source);
+
+        let mut state = recorder::state();
+        state.toggle_track_selected(0).unwrap();
+        recorder::replace_state_without_refresh(state);
+        apply_menu_action(MenuAction::ReverseEditRange);
+        assert_eq!(undo_label().as_deref(), Some("Reverse audio"));
+        let (audio, mut source) = hd24_rust::SongAudio::open(image.path(), 1, 1).unwrap();
+        let bytes = audio
+            .read_track_wamples(source.inner_mut(), 0, 0, length)
+            .unwrap();
+        let width = sample_bytes(audio.bits_per_sample()).unwrap();
+        let actual: Vec<i32> = bytes
+            .chunks_exact(width)
+            .map(|chunk| decode_be_sample(chunk, audio.bits_per_sample()).unwrap())
+            .collect();
+        let mut expected = values.clone();
+        expected.reverse();
+        assert_eq!(actual, expected, "playback audio was not reversed");
+
+        let menu = app::widget_from_id::<menu::MenuBar>("main_menu_bar").unwrap();
+        let undo_texts: Vec<String> = (0..menu.size())
+            .filter_map(|index| menu.text(index))
+            .filter(|label| label.contains("Undo"))
+            .collect();
+
+        let has_undo_label = undo_texts
+            .iter()
+            .any(|label| label.contains("Undo Reverse audio"));
+        assert!(has_undo_label, "Undo label was not updated");
+        let item = menu.find_item("&Edit/&Undo Reverse audio").unwrap();
+        assert!(item.active(), "Undo Reverse audio menu item is disabled");
+    });
+}
+
+#[test]
+fn undo_and_redo_actions_operate_on_undo_stack() {
+    let source = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/bin/hd24connect.rs"),
+    )
+    .unwrap();
+
+    let undo = function_body(&source, "fn undo_action_ui()");
+    assert!(undo.contains(".undo()"));
+    assert!(undo.contains(".sync()"));
+
+    let redo = function_body(&source, "fn redo_action_ui()");
+    assert!(redo.contains(".redo()"));
+    assert!(redo.contains(".sync()"));
+
+    let undo_label = function_body(&source, "fn undo_label()");
+    assert!(undo_label.contains("undo_label()"));
+    let redo_label = function_body(&source, "fn redo_label()");
+    assert!(redo_label.contains("redo_label()"));
 }
 
 #[test]
@@ -7660,6 +7739,83 @@ fn applying_locate_edit_result_updates_song_metadata() {
             .unwrap() as i32;
         let from = app::widget_from_id::<menu::Choice>("copy_from").unwrap();
         assert_eq!(from.value(), expected);
+        apply_command(Command::DriveSafety(false));
+    });
+}
+
+#[test]
+fn setting_locate_points_preserves_armed_tracks() {
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        let image = gui_test_image("locate_preserves_arms");
+        let catalog = DriveCatalog::open(image.path(), OpenMode::ReadOnly).unwrap();
+        let _window = build_window(&catalog);
+        let _restore = RecorderRestoreGuard::new(recorder::state());
+        enable_drive_write_mode();
+        if !select_first_fixture_song(&catalog) {
+            return;
+        }
+        recorder::set_all_armed(true);
+        let expected = recorder::state().armed;
+        assert!(recorder::all_channels_armed());
+        let assert_armed = |context: &str| {
+            assert_eq!(
+                recorder::state().armed,
+                expected,
+                "{context} unarmed tracks"
+            );
+        };
+
+        apply_menu_action(MenuAction::SetEditStart);
+        assert_armed("Set Edit Start menu action");
+        apply_menu_action(MenuAction::SetEditEnd);
+        assert_armed("Set Edit End menu action");
+
+        let start = menu_shortcut_action(enums::Shortcut::Ctrl | '[').unwrap();
+        apply_menu_action(start);
+        assert_armed("Set Edit Start keyboard shortcut");
+        let end = menu_shortcut_action(enums::Shortcut::Ctrl | ']').unwrap();
+        apply_menu_action(end);
+        assert_armed("Set Edit End keyboard shortcut");
+
+        for point in [
+            RecorderLocatePoint::LoopStart,
+            RecorderLocatePoint::LoopEnd,
+            RecorderLocatePoint::PunchIn,
+            RecorderLocatePoint::PunchOut,
+        ] {
+            apply_command(Command::Recorder(RecorderCommand::SetLocate(
+                super::control::SetLocateAction::Hold,
+            )));
+            recorder::seek(4_800);
+            apply_command(Command::Recorder(RecorderCommand::Locate(point)));
+            assert_armed("recorder locate point");
+        }
+
+        apply_locate_edit_result(
+            &catalog,
+            0,
+            1,
+            LOCATE_EDIT_IN,
+            locate_edit::LocateEditResult {
+                wamples: 4_800,
+                name: "IN".to_owned(),
+                use_as_range: false,
+            },
+        );
+        assert_armed("Edit In locate dialog");
+        apply_locate_edit_result(
+            &catalog,
+            0,
+            1,
+            LOCATE_EDIT_OUT,
+            locate_edit::LocateEditResult {
+                wamples: 9_600,
+                name: "OUT".to_owned(),
+                use_as_range: false,
+            },
+        );
+        assert_armed("Edit Out locate dialog");
         apply_command(Command::DriveSafety(false));
     });
 }
@@ -9464,15 +9620,53 @@ fn edit_menu_shortcuts_map_to_actions() {
 #[test]
 fn edit_menu_undo_redo_labels_and_enabled_state() {
     let (undo, undo_enabled, redo, redo_enabled) = edit_menu_state_for_test(None, None);
-    assert_eq!(undo, "&Edit/&Undo\t");
+    assert_eq!(undo, "&Edit/&Undo");
     assert!(!undo_enabled);
-    assert_eq!(redo, "&Edit/&Redo\t");
+    assert_eq!(redo, "&Edit/&Redo");
     assert!(!redo_enabled);
 
     let (undo, undo_enabled, redo, redo_enabled) =
         edit_menu_state_for_test(Some("Reverse track"), Some("Punch in"));
-    assert_eq!(undo, "&Edit/&Undo Reverse track\t");
+    assert_eq!(undo, "&Edit/&Undo Reverse track");
     assert!(undo_enabled);
-    assert_eq!(redo, "&Edit/&Redo Punch in\t");
+    assert_eq!(redo, "&Edit/&Redo Punch in");
     assert!(redo_enabled);
+}
+
+#[test]
+fn edit_menu_item_labels_use_leaf_text() {
+    let (undo, redo) = edit_menu_item_labels_for_test(None, None);
+    assert_eq!(undo, "&Undo");
+    assert_eq!(redo, "&Redo");
+
+    let (undo, redo) = edit_menu_item_labels_for_test(Some("Reverse audio"), Some("Punch in"));
+    assert_eq!(undo, "&Undo Reverse audio");
+    assert_eq!(redo, "&Redo Punch in");
+}
+
+#[test]
+fn edit_menu_paths_do_not_include_shortcut_tab() {
+    let (undo, redo) = edit_menu_paths_for_test(None, None);
+    assert_eq!(undo, "&Edit/&Undo");
+    assert_eq!(redo, "&Edit/&Redo");
+
+    let (undo, redo) = edit_menu_paths_for_test(Some("Reverse audio"), Some("Punch in"));
+    assert_eq!(undo, "&Edit/&Undo Reverse audio");
+    assert_eq!(redo, "&Edit/&Redo Punch in");
+
+    assert_eq!(menu_path_for_action(MenuAction::Undo), Some("&Edit/&Undo"));
+    assert_eq!(menu_path_for_action(MenuAction::Redo), Some("&Edit/&Redo"));
+}
+
+#[test]
+fn refresh_edit_menu_sets_leaf_labels() {
+    let source = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/bin/hd24connect.rs"),
+    )
+    .unwrap();
+    let body = function_body(&source, "fn refresh_edit_menu_bar(");
+    assert!(body.contains("menu_item_label_undo("));
+    assert!(body.contains("menu_item_label_redo("));
+    assert!(body.contains("set_label(&undo_item_label)"));
+    assert!(body.contains("set_label(&redo_item_label)"));
 }

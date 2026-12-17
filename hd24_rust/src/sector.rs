@@ -80,6 +80,32 @@ impl<T: SectorSource + ?Sized> SectorSource for Box<T> {
     }
 }
 
+impl<T: SectorSource + ?Sized> SectorSource for &mut T {
+    fn sector_count(&self) -> u64 {
+        (**self).sector_count()
+    }
+
+    fn is_writable(&self) -> bool {
+        (**self).is_writable()
+    }
+
+    fn description(&self) -> &'static str {
+        (**self).description()
+    }
+
+    fn read_sectors(&mut self, start: u64, buffer: &mut [u8]) -> Result<usize, SectorError> {
+        (**self).read_sectors(start, buffer)
+    }
+
+    fn write_sectors(&mut self, start: u64, buffer: &[u8]) -> Result<usize, SectorError> {
+        (**self).write_sectors(start, buffer)
+    }
+
+    fn sync(&mut self) -> Result<(), SectorError> {
+        (**self).sync()
+    }
+}
+
 /// Validate a sector buffer and return the number of sectors it holds.
 pub(crate) fn buffer_sector_count(length: usize) -> Result<u64, SectorError> {
     if length == 0 || !length.is_multiple_of(SECTOR_SIZE) {

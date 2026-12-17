@@ -148,7 +148,8 @@ pub use recording::{
     RecordingSession, SharedRecordingSink, SongCaptureSink,
 };
 pub use reverse::{
-    ReverseError, reverse_edit_range, reverse_samples, reverse_track_wamples, validated_range,
+    ReverseError, reverse_edit_range, reverse_edit_range_on_source, reverse_samples,
+    reverse_track_wamples, reverse_track_wamples_on_source, validated_range,
 };
 pub use sector::{SECTOR_SIZE, SectorSource};
 pub use smart::{SMART_IMAGE_SIGNATURE, SmartHeader, SmartSectorSource};
@@ -168,7 +169,7 @@ pub use transfer::{
     FilenameParts, MAX_TRACKS, OutputKind, PlannedFile, SPLIT_SIZES, TransferError, copy_to_pc,
     copy_to_pc_with_progress, format_timestamp, plan_copy, render_filename,
 };
-pub use undo::{UndoStackSource, default_overlay_path, open_undo_sector_source};
+pub use undo::{UndoStackSource, default_overlay_path, open_undo_sector_source, open_undo_stack};
 pub use wav::{WAV_HEADER_BYTES, WavError, WavPcm, WavWriter, read_pcm_wav, read_pcm_wav_file};
 
 /// How a sector source should be opened.

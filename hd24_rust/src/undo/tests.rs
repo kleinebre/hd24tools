@@ -458,3 +458,50 @@ fn open_undo_sector_source_is_drop_in_and_creates_overlay_sidecar() {
     let _ = std::fs::remove_file(&overlay);
     let _ = std::fs::remove_file(format!("{}.meta", overlay.display()));
 }
+
+struct SidecarCleanup(PathBuf);
+
+impl Drop for SidecarCleanup {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+        let mut meta = self.0.as_os_str().to_os_string();
+        meta.push(".meta");
+        let _ = fs::remove_file(PathBuf::from(meta));
+    }
+}
+
+#[test]
+fn rename_top_layer_updates_undo_label() {
+    let base = MemSource::new(16);
+    let mut undo = UndoStackSource::new(base, crate::smart::DEFAULT_CLUSTER_SECTORS).unwrap();
+    assert!(!undo.rename_top_layer("Reverse audio"));
+
+    let overlay = SmartSectorSource::create(TempPath::new("rename_ov").path(), 16).unwrap();
+    undo.push_overlay(overlay).unwrap();
+    assert!(undo.rename_top_layer("Reverse audio"));
+    assert_eq!(undo.undo_label(), Some("Reverse audio"));
+}
+
+#[test]
+fn undo_clears_persisted_touched_clusters() {
+    let (base_path, _) = make_base_image("clear_meta", 16);
+    let overlay_path = default_overlay_path(base_path.path());
+    let _cleanup = SidecarCleanup(overlay_path.clone());
+
+    let mut undo = crate::open_undo_stack(base_path.path(), crate::OpenMode::ReadWrite).unwrap();
+    undo.write_sectors(3, &pattern(3, 0xAA)).unwrap();
+    undo.sync().unwrap();
+    assert!(
+        !read_overlay_meta(overlay_meta_path(&overlay_path))
+            .unwrap()
+            .is_empty()
+    );
+
+    assert!(undo.undo());
+    undo.sync().unwrap();
+    assert!(
+        read_overlay_meta(overlay_meta_path(&overlay_path))
+            .unwrap()
+            .is_empty()
+    );
+}

@@ -603,34 +603,19 @@ pub fn set_song(
     set_song_with_locate_points(name, sample_rate, wamples, id, tracks, write_protected, &[]);
 }
 
-pub fn set_song_with_locate_points(
-    name: &str,
+fn apply_song_locate_state(
+    state: &mut RecorderState,
     sample_rate: u32,
     wamples: u32,
-    id: u32,
-    tracks: u32,
     write_protected: bool,
     locate_points: &[u32],
-) {
-    let (start, end) = loop_bounds(wamples, locate_points);
-    let mut state = recorder();
+    loop_enabled: bool,
+) -> (u32, u32) {
     state.sample_rate = sample_rate.max(1);
-    state.set_logical_channels(tracks as usize);
-    state.clear_track_selection();
-    reset_arm_history();
     state.set_song_length(wamples);
-    state.stop();
-    state.auto_rec = false;
-    state.all_input = false;
-    state.punch_enabled = false;
-    state.punch_in_wample = 0;
-    state.punch_out_wample = wamples;
-    state.rehearsal = false;
-    state.input_routing = InputRoutingPreset::default();
     state.set_write_protected(write_protected);
     state.set_writable(super::write_mode_error().is_none());
     state.set_input_available(true);
-    state.set_jack_rate(None);
     state.set_drive_bytes_per_second(mount_speed_bytes_per_second());
     state.set_drive_max_stall(*mount_max_stall());
     if let Some(wample) = locate_points.get(LOCATE_PUNCH_IN) {
@@ -641,8 +626,20 @@ pub fn set_song_with_locate_points(
     {
         state.punch_out_wample = state.punch_in_wample;
     }
-    let _ = state.set_loop(start, end, false);
-    drop(state);
+    let (start, end) = loop_bounds(wamples, locate_points);
+    let _ = state.set_loop(start, end, loop_enabled);
+    (start, end)
+}
+
+fn apply_song_locate_ui(
+    name: &str,
+    id: u32,
+    tracks: u32,
+    write_protected: bool,
+    start: u32,
+    end: u32,
+    locate_points: &[u32],
+) {
     {
         let mut info = song_display();
         info.id = id;
@@ -655,9 +652,69 @@ pub fn set_song_with_locate_points(
     set_input("recorder_loop_start", &start.to_string());
     set_input("recorder_loop_end", &end.to_string());
     set_locate_points(locate_points);
-    reset_holds();
     super::fluid_setup::lcd_cancel_timed();
     refresh();
+}
+
+pub fn set_song_with_locate_points(
+    name: &str,
+    sample_rate: u32,
+    wamples: u32,
+    id: u32,
+    tracks: u32,
+    write_protected: bool,
+    locate_points: &[u32],
+) {
+    let (start, end) = {
+        let mut state = recorder();
+        state.set_logical_channels(tracks as usize);
+        state.clear_track_selection();
+        reset_arm_history();
+        state.stop();
+        state.auto_rec = false;
+        state.all_input = false;
+        state.punch_enabled = false;
+        state.punch_in_wample = 0;
+        state.punch_out_wample = wamples;
+        state.rehearsal = false;
+        state.input_routing = InputRoutingPreset::default();
+        state.set_jack_rate(None);
+        apply_song_locate_state(
+            &mut state,
+            sample_rate,
+            wamples,
+            write_protected,
+            locate_points,
+            false,
+        )
+    };
+    reset_holds();
+    apply_song_locate_ui(name, id, tracks, write_protected, start, end, locate_points);
+}
+
+/// Update song metadata and locate points without resetting recorder controls.
+pub fn update_song_locate_points(
+    name: &str,
+    sample_rate: u32,
+    wamples: u32,
+    id: u32,
+    tracks: u32,
+    write_protected: bool,
+    locate_points: &[u32],
+) {
+    let (start, end) = {
+        let mut state = recorder();
+        let loop_enabled = state.loop_enabled;
+        apply_song_locate_state(
+            &mut state,
+            sample_rate,
+            wamples,
+            write_protected,
+            locate_points,
+            loop_enabled,
+        )
+    };
+    apply_song_locate_ui(name, id, tracks, write_protected, start, end, locate_points);
 }
 
 pub fn refresh_write_availability() {

@@ -142,6 +142,18 @@ impl<B: SectorSource> UndoStackSource<B> {
         Ok(())
     }
 
+    /// Rename the topmost active overlay.
+    pub fn rename_top_layer(&mut self, name: impl Into<String>) -> bool {
+        let Some(index) = self.active.checked_sub(1) else {
+            return false;
+        };
+        let Some(meta) = self.layer_meta.get_mut(index) else {
+            return false;
+        };
+        meta.name = name.into();
+        true
+    }
+
     /// Restore a persisted touched-cluster map for the top overlay.
     pub fn restore_touched_clusters(
         &mut self,
@@ -320,15 +332,26 @@ impl<B: SectorSource> UndoStackSource<B> {
         sectors * SECTOR_SIZE
     }
 
-    fn write_overlay_meta(&self, layer: usize) -> Result<(), SectorError> {
-        let Some(Some(path)) = self.overlay_paths.get(layer) else {
+    fn write_active_overlay_meta(&self) -> Result<(), SectorError> {
+        let Some(index) = self
+            .active
+            .checked_sub(1)
+            .or_else(|| (!self.layers.is_empty()).then_some(0))
+        else {
             return Ok(());
         };
-        let Some(touched) = self.layer_touched.get(layer) else {
-            return Ok(());
-        };
-        let mut clusters: Vec<u32> = touched.iter().copied().collect();
+        let mut clusters: Vec<u32> = self
+            .layer_touched
+            .get(index)
+            .map(|touched| touched.iter().copied().collect())
+            .unwrap_or_default();
+        if self.active == 0 {
+            clusters.clear();
+        }
         clusters.sort_unstable();
+        let Some(Some(path)) = self.overlay_paths.get(index) else {
+            return Ok(());
+        };
         let mut file = OpenOptions::new()
             .write(true)
             .create(true)
@@ -426,22 +449,18 @@ impl<B: SectorSource> SectorSource for UndoStackSource<B> {
     }
 
     fn sync(&mut self) -> Result<(), SectorError> {
-        if self.active > 0 {
-            let layer_index = self.active - 1;
-            if let Some(layer) = self.layers.get_mut(layer_index) {
-                layer.sync()?;
-            }
-            self.write_overlay_meta(layer_index)?;
+        if let Some(index) = self.active.checked_sub(1)
+            && let Some(layer) = self.layers.get_mut(index)
+        {
+            layer.sync()?;
         }
-        Ok(())
+        self.write_active_overlay_meta()
     }
 }
 
 impl<B: SectorSource> Drop for UndoStackSource<B> {
     fn drop(&mut self) {
-        if self.active > 0 {
-            let _ = self.write_overlay_meta(self.active - 1);
-        }
+        let _ = self.write_active_overlay_meta();
     }
 }
 
@@ -501,22 +520,30 @@ pub fn open_undo_sector_source(
     path: impl AsRef<Path>,
     mode: crate::OpenMode,
 ) -> Result<Box<dyn crate::sector::SectorSource>, SectorError> {
+    Ok(Box::new(open_undo_stack(path, mode)?))
+}
+
+/// Open `path` as a typed undo stack so callers can inspect or change history.
+pub fn open_undo_stack(
+    path: impl AsRef<Path>,
+    mode: crate::OpenMode,
+) -> Result<UndoStackSource<Box<dyn crate::sector::SectorSource>>, SectorError> {
     let path = path.as_ref();
     if crate::is_character_device(path) {
         return Err(SectorError::Unsupported("character device"));
     }
-    match open_undo_sector_source_once(path, mode) {
+    match open_undo_stack_once(path, mode) {
         Err(error) if crate::should_retry_read_only(mode, &error) => {
-            open_undo_sector_source_once(path, crate::OpenMode::ReadOnly)
+            open_undo_stack_once(path, crate::OpenMode::ReadOnly)
         }
         result => result,
     }
 }
 
-fn open_undo_sector_source_once(
+fn open_undo_stack_once(
     path: &Path,
     mode: crate::OpenMode,
-) -> Result<Box<dyn crate::sector::SectorSource>, SectorError> {
+) -> Result<UndoStackSource<Box<dyn crate::sector::SectorSource>>, SectorError> {
     let is_smart = crate::is_smart_image(path)?;
     if mode == crate::OpenMode::ReadWrite {
         if is_smart {
@@ -547,7 +574,7 @@ fn open_undo_sector_source_once(
         let overlay = SmartSectorSource::create(&overlay_path, total)?;
         undo.push_persistent_overlay("session", overlay, &overlay_path)?;
     }
-    Ok(Box::new(undo))
+    Ok(undo)
 }
 
 #[cfg(test)]

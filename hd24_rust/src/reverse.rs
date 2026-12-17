@@ -80,10 +80,28 @@ pub fn reverse_track_wamples(
     start_wample: u32,
     end_wample: u32,
 ) -> Result<(), ReverseError> {
+    let mut source = open_sector_source(path, OpenMode::ReadWrite)?;
+    reverse_track_wamples_on_source(
+        &mut source,
+        project_index,
+        song_index,
+        track,
+        start_wample,
+        end_wample,
+    )
+}
+
+pub fn reverse_track_wamples_on_source<S: SectorSource>(
+    source: &mut S,
+    project_index: usize,
+    song_index: usize,
+    track: u32,
+    start_wample: u32,
+    end_wample: u32,
+) -> Result<(), ReverseError> {
     if project_index == 0 || song_index == 0 {
         return Err(ReverseError::InvalidRange("indexes are one-based"));
     }
-    let source = open_sector_source(path, OpenMode::ReadWrite)?;
     let mut source = WordSwapSource::new(source);
     validate_writable(&source)?;
     let located = locate_song(&mut source, project_index, song_index)?;
@@ -99,10 +117,19 @@ pub fn reverse_edit_range(
     song_index: usize,
     tracks: &[u32],
 ) -> Result<usize, ReverseError> {
+    let mut source = open_sector_source(path, OpenMode::ReadWrite)?;
+    reverse_edit_range_on_source(&mut source, project_index, song_index, tracks)
+}
+
+pub fn reverse_edit_range_on_source<S: SectorSource>(
+    source: &mut S,
+    project_index: usize,
+    song_index: usize,
+    tracks: &[u32],
+) -> Result<usize, ReverseError> {
     if project_index == 0 || song_index == 0 {
         return Err(ReverseError::InvalidRange("indexes are one-based"));
     }
-    let source = open_sector_source(path, OpenMode::ReadWrite)?;
     let mut source = WordSwapSource::new(source);
     validate_writable(&source)?;
     let located = locate_song(&mut source, project_index, song_index)?;

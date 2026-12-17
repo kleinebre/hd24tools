@@ -145,4 +145,5 @@ Cost: 2 MiB read + 2 MiB write per newly-touched cluster (once). Sequential reco
 - Edit menu has `Undo` (`Ctrl+Z`) and `Redo` (`Ctrl+Shift+Z`) entries.
 - Items are disabled when no undo/redo is available.
 - Labels include operation name when available: `Undo <name>` / `Redo <name>`.
-- Current wiring: menu items + label/state helper exist; mounted drive sources are now undo-wrapped by the default opener, but GUI actions still need to invoke `undo`/`redo` on that stack.
+- `open_undo_stack()` returns a typed stack so GUI actions can invoke `undo()`/`redo()` and read labels.
+- `Tools > Reverse audio` renames the active layer to "Reverse audio" and writes through that stack without a confirmation prompt. Undo drops the layer; redo reapplies it. `UndoStackSource::sync()` persists the active layer's touched-cluster map (empty after undo), so other openers observe the same view.

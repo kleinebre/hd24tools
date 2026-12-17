@@ -23,17 +23,17 @@ use hd24_rust::{
     CopyFormat, CopyOptions, DEFAULT_SPLIT_BYTES, FrameRate, ImportError, ImportListOptions,
     ImportWarning, ImportWavOptions, LOCATE_EDIT_IN, LOCATE_EDIT_OUT, LOCATE_LOOP_END,
     LOCATE_LOOP_START, LOCATE_POINT_COUNT, LOCATE_PUNCH_IN, LOCATE_PUNCH_OUT, LOCATE_SONG_START,
-    MAX_TRACKS, OpenMode, SPLIT_SIZES, SongCopyError, SongCopyRequest, Timecode,
-    TransferController, TransferError, TransferProgress, copy_song,
+    MAX_TRACKS, OpenMode, SPLIT_SIZES, SectorSource, SongCopyError, SongCopyRequest, Timecode,
+    TransferController, TransferError, TransferProgress, UndoStackSource, copy_song,
     copy_to_pc_with_progress as transfer_copy_to_pc, create_project, create_song, delete_project,
     delete_song, erase_track, find_orphan_clusters, format_image,
     import_track_list_with_progress_and_warnings, import_wav_to_track_with_warnings,
-    normalize_directory_path, plan_copy, read_track_list, recover_orphan_clusters,
-    recover_song_from_power_failure, reverse_edit_range, save_drive_image, save_header_file,
-    set_last_project, set_last_song, set_project_name, set_song_length, set_song_locate_point,
-    set_song_locate_position, set_song_name, set_song_sample_rate, set_song_track_slip,
-    set_song_write_protected, set_volume_name, sort_project_songs, stripe_smpte_track,
-    stripe_smpte_track_with_timecode,
+    normalize_directory_path, open_undo_stack, plan_copy, read_track_list, recover_orphan_clusters,
+    recover_song_from_power_failure, reverse_edit_range_on_source, save_drive_image,
+    save_header_file, set_last_project, set_last_song, set_project_name, set_song_length,
+    set_song_locate_point, set_song_locate_position, set_song_name, set_song_sample_rate,
+    set_song_track_slip, set_song_write_protected, set_volume_name, sort_project_songs,
+    stripe_smpte_track, stripe_smpte_track_with_timecode,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -96,7 +96,6 @@ const RECOVER_HEADER_FAILURE_MESSAGE: &str =
 const CANNOT_OPEN_DEVICE_IMAGE_MESSAGE: &str = "Cannot open HD24 device image.";
 const CANNOT_OPEN_DEVICE_MESSAGE: &str = "Cannot open HD24 device. Access denied?";
 const GENERATE_OVERWRITE_PROMPT: &str = "This will overwrite the selected tracks, continue?";
-const REVERSE_OVERWRITE_PROMPT: &str = "This will reverse the selected edit range, continue?";
 
 const RATE_CHOICES: [u32; 4] = [44_100, 48_000, 88_200, 96_000];
 const TRACK_CHOICES: [u32; 6] = [2, 6, 8, 12, 16, 24];
@@ -192,6 +191,14 @@ static PLAYBACK: OnceLock<Mutex<Option<PlaybackSession>>> = OnceLock::new();
 static RECORDING_CAPTURE: OnceLock<Mutex<Arc<Mutex<Option<RecordingCapture>>>>> = OnceLock::new();
 static PENDING_TRACK_SLIPS: OnceLock<Mutex<HashMap<PendingSlipKey, i32>>> = OnceLock::new();
 static AUDIO_BACKEND_KIND: OnceLock<AudioBackendKind> = OnceLock::new();
+static UNDO_STATE: OnceLock<Mutex<Option<GuiUndoState>>> = OnceLock::new();
+
+type GuiUndoStack = UndoStackSource<Box<dyn SectorSource>>;
+
+struct GuiUndoState {
+    path: PathBuf,
+    stack: GuiUndoStack,
+}
 
 #[derive(Clone, Debug, Default)]
 struct TransferRunState {
@@ -293,7 +300,8 @@ fn finalize_recording_capture(final_wamples: u32) {
     match capture.commit(final_wamples) {
         Ok(commit) => {
             let sample_rate = recorder::state().sample_rate.max(1);
-            let duration = hd24_rust::catalog::format_wamples_timecode(commit.final_wamples, sample_rate);
+            let duration =
+                hd24_rust::catalog::format_wamples_timecode(commit.final_wamples, sample_rate);
             set_output(
                 "status_message",
                 &format!(
@@ -1943,7 +1951,7 @@ fn build_window(catalog: &DriveCatalog) -> window::Window {
     );
     add_menu_item(
         &mut menu_bar,
-        "&Tools/&Reverse edit range",
+        "&Tools/&Reverse audio",
         menu::MenuFlag::Normal,
     );
     add_menu_item(&mut menu_bar, "&Tools/&Options...", menu::MenuFlag::Normal);
@@ -1992,10 +2000,10 @@ fn build_window(catalog: &DriveCatalog) -> window::Window {
             let Some(path) = menu_path_for_action(action) else {
                 return false;
             };
-            if let Some(item) = menu_bar_handle.find_item(&path) {
-                if !item.active() {
-                    return true;
-                }
+            if let Some(item) = menu_bar_handle.find_item(path)
+                && !item.active()
+            {
+                return true;
             }
             apply_menu_action(action);
             true
@@ -3628,16 +3636,35 @@ fn current_song_wample() -> u32 {
         .unwrap_or_else(|| recorder::state().position_wample)
 }
 
-fn selected_catalog_song_sample_rate() -> Option<u32> {
-    let catalog = stored_catalog()?;
-    let project_index = choice_value_opt("project_name")?;
-    let song_index = choice_value_opt("song_name")?;
-    catalog
+fn refresh_locate_point_ui(
+    catalog: &DriveCatalog,
+    project_index: usize,
+    song_index: usize,
+    locate_index: usize,
+) -> Option<SongCatalog> {
+    let song = catalog
         .projects
         .get(project_index)?
         .songs
-        .get(song_index)
-        .map(|song| song.sample_rate)
+        .get(song_index.checked_sub(1)?)?
+        .clone();
+    set_choice_value("project_name", project_index as i32);
+    set_choice_value("song_name", song_index as i32);
+    populate_locate_points(&song.locate_points);
+    set_choice_value("song_locate_points", locate_index as i32);
+    update_locate_controls();
+    let wamples = song.locate_point_wamples.last().copied().unwrap_or(0);
+    recorder::update_song_locate_points(
+        &song.name,
+        song.sample_rate,
+        wamples,
+        song_index as u32,
+        song.logical_channels,
+        song.write_protected,
+        &song.locate_point_wamples,
+    );
+    update_snapshot();
+    Some(song)
 }
 
 fn set_edit_locate_ui(locate_index: usize) {
@@ -3662,23 +3689,25 @@ fn set_edit_locate_ui(locate_index: usize) {
         dialog::alert_default(&format!("Cannot set edit point: {error}"));
         return;
     }
-    refresh_catalog(&catalog.path);
-    set_choice_value("project_name", project_index as i32);
-    set_choice_value("song_name", song_index as i32);
-    refresh_song_info();
-    set_choice_value("song_locate_points", locate_index as i32);
-    update_locate_controls();
+    let reloaded = match reload_catalog_without_ui(&catalog.path) {
+        Ok(catalog) => catalog,
+        Err(error) => {
+            dialog::alert_default(&format!("Cannot reopen catalog: {error}"));
+            return;
+        }
+    };
+    let Some(song) = refresh_locate_point_ui(&reloaded, project_index, song_index, locate_index)
+    else {
+        dialog::alert_default("Selected song is missing after setting the edit point.");
+        return;
+    };
     let label = if locate_index == LOCATE_EDIT_IN {
         "Edit start"
     } else {
         "Edit end"
     };
-    let sample_rate = selected_catalog_song_sample_rate().unwrap_or_else(|| recorder::state().sample_rate.max(1));
-    let timecode = hd24_rust::catalog::format_wamples_timecode(wamples, sample_rate.max(1));
-    set_output(
-        "status_message",
-        &format!("{label} set to {timecode}"),
-    );
+    let timecode = hd24_rust::catalog::format_wamples_timecode(wamples, song.sample_rate.max(1));
+    set_output("status_message", &format!("{label} set to {timecode}"));
     update_snapshot();
 }
 
@@ -3703,12 +3732,17 @@ fn apply_locate_edit_result(
         dialog::alert_default(&format!("Cannot edit locate point: {error}"));
         return;
     }
-    refresh_catalog(&catalog.path);
-    set_choice_value("project_name", project_index as i32);
-    set_choice_value("song_name", song_index as i32);
-    refresh_song_info();
-    set_choice_value("song_locate_points", locate_index as i32);
-    update_locate_controls();
+    let reloaded = match reload_catalog_without_ui(&catalog.path) {
+        Ok(catalog) => catalog,
+        Err(error) => {
+            dialog::alert_default(&format!("Cannot reopen catalog: {error}"));
+            return;
+        }
+    };
+    if refresh_locate_point_ui(&reloaded, project_index, song_index, locate_index).is_none() {
+        dialog::alert_default("Selected song is missing after editing the locate point.");
+        return;
+    }
     if result.use_as_range {
         if locate_index == LOCATE_LOOP_START {
             set_copy_range_endpoint("copy_from", result.wamples);
@@ -4368,49 +4402,75 @@ fn reverse_edit_range_ui() {
         show_action_error("No tracks selected for Reverse");
         return;
     }
-    let Some((catalog, project_index, song_index, _)) = selected_song("reverse an edit range")
-    else {
+    let Some((catalog, project_index, song_index, _)) = selected_song("reverse audio") else {
         return;
     };
     if !require_write_mode() {
         return;
     }
     if recording_is_active() {
-        show_action_error("Stop recording before reversing an edit range");
+        show_action_error("Stop recording before reversing audio");
         return;
     }
     if playback_is_playing() {
-        show_action_error("Stop playback before reversing an edit range");
+        show_action_error("Stop playback before reversing audio");
         return;
     }
-    let choice = dialog::choice2_default(REVERSE_OVERWRITE_PROMPT, "Yes", "No", "");
-    if !generate_confirmed(choice) {
-        set_output("status_message", "Reverse cancelled");
+    if let Err(error) = ensure_undo_stack(&catalog.path) {
+        show_action_error(&format!("Cannot prepare undo for reverse: {error}"));
         return;
     }
 
     let mut completed = 0usize;
     let mut errors = Vec::new();
-    for track in tracks {
-        let result = reverse_edit_range(&catalog.path, project_index + 1, song_index, &[track]);
-        match result {
-            Ok(_) => completed += 1,
-            Err(error) => errors.push(format!("track {}: {error}", track + 1)),
+    let mut sync_error = None;
+    {
+        let mut state = undo_state();
+        let Some(entry) = state.as_mut() else {
+            show_action_error("Cannot prepare undo for reverse");
+            return;
+        };
+        if entry.stack.can_redo() {
+            entry.stack.redo();
         }
+        if !entry.stack.rename_top_layer("Reverse audio") {
+            show_action_error("Cannot prepare undo for reverse");
+            return;
+        }
+        for track in tracks {
+            let result = reverse_edit_range_on_source(
+                &mut entry.stack,
+                project_index + 1,
+                song_index,
+                &[track],
+            );
+            match result {
+                Ok(_) => completed += 1,
+                Err(error) => errors.push(format!("track {}: {error}", track + 1)),
+            }
+        }
+        if let Err(error) = entry.stack.sync() {
+            sync_error = Some(error.to_string());
+        }
+    }
+    if let Some(error) = sync_error {
+        show_action_error(&format!("Cannot save undo state: {error}"));
+        return;
     }
     if errors.is_empty() {
         set_output(
             "status_message",
-            &format!("Reversed edit range on {completed} selected track(s)"),
+            &format!("Reversed audio on {completed} selected track(s)"),
         );
     } else {
         let message = format!(
-            "Reversed edit range on {completed} selected track(s), {} failed: {}",
+            "Reversed audio on {completed} selected track(s), {} failed: {}",
             errors.len(),
             errors.join("; ")
         );
         show_action_error(&message);
     }
+    refresh_edit_menu();
     update_snapshot();
 }
 
@@ -4578,10 +4638,23 @@ fn add_menu_item_with_shortcut(
 }
 
 #[cfg(test)]
-fn edit_menu_state_for_test(undo: Option<&str>, redo: Option<&str>) -> (String, bool, String, bool) {
-    let undo_label = menu_label_undo(undo);
-    let redo_label = menu_label_redo(redo);
+fn edit_menu_state_for_test(
+    undo: Option<&str>,
+    redo: Option<&str>,
+) -> (String, bool, String, bool) {
+    let undo_label = menu_path_undo(undo);
+    let redo_label = menu_path_redo(redo);
     (undo_label, undo.is_some(), redo_label, redo.is_some())
+}
+
+#[cfg(test)]
+fn edit_menu_item_labels_for_test(undo: Option<&str>, redo: Option<&str>) -> (String, String) {
+    (menu_item_label_undo(undo), menu_item_label_redo(redo))
+}
+
+#[cfg(test)]
+fn edit_menu_paths_for_test(undo: Option<&str>, redo: Option<&str>) -> (String, String) {
+    (menu_path_undo(undo), menu_path_redo(redo))
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -4635,11 +4708,11 @@ fn menu_action(path: &str) -> Option<MenuAction> {
         "&File/&Recovery/Recover song from &power failure" => MenuAction::RecoverPowerFailure,
         "&File/&Recovery/&Wavefix..." => MenuAction::Wavefix,
         "&File/E&xit" => MenuAction::Exit,
-        p if p == menu_label_undo(None) || p.starts_with("&Edit/&Undo ") => MenuAction::Undo,
-        p if p == menu_label_redo(None) || p.starts_with("&Edit/&Redo ") => MenuAction::Redo,
+        p if p == menu_path_undo(None) || p.starts_with("&Edit/&Undo ") => MenuAction::Undo,
+        p if p == menu_path_redo(None) || p.starts_with("&Edit/&Redo ") => MenuAction::Redo,
         "&Edit/&Set Edit Start" => MenuAction::SetEditStart,
         "&Edit/Set Edit &End" => MenuAction::SetEditEnd,
-        "&Tools/&Reverse edit range" => MenuAction::ReverseEditRange,
+        "&Tools/&Reverse audio" => MenuAction::ReverseEditRange,
         "&Tools/Alter &order of songs in project/Sort &Alphabetically" => MenuAction::SortSongs,
         "&Tools/&Generate/SMPTE" => MenuAction::GenerateSmpte,
         "&Tools/&Generate/Silence" => MenuAction::GenerateSilence,
@@ -4655,24 +4728,37 @@ fn menu_action(path: &str) -> Option<MenuAction> {
     Some(action)
 }
 
-fn menu_label_undo(name: Option<&str>) -> String {
+fn undo_item_text(name: Option<&str>) -> String {
     match name {
-        Some(name) if !name.is_empty() => format!("&Edit/&Undo {name}\t"),
-        _ => "&Edit/&Undo\t".to_owned(),
+        Some(name) if !name.is_empty() => format!("&Undo {name}"),
+        _ => "&Undo".to_owned(),
     }
 }
 
-fn menu_label_redo(name: Option<&str>) -> String {
+fn redo_item_text(name: Option<&str>) -> String {
     match name {
-        Some(name) if !name.is_empty() => format!("&Edit/&Redo {name}\t"),
-        _ => "&Edit/&Redo\t".to_owned(),
+        Some(name) if !name.is_empty() => format!("&Redo {name}"),
+        _ => "&Redo".to_owned(),
     }
 }
 
-fn set_menu_item_enabled_by_path(menu: &menu::MenuBar, path: &str, enabled: bool) {
-    let Some(mut item) = menu.find_item(path) else {
-        return;
-    };
+fn menu_item_label_undo(name: Option<&str>) -> String {
+    undo_item_text(name)
+}
+
+fn menu_item_label_redo(name: Option<&str>) -> String {
+    redo_item_text(name)
+}
+
+fn menu_path_undo(name: Option<&str>) -> String {
+    format!("&Edit/{}", undo_item_text(name))
+}
+
+fn menu_path_redo(name: Option<&str>) -> String {
+    format!("&Edit/{}", redo_item_text(name))
+}
+
+fn set_menu_item_enabled(item: &mut menu::MenuItem, enabled: bool) {
     if enabled {
         item.activate();
     } else {
@@ -4683,22 +4769,24 @@ fn set_menu_item_enabled_by_path(menu: &menu::MenuBar, path: &str, enabled: bool
 fn refresh_edit_menu_bar(menu: &menu::MenuBar) {
     let undo = undo_label();
     let redo = redo_label();
-    let undo_path = menu_label_undo(undo.as_deref());
-    let redo_path = menu_label_redo(redo.as_deref());
-    if let Some(mut item) = menu.find_item("&Edit/&Undo\t") {
-        item.set_label(&undo_path);
+    let undo_path = menu_path_undo(undo.as_deref());
+    let redo_path = menu_path_redo(redo.as_deref());
+    let undo_item_label = menu_item_label_undo(undo.as_deref());
+    let redo_item_label = menu_item_label_redo(redo.as_deref());
+    if let Some(mut item) = menu
+        .find_item(&undo_path)
+        .or_else(|| menu.find_item(&menu_path_undo(None)))
+    {
+        item.set_label(&undo_item_label);
+        set_menu_item_enabled(&mut item, undo.is_some());
     }
-    if let Some(mut item) = menu.find_item(&undo_path) {
-        item.set_label(&undo_path);
+    if let Some(mut item) = menu
+        .find_item(&redo_path)
+        .or_else(|| menu.find_item(&menu_path_redo(None)))
+    {
+        item.set_label(&redo_item_label);
+        set_menu_item_enabled(&mut item, redo.is_some());
     }
-    set_menu_item_enabled_by_path(menu, &undo_path, undo.is_some());
-    if let Some(mut item) = menu.find_item("&Edit/&Redo\t") {
-        item.set_label(&redo_path);
-    }
-    if let Some(mut item) = menu.find_item(&redo_path) {
-        item.set_label(&redo_path);
-    }
-    set_menu_item_enabled_by_path(menu, &redo_path, redo.is_some());
 }
 
 fn refresh_edit_menu() {
@@ -4709,25 +4797,71 @@ fn refresh_edit_menu() {
 }
 
 fn undo_label() -> Option<String> {
-    None
+    undo_state()
+        .as_ref()
+        .and_then(|entry| entry.stack.undo_label().map(str::to_owned))
 }
 
 fn redo_label() -> Option<String> {
-    None
+    undo_state()
+        .as_ref()
+        .and_then(|entry| entry.stack.redo_label().map(str::to_owned))
 }
 
 fn undo_action_ui() {
-    show_unavailable("Undo");
+    let label = {
+        let mut state = undo_state();
+        let Some(entry) = state.as_mut() else {
+            show_action_error("Nothing to undo");
+            return;
+        };
+        let Some(label) = entry.stack.undo_label().map(str::to_owned) else {
+            show_action_error("Nothing to undo");
+            return;
+        };
+        if !entry.stack.undo() {
+            show_action_error("Nothing to undo");
+            return;
+        }
+        if let Err(error) = entry.stack.sync() {
+            show_action_error(&format!("Cannot save undo state: {error}"));
+            return;
+        }
+        label
+    };
+    set_output("status_message", &format!("Undid {label}"));
+    refresh_edit_menu();
 }
 
 fn redo_action_ui() {
-    show_unavailable("Redo");
+    let label = {
+        let mut state = undo_state();
+        let Some(entry) = state.as_mut() else {
+            show_action_error("Nothing to redo");
+            return;
+        };
+        let Some(label) = entry.stack.redo_label().map(str::to_owned) else {
+            show_action_error("Nothing to redo");
+            return;
+        };
+        if !entry.stack.redo() {
+            show_action_error("Nothing to redo");
+            return;
+        }
+        if let Err(error) = entry.stack.sync() {
+            show_action_error(&format!("Cannot save undo state: {error}"));
+            return;
+        }
+        label
+    };
+    set_output("status_message", &format!("Redid {label}"));
+    refresh_edit_menu();
 }
 
 fn menu_path_for_action(action: MenuAction) -> Option<&'static str> {
     match action {
-        MenuAction::Undo => Some("&Edit/&Undo\t"),
-        MenuAction::Redo => Some("&Edit/&Redo\t"),
+        MenuAction::Undo => Some("&Edit/&Undo"),
+        MenuAction::Redo => Some("&Edit/&Redo"),
         MenuAction::SetEditStart => Some("&Edit/&Set Edit Start"),
         MenuAction::SetEditEnd => Some("&Edit/Set Edit &End"),
         _ => None,
@@ -5454,6 +5588,12 @@ fn refresh_catalog(path: &Path) {
     {
         dialog::alert_default(&format!("Cannot open {}: {error}", path.display()));
     }
+}
+
+fn reload_catalog_without_ui(path: &Path) -> Result<DriveCatalog, hd24_rust::SectorError> {
+    let catalog = DriveCatalog::open_with_options(path, current_catalog_options(path))?;
+    store_catalog(catalog.clone());
+    Ok(catalog)
 }
 
 fn current_catalog_options(path: &Path) -> CatalogOpenOptions {
@@ -7063,6 +7203,27 @@ fn drive_set() -> MutexGuard<'static, DriveSet> {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     }
+}
+
+fn undo_state() -> MutexGuard<'static, Option<GuiUndoState>> {
+    let mutex = UNDO_STATE.get_or_init(|| Mutex::new(None));
+    match mutex.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+fn ensure_undo_stack(path: &Path) -> Result<(), String> {
+    let mut state = undo_state();
+    if state.as_ref().is_some_and(|entry| entry.path == path) {
+        return Ok(());
+    }
+    let stack = open_undo_stack(path, OpenMode::ReadWrite).map_err(|error| error.to_string())?;
+    *state = Some(GuiUndoState {
+        path: path.to_path_buf(),
+        stack,
+    });
+    Ok(())
 }
 
 fn active_drive() -> Option<usize> {
