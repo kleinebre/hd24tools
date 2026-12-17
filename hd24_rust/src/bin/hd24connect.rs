@@ -1708,6 +1708,25 @@ fn persist_song_selection() {
     let _ = set_last_song(&catalog.path, project_index + 1, song_index);
 }
 
+fn project_choice_changed_ui() {
+    if pending_undo_prompt("changing projects") {
+        if let Some(catalog) = stored_catalog() {
+            populate_project_choice(&catalog);
+        }
+        refresh_song_choice();
+        return;
+    }
+    refresh_song_choice();
+}
+
+fn song_choice_changed_ui() {
+    if pending_undo_prompt("changing songs") {
+        refresh_song_choice();
+        return;
+    }
+    refresh_song_info();
+}
+
 fn open_initial_catalog_with_options(
     selection: &InitialSelection,
     options: &Options,
@@ -1842,6 +1861,16 @@ fn build_window(catalog: &DriveCatalog) -> window::Window {
         &mut menu_bar,
         "&File/&Save drive image...",
         menu::MenuFlag::Normal,
+    );
+    add_menu_item(
+        &mut menu_bar,
+        "&File/Save &changes",
+        menu::MenuFlag::Inactive,
+    );
+    add_menu_item(
+        &mut menu_bar,
+        "&File/&Revert changes",
+        menu::MenuFlag::MenuDivider | menu::MenuFlag::Inactive,
     );
     add_menu_item(
         &mut menu_bar,
@@ -2251,7 +2280,7 @@ fn build_project_song_tab() {
     project_name.set_down_frame(enums::FrameType::BorderBox);
     project_name.set_label_size(12);
     project_name.set_text_size(12);
-    project_name.set_callback(|_| refresh_song_choice());
+    project_name.set_callback(|_| project_choice_changed_ui());
 
     let mut project_songs = output::Output::default()
         .with_pos(155, 105)
@@ -2270,7 +2299,7 @@ fn build_project_song_tab() {
     song_name.set_down_frame(enums::FrameType::BorderBox);
     song_name.set_label_size(12);
     song_name.set_text_size(12);
-    song_name.set_callback(|_| refresh_song_info());
+    song_name.set_callback(|_| song_choice_changed_ui());
 
     let mut song_tracks = output::Output::default()
         .with_pos(155, 180)
@@ -4666,6 +4695,8 @@ enum MenuAction {
     DetectDrives,
     OpenImage,
     SaveImage,
+    SaveChanges,
+    RevertChanges,
     ExportCatalog,
     PrintCatalog,
     SaveMixerFile,
@@ -4700,6 +4731,8 @@ fn menu_action(path: &str) -> Option<MenuAction> {
         "&File/&Detect HD24 drives" => MenuAction::DetectDrives,
         "&File/&Open drive image..." => MenuAction::OpenImage,
         "&File/&Save drive image..." => MenuAction::SaveImage,
+        "&File/Save &changes" => MenuAction::SaveChanges,
+        "&File/&Revert changes" => MenuAction::RevertChanges,
         "&File/&Catalog/&Export catalog..." => MenuAction::ExportCatalog,
         "&File/&Catalog/&Print catalog" => MenuAction::PrintCatalog,
         "&File/&Mixer/&Save mixer settings to file,,," => MenuAction::SaveMixerFile,
@@ -4782,6 +4815,18 @@ fn find_edit_menu_item(menu: &menu::MenuBar, prefix: &str) -> Option<menu::MenuI
     None
 }
 
+fn find_file_menu_item(menu: &menu::MenuBar, label: &str) -> Option<menu::MenuItem> {
+    for index in 0..menu.size() {
+        let Some(text) = menu.text(index) else {
+            continue;
+        };
+        if text == label {
+            return menu.at(index);
+        }
+    }
+    None
+}
+
 fn undo_redo_blocked() -> bool {
     recording_is_active() || playback_is_active()
 }
@@ -4799,6 +4844,13 @@ fn refresh_edit_menu_bar(menu: &menu::MenuBar) {
     if let Some(mut item) = find_edit_menu_item(menu, "&Redo") {
         item.set_label(&redo_item_label);
         set_menu_item_enabled(&mut item, redo.is_some());
+    }
+    let pending = active_catalog_path().is_some_and(|path| has_pending_undo_changes(&path));
+    if let Some(mut item) = find_file_menu_item(menu, "Save &changes") {
+        set_menu_item_enabled(&mut item, pending);
+    }
+    if let Some(mut item) = find_file_menu_item(menu, "&Revert changes") {
+        set_menu_item_enabled(&mut item, pending);
     }
 }
 
@@ -4819,6 +4871,133 @@ fn redo_label() -> Option<String> {
     undo_state()
         .as_ref()
         .and_then(|entry| entry.stack.redo_label().map(str::to_owned))
+}
+
+fn active_catalog_path() -> Option<PathBuf> {
+    stored_catalog()
+        .map(|catalog| catalog.path)
+        .filter(|path| !path.as_os_str().is_empty())
+}
+
+fn has_pending_undo_changes(path: &Path) -> bool {
+    let mut state = undo_state();
+    if let Some(entry) = state.as_mut()
+        && entry.path == path
+    {
+        let _ = entry.stack.sync();
+        let stack_pending = entry.stack.has_pending_changes();
+        let overlay_pending = hd24_rust::overlay_has_pending_changes(path).unwrap_or(false);
+        return stack_pending || overlay_pending;
+    }
+    drop(state);
+    hd24_rust::overlay_has_pending_changes(path).unwrap_or(false)
+}
+
+fn pending_undo_prompt(action: &str) -> bool {
+    let Some(path) = active_catalog_path() else {
+        return true;
+    };
+    if !has_pending_undo_changes(&path) {
+        return true;
+    }
+    let prompt = format!("There are pending undo changes. Save changes before {action}?");
+    let choice = dialog::choice2_default(&prompt, "&Save", "&Discard", "&Cancel");
+    match choice {
+        Some(0) => save_pending_undo_changes(&path),
+        Some(1) => discard_pending_undo_changes(&path),
+        _ => false,
+    }
+}
+
+fn save_pending_undo_changes(path: &Path) -> bool {
+    let mut state = undo_state();
+    if let Some(entry) = state.as_mut()
+        && entry.path == path
+        && let Err(error) = entry.stack.sync()
+    {
+        dialog::alert_default(&format!("Cannot save changes: {error}"));
+        return false;
+    }
+    *state = None;
+    drop(state);
+    match open_undo_stack(path, OpenMode::ReadWrite) {
+        Ok(mut stack) => {
+            if let Err(error) = hd24_rust::flatten_to_base(&mut stack, path) {
+                dialog::alert_default(&format!("Cannot save changes: {error}"));
+                return false;
+            }
+            set_output("status_message", "Pending changes saved.");
+            refresh_edit_menu();
+            true
+        }
+        Err(error) => {
+            dialog::alert_default(&format!("Cannot save changes: {error}"));
+            false
+        }
+    }
+}
+
+fn discard_pending_undo_changes(path: &Path) -> bool {
+    let mut state = undo_state();
+    if let Some(entry) = state.as_mut()
+        && entry.path == path
+    {
+        let _ = entry.stack.sync();
+    }
+    *state = None;
+    drop(state);
+    match open_undo_stack(path, OpenMode::ReadWrite) {
+        Ok(mut stack) => {
+            if let Err(error) = hd24_rust::discard_overlay(&mut stack, path) {
+                dialog::alert_default(&format!("Cannot revert changes: {error}"));
+                return false;
+            }
+            set_output("status_message", "Pending changes reverted.");
+            refresh_edit_menu();
+            true
+        }
+        Err(error) => {
+            dialog::alert_default(&format!("Cannot revert changes: {error}"));
+            false
+        }
+    }
+}
+
+fn save_changes_ui() {
+    let Some(path) = active_catalog_path() else {
+        show_action_error("No drive selected");
+        return;
+    };
+    if !has_pending_undo_changes(&path) {
+        set_output("status_message", "No pending changes to save.");
+        return;
+    }
+    if save_pending_undo_changes(&path) {
+        refresh_catalog(&path);
+    }
+}
+
+fn revert_changes_ui() {
+    let Some(path) = active_catalog_path() else {
+        show_action_error("No drive selected");
+        return;
+    };
+    if !has_pending_undo_changes(&path) {
+        set_output("status_message", "No pending changes to revert.");
+        return;
+    }
+    if dialog::choice2_default(
+        "Discard all pending undo changes?",
+        "&Revert",
+        "&Cancel",
+        "",
+    ) != Some(0)
+    {
+        return;
+    }
+    if discard_pending_undo_changes(&path) {
+        refresh_catalog(&path);
+    }
 }
 
 fn undo_action_ui() {
@@ -4846,8 +5025,12 @@ fn undo_action_ui() {
         }
         label
     };
-    set_output("status_message", &format!("Undid {label}"));
-    refresh_edit_menu();
+    if let Some(path) = active_catalog_path() {
+        refresh_catalog(&path);
+    } else {
+        set_output("status_message", &format!("Undid {label}"));
+        refresh_edit_menu();
+    }
 }
 
 fn redo_action_ui() {
@@ -4875,8 +5058,12 @@ fn redo_action_ui() {
         }
         label
     };
-    set_output("status_message", &format!("Redid {label}"));
-    refresh_edit_menu();
+    if let Some(path) = active_catalog_path() {
+        refresh_catalog(&path);
+    } else {
+        set_output("status_message", &format!("Redid {label}"));
+        refresh_edit_menu();
+    }
 }
 
 fn menu_path_for_action(action: MenuAction) -> Option<&'static str> {
@@ -4928,6 +5115,8 @@ fn apply_menu_action(action: MenuAction) {
         MenuAction::OpenImage => open_image_dialog(),
         MenuAction::SelectDevice => select_device_dialog(),
         MenuAction::SaveImage => save_image_dialog(),
+        MenuAction::SaveChanges => save_changes_ui(),
+        MenuAction::RevertChanges => revert_changes_ui(),
         MenuAction::ExportCatalog => export_catalog_dialog(),
         MenuAction::PrintCatalog => print_catalog(),
         MenuAction::SaveMixerFile => mixer::save_dialog(),
@@ -4938,7 +5127,11 @@ fn apply_menu_action(action: MenuAction) {
         MenuAction::CreateHeader => create_header_dialog(),
         MenuAction::RecoverPowerFailure => recover_song_dialog(),
         MenuAction::Wavefix => show_unavailable("Wavefix"),
-        MenuAction::Exit => app::quit(),
+        MenuAction::Exit => {
+            if pending_undo_prompt("quitting") {
+                app::quit();
+            }
+        }
         MenuAction::Undo => undo_action_ui(),
         MenuAction::Redo => redo_action_ui(),
         MenuAction::SetEditStart => set_edit_locate_ui(LOCATE_EDIT_IN),
@@ -5022,6 +5215,9 @@ fn options_dialog_ui() {
 }
 
 fn detect_drives() {
+    if !pending_undo_prompt("detecting drives") {
+        return;
+    }
     match detect_fst_drives() {
         Ok(drives) => match drives.into_iter().next() {
             Some(path) => refresh_catalog(&path),
@@ -5227,6 +5423,9 @@ fn open_image_dialog() {
 }
 
 fn open_image_path(path: &Path) {
+    if !pending_undo_prompt("opening another image") {
+        return;
+    }
     match open_catalog_with_options_and_probe(path, CatalogOpenOptions::new(selected_open_mode())) {
         Ok(()) => return,
         Err(error) if is_invalid_catalog_error(&error) => {}
@@ -7021,6 +7220,13 @@ fn select_tab(tab: Tab) {
 }
 
 fn select_project(index: usize) {
+    if !pending_undo_prompt("changing projects") {
+        if let Some(catalog) = stored_catalog() {
+            populate_project_choice(&catalog);
+        }
+        refresh_song_choice();
+        return;
+    }
     let Some(mut choice) = app::widget_from_id::<menu::Choice>("project_name") else {
         return;
     };
@@ -7030,6 +7236,10 @@ fn select_project(index: usize) {
 }
 
 fn select_song(index: usize) {
+    if !pending_undo_prompt("changing songs") {
+        refresh_song_choice();
+        return;
+    }
     let Some(mut choice) = app::widget_from_id::<menu::Choice>("song_name") else {
         return;
     };
@@ -7315,6 +7525,10 @@ fn select_drive(index: usize) {
     if index >= DRIVE_COUNT {
         return;
     }
+    if !pending_undo_prompt("changing drives") {
+        refresh_drive_buttons();
+        return;
+    }
     let _ = playback_stop();
     recorder::stop();
     recorder::clear_track_selection();
@@ -7341,6 +7555,10 @@ fn select_drive(index: usize) {
 }
 
 fn deselect_drive() {
+    if !pending_undo_prompt("deselecting the drive") {
+        refresh_drive_buttons();
+        return;
+    }
     let _ = playback_stop();
     recorder::stop();
     recorder::clear_track_selection();

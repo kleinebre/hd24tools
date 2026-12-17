@@ -505,3 +505,89 @@ fn undo_clears_persisted_touched_clusters() {
             .is_empty()
     );
 }
+
+#[test]
+fn pending_changes_false_for_empty_rw_session() {
+    let (base_path, _) = make_base_image("pending_empty", 16);
+    let overlay_path = default_overlay_path(base_path.path());
+    let _cleanup = SidecarCleanup(overlay_path.clone());
+    let undo = crate::open_undo_stack(base_path.path(), crate::OpenMode::ReadWrite).unwrap();
+    assert!(!undo.has_pending_changes());
+}
+
+#[test]
+fn pending_changes_true_after_write() {
+    let (base_path, _) = make_base_image("pending_write", 16);
+    let overlay_path = default_overlay_path(base_path.path());
+    let _cleanup = SidecarCleanup(overlay_path.clone());
+    let mut undo = crate::open_undo_stack(base_path.path(), crate::OpenMode::ReadWrite).unwrap();
+    undo.write_sectors(1, &pattern(1, 0xAA)).unwrap();
+    assert!(undo.has_pending_changes());
+}
+
+#[test]
+fn flatten_writes_visible_state_to_base_and_clears_pending() {
+    let (base_path, mut base) = make_base_image("flatten", 16);
+    base.write_sectors(2, &pattern(2, 0x22)).unwrap();
+    drop(base);
+    let overlay_path = default_overlay_path(base_path.path());
+    let _cleanup = SidecarCleanup(overlay_path.clone());
+
+    let mut undo = crate::open_undo_stack(base_path.path(), crate::OpenMode::ReadWrite).unwrap();
+    undo.write_sectors(2, &pattern(2, 0xCC)).unwrap();
+    undo.sync().unwrap();
+    crate::undo::flatten_to_base(&mut undo, base_path.path()).unwrap();
+
+    let mut reopened = crate::raw::RawSectorSource::open_read_only(base_path.path()).unwrap();
+    let mut buf = [0u8; SECTOR_SIZE];
+    reopened.read_sectors(2, &mut buf).unwrap();
+    assert_eq!(buf, pattern(2, 0xCC));
+    assert!(!undo.has_pending_changes());
+    assert!(!overlay_path.exists());
+}
+
+#[test]
+fn flatten_after_undo_keeps_base_and_clears_pending() {
+    let (base_path, mut base) = make_base_image("flatten_undo", 16);
+    base.write_sectors(2, &pattern(2, 0x22)).unwrap();
+    drop(base);
+    let overlay_path = default_overlay_path(base_path.path());
+    let _cleanup = SidecarCleanup(overlay_path.clone());
+
+    let mut undo = crate::open_undo_stack(base_path.path(), crate::OpenMode::ReadWrite).unwrap();
+    undo.write_sectors(2, &pattern(2, 0xCC)).unwrap();
+    assert!(undo.undo());
+    assert!(!undo.has_pending_changes());
+    crate::undo::flatten_to_base(&mut undo, base_path.path()).unwrap();
+
+    let mut reopened = crate::raw::RawSectorSource::open_read_only(base_path.path()).unwrap();
+    let mut buf = [0u8; SECTOR_SIZE];
+    reopened.read_sectors(2, &mut buf).unwrap();
+    assert_eq!(buf, pattern(2, 0x22));
+    assert!(!undo.has_pending_changes());
+    assert!(!overlay_path.exists());
+}
+
+#[test]
+fn discard_changes_removes_overlay_and_restores_base_view() {
+    let (base_path, mut base) = make_base_image("discard", 16);
+    base.write_sectors(2, &pattern(2, 0x22)).unwrap();
+    drop(base);
+    let overlay_path = default_overlay_path(base_path.path());
+    let _cleanup = SidecarCleanup(overlay_path.clone());
+
+    let mut undo = crate::open_undo_stack(base_path.path(), crate::OpenMode::ReadWrite).unwrap();
+    undo.write_sectors(2, &pattern(2, 0xCC)).unwrap();
+    undo.sync().unwrap();
+    crate::undo::discard_overlay(&mut undo, base_path.path()).unwrap();
+
+    let mut buf = [0u8; SECTOR_SIZE];
+    undo.read_sectors(2, &mut buf).unwrap();
+    assert_eq!(buf, pattern(2, 0x22));
+
+    let mut reopened = crate::raw::RawSectorSource::open_read_only(base_path.path()).unwrap();
+    reopened.read_sectors(2, &mut buf).unwrap();
+    assert_eq!(buf, pattern(2, 0x22));
+    assert!(!undo.has_pending_changes());
+    assert!(!overlay_path.exists());
+}

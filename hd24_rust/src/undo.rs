@@ -86,6 +86,27 @@ impl<B: SectorSource> UndoStackSource<B> {
         self.cluster_count
     }
 
+    pub fn has_pending_changes(&self) -> bool {
+        self.layer_touched
+            .iter()
+            .take(self.active)
+            .any(|t| !t.is_empty())
+    }
+
+    pub fn overlay_path(&self, layer: usize) -> Option<&Path> {
+        self.overlay_paths.get(layer).and_then(|p| p.as_deref())
+    }
+
+    pub fn clear_history(&mut self) {
+        self.layers.clear();
+        self.active = 0;
+        self.top_layer.fill(BASE_LAYER);
+        self.top_entry.fill(0);
+        self.layer_touched.clear();
+        self.layer_meta.clear();
+        self.overlay_paths.clear();
+    }
+
     /// Topmost active layer for `cluster` (`0` = base).
     pub fn top_layer_for_cluster(&self, cluster: usize) -> Option<u16> {
         self.top_layer.get(cluster).copied()
@@ -489,6 +510,85 @@ fn overlay_meta_path(overlay: impl AsRef<Path>) -> PathBuf {
     let mut os = overlay.as_os_str().to_os_string();
     os.push(".meta");
     PathBuf::from(os)
+}
+
+fn remove_overlay_files(path: impl AsRef<Path>) {
+    let path = path.as_ref();
+    let _ = std::fs::remove_file(path);
+    let _ = std::fs::remove_file(overlay_meta_path(path));
+}
+
+pub fn overlay_has_pending_changes(path: impl AsRef<Path>) -> Result<bool, SectorError> {
+    let overlay = default_overlay_path(path);
+    if !overlay.exists() {
+        return Ok(false);
+    }
+    let clusters = read_overlay_meta(overlay_meta_path(&overlay))?;
+    Ok(!clusters.is_empty())
+}
+
+fn open_base_read_write(path: &Path) -> Result<Box<dyn crate::sector::SectorSource>, SectorError> {
+    let is_smart = crate::is_smart_image(path)?;
+    let base: Box<dyn crate::sector::SectorSource> = if is_smart {
+        Box::new(SmartSectorSource::open_read_write(path)?)
+    } else {
+        Box::new(crate::raw::RawSectorSource::open_read_write(path)?)
+    };
+    Ok(base)
+}
+
+pub fn flatten_to_base(
+    undo: &mut UndoStackSource<Box<dyn crate::sector::SectorSource>>,
+    path: impl AsRef<Path>,
+) -> Result<(), SectorError> {
+    let path = path.as_ref();
+    if undo.has_pending_changes() {
+        let mut base = open_base_read_write(path)?;
+        let mut touched = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for layer in 0..undo.active {
+            if let Some(clusters) = undo.touched_clusters(layer) {
+                for cluster in clusters {
+                    if seen.insert(*cluster) {
+                        touched.push(*cluster);
+                    }
+                }
+            }
+        }
+        touched.sort_unstable();
+        let mut buf = vec![0u8; cluster_bytes(undo.cluster_sectors)];
+        for cluster in touched {
+            let cluster_usize = cluster as usize;
+            let start = cluster as u64 * undo.cluster_sectors as u64;
+            let bytes = undo.cluster_io_bytes(cluster_usize);
+            undo.read_sectors(start, &mut buf[..bytes])?;
+            base.write_sectors(start, &buf[..bytes])?;
+        }
+        base.sync()?;
+    }
+    for index in 0..undo.overlay_paths.len() {
+        if let Some(path) = undo.overlay_paths.get(index).and_then(|p| p.as_ref()) {
+            remove_overlay_files(path);
+        }
+    }
+    remove_overlay_files(default_overlay_path(path));
+    undo.clear_history();
+    Ok(())
+}
+
+pub fn discard_overlay(
+    undo: &mut UndoStackSource<Box<dyn crate::sector::SectorSource>>,
+    path: impl AsRef<Path>,
+) -> Result<(), SectorError> {
+    let path = path.as_ref();
+    for index in 0..undo.overlay_paths.len() {
+        if let Some(path) = undo.overlay_paths.get(index).and_then(|p| p.as_ref()) {
+            remove_overlay_files(path);
+        }
+    }
+    remove_overlay_files(default_overlay_path(path));
+    undo.clear_history();
+    Ok(())
 }
 
 fn read_overlay_meta(path: impl AsRef<Path>) -> Result<Vec<u32>, SectorError> {

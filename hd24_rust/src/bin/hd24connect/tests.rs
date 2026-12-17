@@ -4369,14 +4369,16 @@ fn control_api_selects_project_song_and_reports_state() {
 
         create_song(grown.path(), 1, "Recover", 48_000, 24).unwrap();
         apply_command(Command::LoadHeader(grown.path().to_path_buf()));
-        apply_command(Command::SelectProject(1));
-        apply_command(Command::SelectSong(1));
 
         let header = TempPath::new("header");
         apply_command(Command::SaveHeader(header.path().to_path_buf(), false));
         let saved_header = DriveCatalog::open(header.path(), OpenMode::ReadOnly).unwrap();
         assert_eq!(saved_header.projects[0].songs[0].name, "Recover");
 
+        refresh_catalog(grown.path());
+        apply_command(Command::SelectProject(1));
+        apply_command(Command::SelectSong(1));
+        assert_eq!(choice_value("song_name"), 1);
         apply_command(Command::RecoverSong(96_000));
         let duration = app::widget_from_id::<output::Output>("song_duration").unwrap();
         assert_eq!(duration.value(), "00:00:02.01");
@@ -7168,9 +7170,11 @@ fn loading_mixer_settings_disables_bypass() {
         mixer::load(&path).unwrap();
         let _ = std::fs::remove_file(path);
         assert!(!mixer::global_bypass());
-        assert!(!app::widget_from_id::<button::CheckButton>("mixer_bypass")
-            .unwrap()
-            .value());
+        assert!(
+            !app::widget_from_id::<button::CheckButton>("mixer_bypass")
+                .unwrap()
+                .value()
+        );
     });
 }
 

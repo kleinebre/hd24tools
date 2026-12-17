@@ -169,7 +169,10 @@ pub use transfer::{
     FilenameParts, MAX_TRACKS, OutputKind, PlannedFile, SPLIT_SIZES, TransferError, copy_to_pc,
     copy_to_pc_with_progress, format_timestamp, plan_copy, render_filename,
 };
-pub use undo::{UndoStackSource, default_overlay_path, open_undo_sector_source, open_undo_stack};
+pub use undo::{
+    UndoStackSource, default_overlay_path, discard_overlay, flatten_to_base,
+    open_undo_sector_source, open_undo_stack, overlay_has_pending_changes,
+};
 pub use wav::{WAV_HEADER_BYTES, WavError, WavPcm, WavWriter, read_pcm_wav, read_pcm_wav_file};
 
 /// How a sector source should be opened.
