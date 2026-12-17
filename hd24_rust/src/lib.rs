@@ -168,6 +168,7 @@ pub use transfer::{
     FilenameParts, MAX_TRACKS, OutputKind, PlannedFile, SPLIT_SIZES, TransferError, copy_to_pc,
     copy_to_pc_with_progress, format_timestamp, plan_copy, render_filename,
 };
+pub use undo::{UndoStackSource, default_overlay_path, open_undo_sector_source};
 pub use wav::{WAV_HEADER_BYTES, WavError, WavPcm, WavWriter, read_pcm_wav, read_pcm_wav_file};
 
 /// How a sector source should be opened.
@@ -177,13 +178,21 @@ pub enum OpenMode {
     ReadWrite,
 }
 
-/// Open `path` as any supported sector source.
+/// Open `path` as a sector source wrapped in an undo stack.
 ///
-/// Character devices are rejected before smart-image detection. Smart images
-/// are detected by their signature; everything else is treated as a raw
-/// drive/file. A failed read/write open retries read-only, matching the C++
-/// fallback for devices that cannot be opened for writing.
+/// This is the default drop-in open: callers get a [`SectorSource`] whose writes
+/// are routed to a smart-image overlay sidecar (`<path>.undo.h24`) when writable,
+/// leaving the original base image/device untouched. The base is always the
+/// bottom layer; the overlay is the top layer.
 pub fn open_sector_source(
+    path: impl AsRef<Path>,
+    mode: OpenMode,
+) -> Result<Box<dyn SectorSource>, SectorError> {
+    undo::open_undo_sector_source(path, mode)
+}
+
+/// Open `path` as a plain sector source without undo overlay wrapping.
+pub fn open_sector_source_plain(
     path: impl AsRef<Path>,
     mode: OpenMode,
 ) -> Result<Box<dyn SectorSource>, SectorError> {

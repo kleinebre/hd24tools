@@ -93,6 +93,15 @@ fn pattern(sector: u64, fill: u8) -> [u8; SECTOR_SIZE] {
     buf
 }
 
+fn make_base_image(prefix: &str, sector_count: u64) -> (TempPath, crate::raw::RawSectorSource) {
+    let path = TempPath::new(prefix);
+    let mut src = crate::raw::RawSectorSource::create(path.path(), sector_count, false).unwrap();
+    for sector in 0..sector_count {
+        src.write_sectors(sector, &pattern(sector, 0)).unwrap();
+    }
+    (path, src)
+}
+
 #[test]
 fn reads_fall_through_to_base_without_layers() {
     let base = MemSource::new(16);
@@ -303,4 +312,149 @@ fn set_active_navigates_stack() {
     assert_eq!(buf, pattern(1, 0x22));
 
     assert!(!undo.set_active(3));
+}
+
+#[test]
+fn undo_stack_wraps_drive_image_base_and_keeps_base_untouched() {
+    let overlay_path = TempPath::new("overlay");
+    let sector_count = 8192u64;
+    let (base_path, mut base) = make_base_image("base", sector_count);
+
+    let original = pattern(7, 0x10);
+    base.write_sectors(7, &original).unwrap();
+    let untouched = pattern(5000, 0x20);
+    base.write_sectors(5000, &untouched).unwrap();
+    base.sync().unwrap();
+    drop(base);
+
+    let mut undo = UndoStackSource::new(
+        crate::raw::RawSectorSource::open_read_only(base_path.path()).unwrap(),
+        crate::smart::DEFAULT_CLUSTER_SECTORS,
+    )
+    .unwrap();
+    undo.push_overlay(SmartSectorSource::create(overlay_path.path(), sector_count as u32).unwrap())
+        .unwrap();
+
+    let edited = pattern(7, 0xEE);
+    undo.write_sectors(7, &edited).unwrap();
+
+    let mut buf = [0u8; SECTOR_SIZE];
+    undo.read_sectors(7, &mut buf).unwrap();
+    assert_eq!(buf, edited);
+    undo.read_sectors(5000, &mut buf).unwrap();
+    assert_eq!(buf, untouched);
+
+    let mut reopened = crate::raw::RawSectorSource::open_read_only(base_path.path()).unwrap();
+    reopened.read_sectors(7, &mut buf).unwrap();
+    assert_eq!(buf, original);
+    reopened.read_sectors(5000, &mut buf).unwrap();
+    assert_eq!(buf, untouched);
+}
+
+#[test]
+fn undo_stack_contains_any_sector_source_as_base() {
+    let base: Box<dyn SectorSource> = Box::new(MemSource::new(16));
+    let mut undo = UndoStackSource::new(base, crate::smart::DEFAULT_CLUSTER_SECTORS).unwrap();
+    let p = TempPath::new("ov");
+    undo.push_overlay(SmartSectorSource::create(p.path(), 16).unwrap())
+        .unwrap();
+
+    undo.write_sectors(0, &pattern(0, 0x5A)).unwrap();
+    let mut buf = [0u8; SECTOR_SIZE];
+    undo.read_sectors(0, &mut buf).unwrap();
+    assert_eq!(buf, pattern(0, 0x5A));
+}
+
+#[test]
+fn cluster_lookup_table_reports_topmost_layer_for_touched_cluster() {
+    let base = MemSource::new(8192);
+    let mut undo = UndoStackSource::new(base, crate::smart::DEFAULT_CLUSTER_SECTORS).unwrap();
+    let p1 = TempPath::new("ov1");
+    let p2 = TempPath::new("ov2");
+    undo.push_overlay(SmartSectorSource::create(p1.path(), 8192).unwrap())
+        .unwrap();
+    undo.write_sectors(0, &pattern(0, 0x11)).unwrap();
+    undo.push_overlay(SmartSectorSource::create(p2.path(), 8192).unwrap())
+        .unwrap();
+    undo.write_sectors(0, &pattern(0, 0x22)).unwrap();
+
+    let touched_cluster = 0usize;
+    let untouched_cluster = 1usize;
+    assert_eq!(undo.top_layer_for_cluster(touched_cluster), Some(2));
+    assert_eq!(undo.top_layer_for_cluster(untouched_cluster), Some(0));
+}
+
+#[test]
+fn read_only_base_can_be_wrapped_and_edited_through_overlay() {
+    let overlay_path = TempPath::new("overlay");
+    let sector_count = 16u64;
+    let (base_path, mut base) = make_base_image("base", sector_count);
+    base.write_sectors(3, &pattern(3, 0x33)).unwrap();
+    drop(base);
+
+    let mut undo = UndoStackSource::new(
+        crate::raw::RawSectorSource::open_read_only(base_path.path()).unwrap(),
+        crate::smart::DEFAULT_CLUSTER_SECTORS,
+    )
+    .unwrap();
+    assert!(!undo.is_writable());
+    undo.push_overlay(SmartSectorSource::create(overlay_path.path(), sector_count as u32).unwrap())
+        .unwrap();
+    assert!(undo.is_writable());
+
+    undo.write_sectors(3, &pattern(3, 0x44)).unwrap();
+    let mut buf = [0u8; SECTOR_SIZE];
+    undo.read_sectors(3, &mut buf).unwrap();
+    assert_eq!(buf, pattern(3, 0x44));
+}
+
+#[test]
+fn undo_stack_routes_all_sector_operations_through_stack_view() {
+    let base = MemSource::new(16);
+    let mut undo = UndoStackSource::new(base, crate::smart::DEFAULT_CLUSTER_SECTORS).unwrap();
+    let p = TempPath::new("ov");
+    undo.push_overlay(SmartSectorSource::create(p.path(), 16).unwrap())
+        .unwrap();
+
+    assert_eq!(undo.sector_count(), 16);
+    assert_eq!(undo.description(), "mem");
+    assert!(undo.is_writable());
+
+    let written = pattern(9, 0x99);
+    undo.write_sectors(9, &written).unwrap();
+    undo.sync().unwrap();
+
+    let mut buf = [0u8; SECTOR_SIZE];
+    undo.read_sectors(9, &mut buf).unwrap();
+    assert_eq!(buf, written);
+}
+
+#[test]
+fn open_undo_sector_source_is_drop_in_and_creates_overlay_sidecar() {
+    let (base_path, mut base) = make_base_image("base", 16);
+    base.write_sectors(2, &pattern(2, 0x22)).unwrap();
+    drop(base);
+
+    let mut src = crate::open_sector_source(base_path.path(), crate::OpenMode::ReadWrite).unwrap();
+    let edited = pattern(2, 0xAA);
+    src.write_sectors(2, &edited).unwrap();
+    src.sync().unwrap();
+    drop(src);
+
+    let overlay = crate::default_overlay_path(base_path.path());
+    assert!(overlay.exists());
+
+    let mut reopened =
+        crate::open_sector_source(base_path.path(), crate::OpenMode::ReadOnly).unwrap();
+    let mut buf = [0u8; SECTOR_SIZE];
+    reopened.read_sectors(2, &mut buf).unwrap();
+    assert_eq!(buf, edited);
+
+    let mut plain =
+        crate::open_sector_source_plain(base_path.path(), crate::OpenMode::ReadOnly).unwrap();
+    plain.read_sectors(2, &mut buf).unwrap();
+    assert_eq!(buf, pattern(2, 0x22));
+
+    let _ = std::fs::remove_file(&overlay);
+    let _ = std::fs::remove_file(format!("{}.meta", overlay.display()));
 }

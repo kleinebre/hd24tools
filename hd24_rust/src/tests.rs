@@ -19,7 +19,10 @@ use crate::fst::{
 use crate::raw::RawSectorSource;
 use crate::sector::{SECTOR_SIZE, SectorSource, buffer_sector_count, check_range};
 use crate::smart::{SmartHeader, SmartSectorSource};
-use crate::{OpenMode, SectorError, is_smart_image, open_sector_source, should_retry_read_only};
+use crate::{
+    OpenMode, SectorError, is_smart_image, open_sector_source, open_sector_source_plain,
+    should_retry_read_only,
+};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -173,6 +176,10 @@ fn open_sector_source_rejects_character_devices_in_both_modes() {
     for mode in [OpenMode::ReadOnly, OpenMode::ReadWrite] {
         assert!(matches!(
             open_sector_source("/dev/null", mode),
+            Err(SectorError::Unsupported("character device"))
+        ));
+        assert!(matches!(
+            open_sector_source_plain("/dev/null", mode),
             Err(SectorError::Unsupported("character device"))
         ));
     }

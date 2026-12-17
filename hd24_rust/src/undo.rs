@@ -6,6 +6,9 @@
 //! untouched sectors inside a touched cluster still resolve from lower layers.
 
 use std::collections::HashSet;
+use std::fs::{File, OpenOptions};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
 
 use crate::error::SectorError;
 use crate::sector::{SECTOR_SIZE, SectorSource, buffer_sector_count, check_range};
@@ -30,6 +33,7 @@ pub struct UndoStackSource<B: SectorSource> {
     top_entry: Vec<u32>,
     layer_touched: Vec<HashSet<u32>>,
     layer_meta: Vec<UndoLayerMeta>,
+    overlay_paths: Vec<Option<PathBuf>>,
     scratch: Vec<u8>,
 }
 
@@ -51,6 +55,7 @@ impl<B: SectorSource> UndoStackSource<B> {
             top_entry: vec![0; cluster_count],
             layer_touched: Vec::new(),
             layer_meta: Vec::new(),
+            overlay_paths: Vec::new(),
             scratch: vec![0u8; cluster_bytes(cluster_sectors)],
         })
     }
@@ -114,11 +119,47 @@ impl<B: SectorSource> UndoStackSource<B> {
             self.layers.pop();
             self.layer_touched.pop();
             self.layer_meta.pop();
+            self.overlay_paths.pop();
         }
         self.layers.push(layer);
         self.layer_touched.push(HashSet::new());
         self.layer_meta.push(UndoLayerMeta { name: name.into() });
+        self.overlay_paths.push(None);
         self.active = self.layers.len();
+        Ok(())
+    }
+
+    /// Push an overlay whose touched-cluster map is persisted beside it.
+    pub fn push_persistent_overlay(
+        &mut self,
+        name: impl Into<String>,
+        layer: SmartSectorSource,
+        path: impl AsRef<Path>,
+    ) -> Result<(), SectorError> {
+        self.push_named_overlay(name, layer)?;
+        let index = self.layers.len() - 1;
+        self.overlay_paths[index] = Some(path.as_ref().to_path_buf());
+        Ok(())
+    }
+
+    /// Restore a persisted touched-cluster map for the top overlay.
+    pub fn restore_touched_clusters(
+        &mut self,
+        layer: usize,
+        clusters: &[u32],
+    ) -> Result<(), SectorError> {
+        let touched = self
+            .layer_touched
+            .get_mut(layer)
+            .ok_or(SectorError::InvalidSmartImage("undo layer missing"))?;
+        for cluster in clusters {
+            let cluster_usize = *cluster as usize;
+            touched.insert(*cluster);
+            if cluster_usize < self.top_layer.len() {
+                self.top_layer[cluster_usize] = layer as u16 + 1;
+                self.top_entry[cluster_usize] = 0;
+            }
+        }
         Ok(())
     }
 
@@ -278,6 +319,30 @@ impl<B: SectorSource> UndoStackSource<B> {
         let sectors = remaining.min(self.cluster_sectors as u64) as usize;
         sectors * SECTOR_SIZE
     }
+
+    fn write_overlay_meta(&self, layer: usize) -> Result<(), SectorError> {
+        let Some(Some(path)) = self.overlay_paths.get(layer) else {
+            return Ok(());
+        };
+        let Some(touched) = self.layer_touched.get(layer) else {
+            return Ok(());
+        };
+        let mut clusters: Vec<u32> = touched.iter().copied().collect();
+        clusters.sort_unstable();
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(overlay_meta_path(path))?;
+        let count = u32::try_from(clusters.len())
+            .map_err(|_| SectorError::Unsupported("too many undo clusters"))?;
+        file.write_all(&count.to_le_bytes())?;
+        for cluster in clusters {
+            file.write_all(&cluster.to_le_bytes())?;
+        }
+        file.flush()?;
+        Ok(())
+    }
 }
 
 impl<B: SectorSource> SectorSource for UndoStackSource<B> {
@@ -294,7 +359,7 @@ impl<B: SectorSource> SectorSource for UndoStackSource<B> {
     }
 
     fn description(&self) -> &'static str {
-        "undo"
+        self.base.description()
     }
 
     fn read_sectors(&mut self, start: u64, buffer: &mut [u8]) -> Result<usize, SectorError> {
@@ -362,11 +427,21 @@ impl<B: SectorSource> SectorSource for UndoStackSource<B> {
 
     fn sync(&mut self) -> Result<(), SectorError> {
         if self.active > 0 {
-            if let Some(layer) = self.layers.get_mut(self.active - 1) {
+            let layer_index = self.active - 1;
+            if let Some(layer) = self.layers.get_mut(layer_index) {
                 layer.sync()?;
             }
+            self.write_overlay_meta(layer_index)?;
         }
         Ok(())
+    }
+}
+
+impl<B: SectorSource> Drop for UndoStackSource<B> {
+    fn drop(&mut self) {
+        if self.active > 0 {
+            let _ = self.write_overlay_meta(self.active - 1);
+        }
     }
 }
 
@@ -380,6 +455,99 @@ fn cluster_count_for(sector_count: u64, cluster_sectors: u32) -> usize {
 
 fn cluster_bytes(cluster_sectors: u32) -> usize {
     cluster_sectors as usize * SECTOR_SIZE
+}
+
+/// Default overlay sidecar path for a base image/device path.
+pub fn default_overlay_path(base: impl AsRef<Path>) -> PathBuf {
+    let base = base.as_ref();
+    let mut os = base.as_os_str().to_os_string();
+    os.push(".undo.h24");
+    PathBuf::from(os)
+}
+
+fn overlay_meta_path(overlay: impl AsRef<Path>) -> PathBuf {
+    let overlay = overlay.as_ref();
+    let mut os = overlay.as_os_str().to_os_string();
+    os.push(".meta");
+    PathBuf::from(os)
+}
+
+fn read_overlay_meta(path: impl AsRef<Path>) -> Result<Vec<u32>, SectorError> {
+    let mut file = match File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.into()),
+    };
+    let mut count_bytes = [0u8; 4];
+    file.read_exact(&mut count_bytes)?;
+    let count = u32::from_le_bytes(count_bytes) as usize;
+    let mut clusters = Vec::with_capacity(count);
+    for _ in 0..count {
+        let mut bytes = [0u8; 4];
+        file.read_exact(&mut bytes)?;
+        clusters.push(u32::from_le_bytes(bytes));
+    }
+    Ok(clusters)
+}
+
+/// Open `base` and wrap it as an undo stack.
+///
+/// - Base is bottom layer (never written by undoable edits).
+/// - Existing overlay sidecar (`<base>.undo.h24`) is loaded as top layer when present.
+/// - In [`crate::OpenMode::ReadWrite`], an overlay sidecar is created when missing so writes are
+///   routed to the top overlay instead of mutating base.
+/// - In [`crate::OpenMode::ReadOnly`], no overlay is created; existing overlay is opened read-only.
+pub fn open_undo_sector_source(
+    path: impl AsRef<Path>,
+    mode: crate::OpenMode,
+) -> Result<Box<dyn crate::sector::SectorSource>, SectorError> {
+    let path = path.as_ref();
+    if crate::is_character_device(path) {
+        return Err(SectorError::Unsupported("character device"));
+    }
+    match open_undo_sector_source_once(path, mode) {
+        Err(error) if crate::should_retry_read_only(mode, &error) => {
+            open_undo_sector_source_once(path, crate::OpenMode::ReadOnly)
+        }
+        result => result,
+    }
+}
+
+fn open_undo_sector_source_once(
+    path: &Path,
+    mode: crate::OpenMode,
+) -> Result<Box<dyn crate::sector::SectorSource>, SectorError> {
+    let is_smart = crate::is_smart_image(path)?;
+    if mode == crate::OpenMode::ReadWrite {
+        if is_smart {
+            let _ = SmartSectorSource::open_read_write(path)?;
+        } else {
+            let _ = crate::raw::RawSectorSource::open_read_write(path)?;
+        }
+    }
+    let base: Box<dyn crate::sector::SectorSource> = if is_smart {
+        Box::new(SmartSectorSource::open_read_only(path)?)
+    } else {
+        Box::new(crate::raw::RawSectorSource::open_read_only(path)?)
+    };
+    let sector_count = base.sector_count();
+    let mut undo = UndoStackSource::new(base, crate::smart::DEFAULT_CLUSTER_SECTORS)?;
+    let overlay_path = default_overlay_path(path);
+    if overlay_path.exists() {
+        let overlay = match mode {
+            crate::OpenMode::ReadOnly => SmartSectorSource::open_read_only(&overlay_path)?,
+            crate::OpenMode::ReadWrite => SmartSectorSource::open_read_write(&overlay_path)?,
+        };
+        undo.push_persistent_overlay("session", overlay, &overlay_path)?;
+        let clusters = read_overlay_meta(overlay_meta_path(&overlay_path))?;
+        undo.restore_touched_clusters(0, &clusters)?;
+    } else if mode == crate::OpenMode::ReadWrite {
+        let total = u32::try_from(sector_count)
+            .map_err(|_| SectorError::Unsupported("drive image exceeds 2 TiB"))?;
+        let overlay = SmartSectorSource::create(&overlay_path, total)?;
+        undo.push_persistent_overlay("session", overlay, &overlay_path)?;
+    }
+    Ok(Box::new(undo))
 }
 
 #[cfg(test)]

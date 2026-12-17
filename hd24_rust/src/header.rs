@@ -14,7 +14,7 @@ use crate::image::{copy_sectors, paths_are_same};
 use crate::mutation::set_song_length_on_source;
 use crate::raw::RawSectorSource;
 use crate::sector::{SECTOR_SIZE, SectorSource, buffer_sector_count, check_range};
-use crate::{OpenMode, open_sector_source};
+use crate::{OpenMode, open_sector_source, open_sector_source_plain};
 
 /// Number of sectors saved by the C++ **Create header file...** action.
 pub const DEFAULT_HEADER_SECTORS: u64 = 0x701;
@@ -141,7 +141,7 @@ pub fn open_header_overlay(
     header_path: impl AsRef<Path>,
     data_path: impl AsRef<Path>,
 ) -> Result<HeaderSectorSource, SectorError> {
-    let header = open_sector_source(header_path, OpenMode::ReadWrite)?;
+    let header = open_sector_source_plain(header_path, OpenMode::ReadWrite)?;
     let data = open_sector_source(data_path, OpenMode::ReadOnly)?;
     Ok(HeaderSectorSource::new(Box::new(header), Box::new(data)))
 }

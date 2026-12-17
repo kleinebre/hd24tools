@@ -1,6 +1,7 @@
 use super::*;
 use crate::catalog::DriveCatalog;
 use crate::format::{FormatParams, MIN_TOTAL_SECTORS, create_smart_hd24_image};
+use crate::open_sector_source;
 use std::fs::File;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
