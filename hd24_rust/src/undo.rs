@@ -140,7 +140,9 @@ impl<B: SectorSource> UndoStackSource<B> {
             self.layers.pop();
             self.layer_touched.pop();
             self.layer_meta.pop();
-            self.overlay_paths.pop();
+            if let Some(path) = self.overlay_paths.pop().flatten() {
+                remove_overlay_files(path);
+            }
         }
         self.layers.push(layer);
         self.layer_touched.push(HashSet::new());

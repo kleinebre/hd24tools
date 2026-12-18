@@ -327,11 +327,10 @@ fn undo_stack_wraps_drive_image_base_and_keeps_base_untouched() {
     base.sync().unwrap();
     drop(base);
 
-    let mut undo = UndoStackSource::new(
+    let base: Box<dyn crate::sector::SectorSource> = Box::new(
         crate::raw::RawSectorSource::open_read_only(base_path.path()).unwrap(),
-        crate::smart::DEFAULT_CLUSTER_SECTORS,
-    )
-    .unwrap();
+    );
+    let mut undo = UndoStackSource::new(base, crate::smart::DEFAULT_CLUSTER_SECTORS).unwrap();
     undo.push_overlay(SmartSectorSource::create(overlay_path.path(), sector_count as u32).unwrap())
         .unwrap();
 
@@ -590,4 +589,77 @@ fn discard_changes_removes_overlay_and_restores_base_view() {
     assert_eq!(buf, pattern(2, 0x22));
     assert!(!undo.has_pending_changes());
     assert!(!overlay_path.exists());
+}
+
+#[test]
+fn discarded_redo_overlays_do_not_leave_files_behind() {
+    let (base_path, mut base) = make_base_image("redo_cleanup", 16);
+    base.write_sectors(1, &pattern(1, 0x11)).unwrap();
+    base.sync().unwrap();
+    drop(base);
+
+    let overlay_a = TempPath::new("redo_cleanup_a");
+    let overlay_b = TempPath::new("redo_cleanup_b");
+    let meta_a = overlay_meta_path(overlay_a.path());
+    let meta_b = overlay_meta_path(overlay_b.path());
+    let _meta_cleanup_a = SidecarCleanup(meta_a.clone());
+    let _meta_cleanup_b = SidecarCleanup(meta_b.clone());
+
+    let base_src: Box<dyn crate::sector::SectorSource> = Box::new(
+        crate::raw::RawSectorSource::open_read_only(base_path.path()).unwrap(),
+    );
+    let mut undo = UndoStackSource::new(base_src, crate::smart::DEFAULT_CLUSTER_SECTORS).unwrap();
+
+    undo.push_persistent_overlay(
+        "action-a",
+        SmartSectorSource::create(overlay_a.path(), 16).unwrap(),
+        overlay_a.path(),
+    )
+    .unwrap();
+    undo.write_sectors(1, &pattern(1, 0xAA)).unwrap();
+    undo.sync().unwrap();
+    assert!(overlay_a.path().exists());
+
+    assert!(undo.undo());
+
+    undo.push_persistent_overlay(
+        "action-b",
+        SmartSectorSource::create(overlay_b.path(), 16).unwrap(),
+        overlay_b.path(),
+    )
+    .unwrap();
+    undo.write_sectors(1, &pattern(1, 0xBB)).unwrap();
+    undo.sync().unwrap();
+    assert!(overlay_b.path().exists());
+
+    assert!(undo.undo());
+    assert!(undo.redo());
+    assert!(undo.undo());
+
+    let overlay_c = TempPath::new("redo_cleanup_c");
+    let meta_c = overlay_meta_path(overlay_c.path());
+    let _meta_cleanup_c = SidecarCleanup(meta_c.clone());
+    undo.push_persistent_overlay(
+        "action-c",
+        SmartSectorSource::create(overlay_c.path(), 16).unwrap(),
+        overlay_c.path(),
+    )
+    .unwrap();
+    undo.write_sectors(1, &pattern(1, 0xCC)).unwrap();
+    undo.sync().unwrap();
+    assert!(overlay_c.path().exists());
+
+    crate::undo::flatten_to_base(&mut undo, base_path.path()).unwrap();
+
+    let mut reopened = crate::raw::RawSectorSource::open_read_only(base_path.path()).unwrap();
+    let mut buf = [0u8; SECTOR_SIZE];
+    reopened.read_sectors(1, &mut buf).unwrap();
+    assert_eq!(buf, pattern(1, 0xCC));
+
+    assert!(!overlay_a.path().exists());
+    assert!(!meta_a.exists());
+    assert!(!overlay_b.path().exists());
+    assert!(!meta_b.exists());
+    assert!(!overlay_c.path().exists());
+    assert!(!meta_c.exists());
 }
