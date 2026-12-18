@@ -13,6 +13,9 @@ use hd24_rust::catalog::{
     CatalogOpenOptions, CatalogOptions, DriveCatalog, ProjectCatalog, SongCatalog,
     last_project_index, last_song_index,
 };
+use hd24_rust::clipboard::{
+    self, Clipboard, ClipboardError, CopyRequest, clear_clipboard as clear_clipboard_file,
+};
 use hd24_rust::devices::{detect_fst_drives, system_block_devices};
 use hd24_rust::format::{FormatParams, create_smart_hd24_image, sectors_for_size};
 use hd24_rust::playback::PlaybackRenderer;
@@ -20,20 +23,21 @@ use hd24_rust::recorder::TransportState;
 use hd24_rust::recording::{DRIVE_FULL_ERROR, RecordingCapture, SharedRecordingSink};
 use hd24_rust::{CaptureWriter, FrameRing, RingCaptureSink};
 use hd24_rust::{
-    CopyFormat, CopyOptions, DEFAULT_SPLIT_BYTES, FrameRate, ImportError, ImportListOptions,
-    ImportWarning, ImportWavOptions, LOCATE_EDIT_IN, LOCATE_EDIT_OUT, LOCATE_LOOP_END,
-    LOCATE_LOOP_START, LOCATE_POINT_COUNT, LOCATE_PUNCH_IN, LOCATE_PUNCH_OUT, LOCATE_SONG_START,
-    MAX_TRACKS, OpenMode, SPLIT_SIZES, SectorSource, SongCopyError, SongCopyRequest, Timecode,
-    TransferController, TransferError, TransferProgress, UndoStackSource, copy_song,
-    copy_to_pc_with_progress as transfer_copy_to_pc, create_project, create_song, delete_project,
-    delete_song, erase_track, find_orphan_clusters, format_image,
-    import_track_list_with_progress_and_warnings, import_wav_to_track_with_warnings,
-    normalize_directory_path, open_undo_stack, plan_copy, read_track_list, recover_orphan_clusters,
-    recover_song_from_power_failure, reverse_edit_range_on_source, fade_edit_range_on_source, FadeKind, save_drive_image,
-    save_header_file, set_last_project, set_last_song, set_project_name, set_song_length,
-    set_song_locate_point, set_song_locate_position, set_song_name, set_song_sample_rate,
-    set_song_track_slip, set_song_write_protected, set_volume_name, sort_project_songs,
-    stripe_smpte_track, stripe_smpte_track_with_timecode,
+    CopyFormat, CopyOptions, DEFAULT_SPLIT_BYTES, FadeKind, FrameRate, ImportError,
+    ImportListOptions, ImportWarning, ImportWavOptions, LOCATE_EDIT_IN, LOCATE_EDIT_OUT,
+    LOCATE_LOOP_END, LOCATE_LOOP_START, LOCATE_POINT_COUNT, LOCATE_PUNCH_IN, LOCATE_PUNCH_OUT,
+    LOCATE_SONG_START, MAX_TRACKS, OpenMode, SPLIT_SIZES, SectorSource, SongCopyError,
+    SongCopyRequest, Timecode, TransferController, TransferError, TransferProgress,
+    UndoStackSource, copy_song, copy_to_pc_with_progress as transfer_copy_to_pc, create_project,
+    create_song, delete_project, delete_song, erase_track, fade_edit_range_on_source,
+    find_orphan_clusters, format_image, import_track_list_with_progress_and_warnings,
+    import_wav_to_track_with_warnings, normalize_directory_path, open_undo_stack, plan_copy,
+    read_track_list, recover_orphan_clusters, recover_song_from_power_failure,
+    reverse_edit_range_on_source, save_drive_image, save_header_file, set_last_project,
+    set_last_song, set_project_name, set_song_length, set_song_locate_point,
+    set_song_locate_position, set_song_name, set_song_sample_rate, set_song_track_slip,
+    set_song_write_protected, set_volume_name, sort_project_songs, stripe_smpte_track,
+    stripe_smpte_track_with_timecode,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -716,6 +720,20 @@ fn playback_stop_inner() -> Result<(), AudioBackendError> {
         return Ok(());
     }
     session.backend.stop()
+}
+
+static CLIPBOARD_STATE: OnceLock<Mutex<Option<Clipboard>>> = OnceLock::new();
+
+fn clipboard_state() -> MutexGuard<'static, Option<Clipboard>> {
+    let mutex = CLIPBOARD_STATE.get_or_init(|| Mutex::new(None));
+    match mutex.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+fn set_clipboard(entry: Clipboard) {
+    *clipboard_state() = Some(entry);
 }
 
 fn transfer_run_state() -> MutexGuard<'static, TransferRunState> {
@@ -1443,6 +1461,7 @@ fn run() -> Result<(), String> {
     if let Some(kind) = options.audio_backend {
         let _ = AUDIO_BACKEND_KIND.set(kind);
     }
+    let _ = clear_clipboard_file();
     let (catalog, no_drive) = open_startup_catalog(&options)?;
 
     let application = app::App::default();
@@ -1473,6 +1492,7 @@ fn run() -> Result<(), String> {
             apply_command(command);
         }
     }
+    let _ = clear_clipboard_file();
     Ok(())
 }
 
@@ -1936,6 +1956,12 @@ fn build_window(catalog: &DriveCatalog) -> window::Window {
     );
     add_menu_item_with_shortcut(
         &mut menu_bar,
+        "&Edit/&Copy",
+        enums::Shortcut::Ctrl | 'c',
+        menu::MenuFlag::Normal | menu::MenuFlag::MenuDivider,
+    );
+    add_menu_item_with_shortcut(
+        &mut menu_bar,
         "&Edit/&Undo",
         enums::Shortcut::Ctrl | 'z',
         menu::MenuFlag::Inactive,
@@ -1983,16 +2009,8 @@ fn build_window(catalog: &DriveCatalog) -> window::Window {
         "&Effects/&Reverse audio",
         menu::MenuFlag::Normal,
     );
-    add_menu_item(
-        &mut menu_bar,
-        "&Effects/&Fade in",
-        menu::MenuFlag::Normal,
-    );
-    add_menu_item(
-        &mut menu_bar,
-        "&Effects/Fade &out",
-        menu::MenuFlag::Normal,
-    );
+    add_menu_item(&mut menu_bar, "&Effects/&Fade in", menu::MenuFlag::Normal);
+    add_menu_item(&mut menu_bar, "&Effects/Fade &out", menu::MenuFlag::Normal);
     add_menu_item(&mut menu_bar, "&Help/&About", menu::MenuFlag::Normal);
     add_menu_item(&mut menu_bar, "&Help/System &Info", menu::MenuFlag::Normal);
     add_menu_item(
@@ -4364,11 +4382,21 @@ fn show_action_error(message: &str) {
 }
 
 fn parse_f32_input(value: &str, default: f32) -> f32 {
-    value.trim().parse::<f32>().ok().filter(|v| v.is_finite() && *v > 0.0).unwrap_or(default)
+    value
+        .trim()
+        .parse::<f32>()
+        .ok()
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .unwrap_or(default)
 }
 
 fn parse_u32_input(value: &str, default: u32) -> u32 {
-    value.trim().parse::<u32>().ok().filter(|v| *v > 0).unwrap_or(default)
+    value
+        .trim()
+        .parse::<u32>()
+        .ok()
+        .filter(|v| *v > 0)
+        .unwrap_or(default)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -4380,7 +4408,12 @@ pub struct ClickDialogResult {
     subdivision: u32,
 }
 
-pub fn click_dialog_result(start_bpm: &str, end_bpm: &str, tsig: &str, subdivision: &str) -> ClickDialogResult {
+pub fn click_dialog_result(
+    start_bpm: &str,
+    end_bpm: &str,
+    tsig: &str,
+    subdivision: &str,
+) -> ClickDialogResult {
     let (beats_per_bar, beat_unit) = parse_time_signature(tsig);
     ClickDialogResult {
         start_bpm: parse_f32_input(start_bpm, 120.0),
@@ -4393,8 +4426,16 @@ pub fn click_dialog_result(start_bpm: &str, end_bpm: &str, tsig: &str, subdivisi
 
 pub fn parse_time_signature(value: &str) -> (u32, u32) {
     let mut parts = value.trim().split('/');
-    let beats = parts.next().and_then(|v| v.trim().parse::<u32>().ok()).filter(|v| *v > 0).unwrap_or(4);
-    let unit = parts.next().and_then(|v| v.trim().parse::<u32>().ok()).filter(|v| matches!(*v, 1|2|4|8|16|32)).unwrap_or(4);
+    let beats = parts
+        .next()
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .filter(|v| *v > 0)
+        .unwrap_or(4);
+    let unit = parts
+        .next()
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .filter(|v| matches!(*v, 1 | 2 | 4 | 8 | 16 | 32))
+        .unwrap_or(4);
     (beats, unit)
 }
 
@@ -4412,41 +4453,77 @@ pub fn tap_bpm_from_intervals_ms(intervals_ms: &[u64]) -> Option<f32> {
 
 fn prompt_click_params() -> Option<ClickDialogResult> {
     if cfg!(test) {
-        return Some(ClickDialogResult { start_bpm: 120.0, end_bpm: 120.0, beats_per_bar: 4, beat_unit: 4, subdivision: 1 });
+        return Some(ClickDialogResult {
+            start_bpm: 120.0,
+            end_bpm: 120.0,
+            beats_per_bar: 4,
+            beat_unit: 4,
+            subdivision: 1,
+        });
     }
-    let mut win = window::Window::default().with_size(320, 220).with_label("Generate Click Track");
-    let mut start = input::FloatInput::default().with_pos(130, 20).with_size(80, 24);
+    let mut win = window::Window::default()
+        .with_size(320, 220)
+        .with_label("Generate Click Track");
+    let mut start = input::FloatInput::default()
+        .with_pos(130, 20)
+        .with_size(80, 24);
     start.set_value("120");
-    let mut start_lbl = frame::Frame::default().with_pos(20, 20).with_size(100, 24).with_label("Start BPM:");
+    let mut start_lbl = frame::Frame::default()
+        .with_pos(20, 20)
+        .with_size(100, 24)
+        .with_label("Start BPM:");
     start_lbl.set_align(enums::Align::Inside | enums::Align::Left);
-    let mut end = input::FloatInput::default().with_pos(130, 50).with_size(80, 24);
+    let mut end = input::FloatInput::default()
+        .with_pos(130, 50)
+        .with_size(80, 24);
     end.set_value("120");
-    let mut end_lbl = frame::Frame::default().with_pos(20, 50).with_size(100, 24).with_label("End BPM:");
+    let mut end_lbl = frame::Frame::default()
+        .with_pos(20, 50)
+        .with_size(100, 24)
+        .with_label("End BPM:");
     end_lbl.set_align(enums::Align::Inside | enums::Align::Left);
     let mut tsig = input::Input::default().with_pos(130, 80).with_size(80, 24);
     tsig.set_value("4/4");
-    let mut tsig_lbl = frame::Frame::default().with_pos(20, 80).with_size(100, 24).with_label("Time sig:");
+    let mut tsig_lbl = frame::Frame::default()
+        .with_pos(20, 80)
+        .with_size(100, 24)
+        .with_label("Time sig:");
     tsig_lbl.set_align(enums::Align::Inside | enums::Align::Left);
-    let mut subdiv = input::IntInput::default().with_pos(130, 110).with_size(80, 24);
+    let mut subdiv = input::IntInput::default()
+        .with_pos(130, 110)
+        .with_size(80, 24);
     subdiv.set_value("1");
-    let mut subdiv_lbl = frame::Frame::default().with_pos(20, 110).with_size(100, 24).with_label("Subdivision:");
+    let mut subdiv_lbl = frame::Frame::default()
+        .with_pos(20, 110)
+        .with_size(100, 24)
+        .with_label("Subdivision:");
     subdiv_lbl.set_align(enums::Align::Inside | enums::Align::Left);
-    let mut tap = button::Button::default().with_pos(220, 20).with_size(70, 24).with_label("Tap");
-    let mut ok = button::Button::default().with_pos(130, 160).with_size(70, 28).with_label("OK");
-    let mut cancel = button::Button::default().with_pos(220, 160).with_size(70, 28).with_label("Cancel");
+    let mut tap = button::Button::default()
+        .with_pos(220, 20)
+        .with_size(70, 24)
+        .with_label("Tap");
+    let mut ok = button::Button::default()
+        .with_pos(130, 160)
+        .with_size(70, 28)
+        .with_label("OK");
+    let mut cancel = button::Button::default()
+        .with_pos(220, 160)
+        .with_size(70, 28)
+        .with_label("Cancel");
     win.end();
     win.make_modal(true);
 
-    let taps: std::rc::Rc<std::cell::RefCell<Vec<std::time::Instant>>> = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let taps: std::rc::Rc<std::cell::RefCell<Vec<std::time::Instant>>> =
+        std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let taps_cb = taps.clone();
     let mut start_tap = start.clone();
     tap.set_callback(move |_| {
         let now = std::time::Instant::now();
         let mut v = taps_cb.borrow_mut();
-        if let Some(last) = v.last() {
-            if now.duration_since(*last).as_secs() > 2 {
-                v.clear();
-            }
+        if let Some(last) = v.last()
+            && now.duration_since(*last).as_secs() > 2
+        {
+            v.clear();
         }
         v.push(now);
         if v.len() > 6 {
@@ -4454,7 +4531,10 @@ fn prompt_click_params() -> Option<ClickDialogResult> {
             v.drain(0..drain);
         }
         if v.len() >= 2 {
-            let intervals: Vec<u64> = v.windows(2).map(|w| w[1].duration_since(w[0]).as_millis() as u64).collect();
+            let intervals: Vec<u64> = v
+                .windows(2)
+                .map(|w| w[1].duration_since(w[0]).as_millis() as u64)
+                .collect();
             if let Some(bpm) = tap_bpm_from_intervals_ms(&intervals) {
                 start_tap.set_value(&format!("{:.1}", bpm));
             }
@@ -4463,9 +4543,14 @@ fn prompt_click_params() -> Option<ClickDialogResult> {
     let confirmed = std::rc::Rc::new(std::cell::Cell::new(false));
     let confirmed_ok = confirmed.clone();
     let mut win_ok = win.clone();
-    ok.set_callback(move |_| { confirmed_ok.set(true); win_ok.hide(); });
+    ok.set_callback(move |_| {
+        confirmed_ok.set(true);
+        win_ok.hide();
+    });
     let mut win_cancel = win.clone();
-    cancel.set_callback(move |_| { win_cancel.hide(); });
+    cancel.set_callback(move |_| {
+        win_cancel.hide();
+    });
     win.show();
     while win.shown() {
         app::wait();
@@ -4473,7 +4558,12 @@ fn prompt_click_params() -> Option<ClickDialogResult> {
     if !confirmed.get() {
         return None;
     }
-    Some(click_dialog_result(&start.value(), &end.value(), &tsig.value(), &subdiv.value()))
+    Some(click_dialog_result(
+        &start.value(),
+        &end.value(),
+        &tsig.value(),
+        &subdiv.value(),
+    ))
 }
 
 fn generate_click_ui() {
@@ -4483,7 +4573,8 @@ fn generate_click_ui() {
         show_action_error("No tracks selected for Click");
         return;
     }
-    let Some((catalog, project_index, song_index, song)) = selected_song("generate click track") else {
+    let Some((catalog, project_index, song_index, song)) = selected_song("generate click track")
+    else {
         return;
     };
     if !require_write_mode() {
@@ -4552,7 +4643,16 @@ fn generate_click_ui() {
         return;
     }
     if errors.is_empty() {
-        set_output("status_message", &format!("Generated click on {completed} selected track(s) ({}-{} BPM {}/{})", click_params.start_bpm, click_params.end_bpm, click_params.beats_per_bar, click_params.beat_unit));
+        set_output(
+            "status_message",
+            &format!(
+                "Generated click on {completed} selected track(s) ({}-{} BPM {}/{})",
+                click_params.start_bpm,
+                click_params.end_bpm,
+                click_params.beats_per_bar,
+                click_params.beat_unit
+            ),
+        );
     } else {
         let message = format!("Generate click failed: {}", errors.join("; "));
         show_action_error(&message);
@@ -4624,6 +4724,74 @@ fn generate_ui(kind: GenerateKind) {
         show_action_error(&message);
     }
     update_snapshot();
+}
+
+fn copy_edit_range_ui() {
+    let tracks = selected_track_indices();
+    if tracks.is_empty() {
+        fluid_setup::lcd_show_no_track_selected();
+        show_action_error("No tracks selected for Copy");
+        return;
+    }
+    let Some((catalog, project_index, song_index, song)) = selected_song("copy regions") else {
+        return;
+    };
+    let Some(edit_in) = song.locate_point_wamples.get(LOCATE_EDIT_IN).copied() else {
+        show_action_error("No edit range set");
+        return;
+    };
+    let Some(edit_out) = song.locate_point_wamples.get(LOCATE_EDIT_OUT).copied() else {
+        show_action_error("No edit range set");
+        return;
+    };
+    if edit_in == 0 && edit_out == 0 {
+        show_action_error("No edit range set");
+        return;
+    }
+    let request = CopyRequest {
+        image: catalog.path.clone(),
+        project: project_index + 1,
+        song: song_index,
+        tracks: selected_track_flags(&tracks),
+        start_wample: edit_in,
+        end_wample: edit_out,
+        song_wamples: song.locate_point_wamples.last().copied().unwrap_or(0),
+        sample_rate: song.sample_rate,
+        output_dir: clipboard::clipboard_dir(),
+    };
+    fluid_setup::lcd_show_mount_progress("Copy Region(s)", 0);
+    let progress = |value: &TransferProgress| {
+        let percent = u8::try_from(value.percent().min(100)).unwrap_or(100);
+        fluid_setup::lcd_show_mount_progress("Copy Region(s)", percent);
+        app::check();
+    };
+    let result = clipboard::copy_region_to_clipboard(&request, Some(&progress));
+    fluid_setup::lcd_restore_song_info();
+    match result {
+        Ok(entry) => {
+            set_output(
+                "status_message",
+                &format!("Copied {} track(s) to clipboard", entry.channels),
+            );
+            set_clipboard(entry);
+        }
+        Err(ClipboardError::TooLong) => show_action_error("Copy of data is too long"),
+        Err(ClipboardError::InvalidRange(reason)) => {
+            show_action_error(&format!("Invalid edit range: {reason}"));
+        }
+        Err(error) => show_action_error(&format!("Copy failed: {error}")),
+    }
+    update_snapshot();
+}
+
+fn selected_track_flags(tracks: &[u32]) -> Vec<bool> {
+    let mut flags = vec![false; MAX_TRACKS];
+    for &track in tracks {
+        if let Some(flag) = flags.get_mut(track as usize) {
+            *flag = true;
+        }
+    }
+    flags
 }
 
 fn reverse_edit_range_ui() {
@@ -4996,6 +5164,7 @@ enum MenuAction {
     Redo,
     SetEditStart,
     SetEditEnd,
+    CopyEditRange,
     ReverseEditRange,
     FadeInEditRange,
     FadeOutEditRange,
@@ -5034,6 +5203,7 @@ fn menu_action(path: &str) -> Option<MenuAction> {
         p if p == menu_path_redo(None) || p.starts_with("&Edit/&Redo ") => MenuAction::Redo,
         "&Edit/Set Edit &Start" => MenuAction::SetEditStart,
         "&Edit/Set Edit &End" => MenuAction::SetEditEnd,
+        "&Edit/&Copy" => MenuAction::CopyEditRange,
         "&Effects/&Reverse audio" => MenuAction::ReverseEditRange,
         "&Effects/&Fade in" => MenuAction::FadeInEditRange,
         "&Effects/Fade &out" => MenuAction::FadeOutEditRange,
@@ -5362,6 +5532,7 @@ fn menu_path_for_action(action: MenuAction) -> Option<&'static str> {
         MenuAction::Redo => Some("&Edit/&Redo"),
         MenuAction::SetEditStart => Some("&Edit/Set Edit &Start"),
         MenuAction::SetEditEnd => Some("&Edit/Set Edit &End"),
+        MenuAction::CopyEditRange => Some("&Edit/&Copy"),
         _ => None,
     }
 }
@@ -5385,6 +5556,9 @@ fn menu_shortcut_action(shortcut: enums::Shortcut) -> Option<MenuAction> {
     }
     if key == enums::Key::from_char(']') {
         return Some(MenuAction::SetEditEnd);
+    }
+    if key == enums::Key::from_char('c') || key == enums::Key::from_char('C') {
+        return Some(MenuAction::CopyEditRange);
     }
     None
 }
@@ -5426,6 +5600,7 @@ fn apply_menu_action(action: MenuAction) {
         MenuAction::Redo => redo_action_ui(),
         MenuAction::SetEditStart => set_edit_locate_ui(LOCATE_EDIT_IN),
         MenuAction::SetEditEnd => set_edit_locate_ui(LOCATE_EDIT_OUT),
+        MenuAction::CopyEditRange => copy_edit_range_ui(),
         MenuAction::ReverseEditRange => reverse_edit_range_ui(),
         MenuAction::FadeInEditRange => fade_edit_range_ui(FadeKind::In),
         MenuAction::FadeOutEditRange => fade_edit_range_ui(FadeKind::Out),
@@ -5441,7 +5616,6 @@ fn apply_menu_action(action: MenuAction) {
         MenuAction::Credits => dialog::message_default(CREDITS_TEXT),
     }
 }
-
 
 #[cfg(test)]
 mod click_ui_tests {

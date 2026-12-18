@@ -7062,6 +7062,7 @@ fn menu_matches_cpp_labels_and_flags() {
             "&Edit",
             "Set Edit &Start",
             "Set Edit &End",
+            "&Copy",
             "&Undo",
             "&Redo",
         ];
@@ -7079,6 +7080,7 @@ fn menu_matches_cpp_labels_and_flags() {
                 "&Edit",
                 "Set Edit &Start",
                 "Set Edit &End",
+                "&Copy",
                 "&Undo",
                 "&Redo",
             ]
@@ -7134,6 +7136,7 @@ fn menu_matches_cpp_labels_and_flags() {
             "Alter &order of songs in project",
             "Format...",
             "Set Edit &End",
+            "&Copy",
         ];
         for label in divider_labels {
             let index = menu_index(label).unwrap_or_else(|| panic!("missing menu item {label}"));
@@ -7248,6 +7251,7 @@ fn menu_paths_map_to_cpp_actions() {
         ("&Edit/&Redo Reverse audio", MenuAction::Redo),
         ("&Edit/Set Edit &Start", MenuAction::SetEditStart),
         ("&Edit/Set Edit &End", MenuAction::SetEditEnd),
+        ("&Edit/&Copy", MenuAction::CopyEditRange),
         ("&Effects/&Reverse audio", MenuAction::ReverseEditRange),
         ("&Effects/&Fade in", MenuAction::FadeInEditRange),
         ("&Effects/Fade &out", MenuAction::FadeOutEditRange),
@@ -9679,6 +9683,63 @@ fn edit_menu_shortcuts_map_to_actions() {
         menu_shortcut_action(enums::Shortcut::Ctrl | ']'),
         Some(MenuAction::SetEditEnd)
     );
+    assert_eq!(
+        menu_shortcut_action(enums::Shortcut::Ctrl | 'c'),
+        Some(MenuAction::CopyEditRange)
+    );
+    assert_eq!(
+        menu_path_for_action(MenuAction::CopyEditRange),
+        Some("&Edit/&Copy")
+    );
+}
+
+#[test]
+fn copy_region_uses_the_song_info_progress_bar() {
+    let source = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/bin/hd24connect.rs"),
+    )
+    .unwrap();
+    let copy = function_body(&source, "fn copy_edit_range_ui(");
+
+    assert!(copy.contains("\"Copy Region(s)\""));
+    assert!(copy.contains("lcd_show_mount_progress"));
+    assert!(copy.contains("lcd_restore_song_info"));
+    assert!(copy.contains("copy_region_to_clipboard"));
+    assert!(copy.contains("No tracks selected for Copy"));
+    assert!(copy.contains("Copy of data is too long"));
+    assert!(!copy.contains("require_write_mode"));
+}
+
+#[test]
+fn copy_menu_writes_a_multitrack_clipboard_wav() {
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        let image = gui_test_image("copy_region_clipboard");
+        set_song_locate_position(image.path(), 1, 1, LOCATE_EDIT_IN, 2).unwrap();
+        set_song_locate_position(image.path(), 1, 1, LOCATE_EDIT_OUT, 10).unwrap();
+        let catalog = DriveCatalog::open(image.path(), OpenMode::ReadOnly).unwrap();
+        let _window = build_window(&catalog);
+        let _restore = RecorderRestoreGuard::new(recorder::state());
+        apply_command(Command::SelectProject(1));
+        apply_command(Command::SelectSong(1));
+
+        let mut state = recorder::state();
+        for track in 0..3 {
+            state.toggle_track_selected(track).unwrap();
+        }
+        recorder::replace_state_without_refresh(state);
+
+        apply_menu_action(MenuAction::CopyEditRange);
+
+        let path = hd24_rust::clipboard_path();
+        assert!(path.is_file(), "Copy did not write a clipboard WAV");
+        let wav = hd24_rust::read_pcm_wav_file(&path).unwrap();
+        assert_eq!(wav.channels, 3);
+        assert_eq!(wav.sample_rate, 48_000);
+        assert_eq!(wav.bits_per_sample, 24);
+        assert_eq!(wav.samples.len(), 8 * 3);
+        let _ = std::fs::remove_file(path);
+    });
 }
 
 #[test]

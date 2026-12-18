@@ -1,7 +1,9 @@
 use super::*;
 use crate::audio::SongAudio;
 use crate::format::{AUDIO_BLOCK_SECTORS, MIN_TOTAL_SECTORS, create_smart_hd24_image};
-use crate::fst::{DriveInfo, ProjectInfo, Superblock, WordSwapSource, LOCATE_EDIT_IN, LOCATE_EDIT_OUT};
+use crate::fst::{
+    DriveInfo, LOCATE_EDIT_IN, LOCATE_EDIT_OUT, ProjectInfo, Superblock, WordSwapSource,
+};
 use crate::mutation::{
     create_song, set_song_length_on_source, set_song_locate_position, set_song_write_protected,
 };
@@ -77,7 +79,9 @@ fn new_song(rate: u32, tracks: u32, length: u32) -> TempPath {
 }
 
 fn pattern(length: u32, offset: i32) -> Vec<i32> {
-    (0..length).map(|index| offset + index as i32 + 100).collect()
+    (0..length)
+        .map(|index| offset + index as i32 + 100)
+        .collect()
 }
 
 fn decode_samples(bytes: &[u8], bits: u16) -> Vec<i32> {

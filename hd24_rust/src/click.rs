@@ -76,9 +76,15 @@ impl From<SectorError> for ClickError {
     }
 }
 
-pub fn validated_range(edit_in: u32, edit_out: u32, song_wamples: u32) -> Result<(u32, u32), ClickError> {
+pub fn validated_range(
+    edit_in: u32,
+    edit_out: u32,
+    song_wamples: u32,
+) -> Result<(u32, u32), ClickError> {
     if edit_in >= edit_out {
-        return Err(ClickError::InvalidRange("edit start is not before edit end"));
+        return Err(ClickError::InvalidRange(
+            "edit start is not before edit end",
+        ));
     }
     if edit_out > song_wamples {
         return Err(ClickError::InvalidRange("edit end exceeds song length"));
@@ -141,7 +147,11 @@ pub fn beat_interval_wamples(
     let len = range_wamples.max(1) as f32;
     let t = (pos_in_range as f32 / len).clamp(0.0, 1.0);
     let bpm = start_bpm + (end_bpm - start_bpm) * t;
-    let bpm = if bpm.is_finite() && bpm > 0.0 { bpm } else { 120.0 };
+    let bpm = if bpm.is_finite() && bpm > 0.0 {
+        bpm
+    } else {
+        120.0
+    };
     let beat_sec = 60.0 / bpm;
     let sub_sec = beat_sec / subdivision.max(1) as f32;
     (sub_sec * sr).max(1.0).round() as u32
@@ -178,11 +188,11 @@ pub fn render_clicks(
     let mut step_index: u64 = 0;
     let sub = params.subdivision.max(1);
     while pos < range_wamples {
-        let level = if step_index % (sub as u64) != 0 {
+        let level = if !step_index.is_multiple_of(sub as u64) {
             ClickLevel::Subdivision
         } else {
             let beat_index = step_index / sub as u64;
-            if beat_index % (params.beats_per_bar.max(1) as u64) == 0 {
+            if beat_index.is_multiple_of(params.beats_per_bar.max(1) as u64) {
                 ClickLevel::Accent
             } else {
                 ClickLevel::Beat
@@ -191,7 +201,9 @@ pub fn render_clicks(
         let end = (pos + click_dur).min(range_wamples);
         let mut i = pos;
         while i < end {
-            let Some(slot) = out.get_mut(i as usize) else { break; };
+            let Some(slot) = out.get_mut(i as usize) else {
+                break;
+            };
             *slot = click_sample(i - pos, click_dur, sample_rate, level);
             i += 1;
         }
@@ -253,7 +265,11 @@ pub fn generate_click_track_on_source<S: SectorSource>(
     )?;
     let bits = audio.bits_per_sample();
     let _ = sample_bytes(bits).ok_or(AudioError::UnsupportedBitDepth(bits as u8))?;
-    let chanmult = if located.song.sample_rate > 48_000 { 2u32 } else { 1u32 };
+    let chanmult = if located.song.sample_rate > 48_000 {
+        2u32
+    } else {
+        1u32
+    };
     let mono = render_clicks(located.song.sample_rate, range, params)?;
     let mut samples = Vec::with_capacity(mono.len() * chanmult as usize);
     for sample in mono {
@@ -268,7 +284,9 @@ pub fn generate_click_track_on_source<S: SectorSource>(
         let take = (range - pos).min(block_wamples);
         let sample_start = (pos as usize) * (chanmult as usize);
         let sample_end = ((pos + take) as usize) * (chanmult as usize);
-        let chunk = samples.get(sample_start..sample_end).ok_or(ClickError::InvalidRange("click buffer overflow"))?;
+        let chunk = samples
+            .get(sample_start..sample_end)
+            .ok_or(ClickError::InvalidRange("click buffer overflow"))?;
         for &track in tracks {
             if track >= located.song.logical_channels() {
                 return Err(ClickError::Audio(AudioError::TrackOutOfRange {

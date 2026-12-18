@@ -73,9 +73,7 @@ pub fn validated_range(
     song_wamples: u32,
 ) -> Result<(u32, u32), FadeError> {
     if edit_in >= edit_out {
-        return Err(FadeError::InvalidRange(
-            "edit start is not before edit end",
-        ));
+        return Err(FadeError::InvalidRange("edit start is not before edit end"));
     }
     if edit_out > song_wamples {
         return Err(FadeError::InvalidRange("edit end exceeds song length"));
@@ -168,7 +166,8 @@ pub fn fade_track_wamples_on_source<S: SectorSource>(
     validate_writable(&source)?;
     let located = locate_song(&mut source, project_index, song_index)?;
     validate_song(&located.song)?;
-    let (start_wample, end_wample) = validated_range(start_wample, end_wample, located.song.wamples)?;
+    let (start_wample, end_wample) =
+        validated_range(start_wample, end_wample, located.song.wamples)?;
     fade_track_on_source(&mut source, &located, track, start_wample, end_wample, kind)
 }
 
@@ -251,7 +250,11 @@ fn fade_track_on_source<S: SectorSource>(
         return Err(FadeError::InvalidRange("audio block has no wamples"));
     }
     let total_wamples = (end_wample - start_wample) as u64;
-    let chanmult = if located.song.sample_rate > 48_000 { 2u64 } else { 1u64 };
+    let chanmult = if located.song.sample_rate > 48_000 {
+        2u64
+    } else {
+        1u64
+    };
     let total_samples = total_wamples * chanmult;
     let bits = audio.bits_per_sample();
     let width = sample_bytes(bits).ok_or(AudioError::UnsupportedBitDepth(bits as u8))?;

@@ -10,8 +10,11 @@ pub mod audio_backend;
 pub mod audio_frame_ring;
 pub mod audio_writer;
 pub mod catalog;
+pub mod click;
+pub mod clipboard;
 pub mod devices;
 pub mod error;
+pub mod fade;
 pub mod format;
 pub mod fst;
 pub mod header;
@@ -31,8 +34,6 @@ pub mod realtime_ring;
 pub mod recorder;
 pub mod recording;
 pub mod reverse;
-pub mod fade;
-pub mod click;
 pub mod sector;
 pub mod smart;
 pub mod smpte;
@@ -78,7 +79,16 @@ pub use catalog::{
     CatalogOpenOptions, DriveCatalog, ProjectCatalog, SongCatalog, last_project_index,
     last_song_index,
 };
+pub use clipboard::{
+    CLIPBOARD_DIR_NAME, CLIPBOARD_FILENAME, Clipboard, ClipboardError, CopyRequest,
+    MAX_CLIPBOARD_BYTES, clear_clipboard, clipboard_dir, clipboard_path, copy_region_to_clipboard,
+    estimated_bytes, exceeds_size_limit, sample_multiplier,
+};
 pub use error::SectorError;
+pub use fade::{
+    FadeError, FadeKind, apply_fade_to_samples, fade_edit_range, fade_edit_range_on_source,
+    fade_gain, fade_track_wamples, fade_track_wamples_on_source,
+};
 pub use format::{
     FormatGeometry, FormatParams, create_smart_hd24_image, format_hd24, geometry_for,
 };
@@ -152,10 +162,6 @@ pub use recording::{
 pub use reverse::{
     ReverseError, reverse_edit_range, reverse_edit_range_on_source, reverse_samples,
     reverse_track_wamples, reverse_track_wamples_on_source, validated_range,
-};
-pub use fade::{
-    FadeError, FadeKind, apply_fade_to_samples, fade_edit_range, fade_edit_range_on_source,
-    fade_gain, fade_track_wamples, fade_track_wamples_on_source,
 };
 pub use sector::{SECTOR_SIZE, SectorSource};
 pub use smart::{SMART_IMAGE_SIGNATURE, SmartHeader, SmartSectorSource};

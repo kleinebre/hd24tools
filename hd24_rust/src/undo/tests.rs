@@ -327,9 +327,8 @@ fn undo_stack_wraps_drive_image_base_and_keeps_base_untouched() {
     base.sync().unwrap();
     drop(base);
 
-    let base: Box<dyn crate::sector::SectorSource> = Box::new(
-        crate::raw::RawSectorSource::open_read_only(base_path.path()).unwrap(),
-    );
+    let base: Box<dyn crate::sector::SectorSource> =
+        Box::new(crate::raw::RawSectorSource::open_read_only(base_path.path()).unwrap());
     let mut undo = UndoStackSource::new(base, crate::smart::DEFAULT_CLUSTER_SECTORS).unwrap();
     undo.push_overlay(SmartSectorSource::create(overlay_path.path(), sector_count as u32).unwrap())
         .unwrap();
@@ -605,9 +604,8 @@ fn discarded_redo_overlays_do_not_leave_files_behind() {
     let _meta_cleanup_a = SidecarCleanup(meta_a.clone());
     let _meta_cleanup_b = SidecarCleanup(meta_b.clone());
 
-    let base_src: Box<dyn crate::sector::SectorSource> = Box::new(
-        crate::raw::RawSectorSource::open_read_only(base_path.path()).unwrap(),
-    );
+    let base_src: Box<dyn crate::sector::SectorSource> =
+        Box::new(crate::raw::RawSectorSource::open_read_only(base_path.path()).unwrap());
     let mut undo = UndoStackSource::new(base_src, crate::smart::DEFAULT_CLUSTER_SECTORS).unwrap();
 
     undo.push_persistent_overlay(

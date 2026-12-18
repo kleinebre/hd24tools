@@ -7,18 +7,32 @@ fn validate_params_defaults_ok() {
 
 #[test]
 fn validate_params_rejects_bad_values() {
-    let mut p = ClickParams::default();
-    p.start_bpm = 0.0;
-    assert!(matches!(validate_params(&p), Err(ClickError::InvalidParams(_))));
+    let mut p = ClickParams {
+        start_bpm: 0.0,
+        ..Default::default()
+    };
+    assert!(matches!(
+        validate_params(&p),
+        Err(ClickError::InvalidParams(_))
+    ));
     p.start_bpm = 120.0;
     p.beats_per_bar = 0;
-    assert!(matches!(validate_params(&p), Err(ClickError::InvalidParams(_))));
+    assert!(matches!(
+        validate_params(&p),
+        Err(ClickError::InvalidParams(_))
+    ));
     p.beats_per_bar = 4;
     p.beat_unit = 3;
-    assert!(matches!(validate_params(&p), Err(ClickError::InvalidParams(_))));
+    assert!(matches!(
+        validate_params(&p),
+        Err(ClickError::InvalidParams(_))
+    ));
     p.beat_unit = 4;
     p.subdivision = 0;
-    assert!(matches!(validate_params(&p), Err(ClickError::InvalidParams(_))));
+    assert!(matches!(
+        validate_params(&p),
+        Err(ClickError::InvalidParams(_))
+    ));
 }
 
 #[test]
@@ -36,7 +50,13 @@ fn beat_interval_slopes() {
 
 #[test]
 fn render_clicks_places_accent_and_beats() {
-    let p = ClickParams { start_bpm: 120.0, end_bpm: 120.0, beats_per_bar: 4, beat_unit: 4, subdivision: 1 };
+    let p = ClickParams {
+        start_bpm: 120.0,
+        end_bpm: 120.0,
+        beats_per_bar: 4,
+        beat_unit: 4,
+        subdivision: 1,
+    };
     let out = render_clicks(48000, 48000, &p).unwrap();
     // first click should be non-zero (accent)
     assert!(out.iter().take(20).any(|v| *v != 0));
@@ -48,7 +68,13 @@ fn render_clicks_places_accent_and_beats() {
 
 #[test]
 fn render_clicks_subdivision_adds_hits() {
-    let p = ClickParams { start_bpm: 120.0, end_bpm: 120.0, beats_per_bar: 4, beat_unit: 4, subdivision: 2 };
+    let p = ClickParams {
+        start_bpm: 120.0,
+        end_bpm: 120.0,
+        beats_per_bar: 4,
+        beat_unit: 4,
+        subdivision: 2,
+    };
     let out = render_clicks(48000, 48000, &p).unwrap();
     // eighth note at half beat = 12000 samples
     assert!(out[12000..12010].iter().any(|v| *v != 0));
