@@ -7060,20 +7060,36 @@ fn menu_matches_cpp_labels_and_flags() {
         };
         let edit_menu_labels = [
             "&Edit",
+            "Set Edit &Start",
+            "Set Edit &End",
             "&Undo",
             "&Redo",
-            "&Set Edit Start",
-            "Set Edit &End",
         ];
         let labels: Vec<String> = (0..menu.size())
             .filter_map(|index| menu.text(index))
             .filter(|label| !edit_menu_labels.contains(&label.as_str()))
             .collect();
+        let edit_labels: Vec<String> = (0..menu.size())
+            .filter_map(|index| menu.text(index))
+            .filter(|label| edit_menu_labels.contains(&label.as_str()))
+            .collect();
+        assert_eq!(
+            edit_labels,
+            vec![
+                "&Edit",
+                "Set Edit &Start",
+                "Set Edit &End",
+                "&Undo",
+                "&Redo",
+            ]
+        );
         let expected = [
             "&File",
             "&Detect HD24 drives",
             "&Open drive image...",
             "&Save drive image...",
+            "Save &changes",
+            "&Revert changes",
             "&Catalog",
             "&Export catalog...",
             "&Print catalog",
@@ -7098,14 +7114,14 @@ fn menu_matches_cpp_labels_and_flags() {
             "&Generate",
             "SMPTE",
             "Silence",
+            "Click track...",
             "&Reverse audio",
             "&Fade in",
             "Fade &out",
             "&Help",
             "&About",
             "System &Info",
-            "Report a &Bug",
-            "Request a &Feature",
+            "Report a &bug or request a feature",
             "&Credits",
         ];
         assert_eq!(labels, expected);
@@ -7116,8 +7132,8 @@ fn menu_matches_cpp_labels_and_flags() {
             "&Load mixer settings from file...",
             "&Recovery",
             "Alter &order of songs in project",
-            "&Generate",
             "Format...",
+            "Set Edit &End",
         ];
         for label in divider_labels {
             let index = menu_index(label).unwrap_or_else(|| panic!("missing menu item {label}"));
@@ -7230,7 +7246,7 @@ fn menu_paths_map_to_cpp_actions() {
         ("&Edit/&Undo Reverse audio", MenuAction::Undo),
         ("&Edit/&Redo", MenuAction::Redo),
         ("&Edit/&Redo Reverse audio", MenuAction::Redo),
-        ("&Edit/&Set Edit Start", MenuAction::SetEditStart),
+        ("&Edit/Set Edit &Start", MenuAction::SetEditStart),
         ("&Edit/Set Edit &End", MenuAction::SetEditEnd),
         ("&Effects/&Reverse audio", MenuAction::ReverseEditRange),
         ("&Effects/&Fade in", MenuAction::FadeInEditRange),
@@ -7245,8 +7261,10 @@ fn menu_paths_map_to_cpp_actions() {
         ("&Tools/Format...", MenuAction::Format),
         ("&Help/&About", MenuAction::About),
         ("&Help/System &Info", MenuAction::SystemInfo),
-        ("&Help/Report a &Bug", MenuAction::ReportBug),
-        ("&Help/Request a &Feature", MenuAction::RequestFeature),
+        (
+            "&Help/Report a &bug or request a feature",
+            MenuAction::ReportIssue,
+        ),
         ("&Help/&Credits", MenuAction::Credits),
     ];
     for (path, expected) in cases {

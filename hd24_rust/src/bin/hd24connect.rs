@@ -111,22 +111,11 @@ const SPLIT_LABELS: [&str; 7] = [
 const USER_SPLIT_INDEX: i32 = 6;
 static PRINT_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 static PLAYBACK_TIMER_WAS_ACTIVE: AtomicBool = AtomicBool::new(false);
-const REPORT_BUG_TEXT: &str = "\
+const REPORT_ISSUE_TEXT: &str = "\
 No warranty of any kind is given on this program.\n\n\
-However, if you find any defects or faults in it, they\n\
-will most likely be fixed with high priority in the next\n\
-release, as long as the author is aware of them.\n\n\
-Should you find any defects, please email the author at\n\
-the following e-mail address:\n\n\
-mrjb@@dnd.utwente.nl.\n\n\
-Make sure to include 'hd24' in the subject line.";
-const REQUEST_FEATURE_TEXT: &str = "\
-If you would like a specific feature to be added, please\n\
-please email your request to the author at the following \n\
-e-mail address:\n\n\
-mrjb@@dnd.utwente.nl.\n\n\
-Make sure to include 'hd24 feature request' in the subject line.\n\
-You can increase the priority of the request by donating.";
+Please raise bug reports and feature requests in the\n\
+GitHub repository at:\n\n\
+https://github.com/kleinebre/hd24tools/issues";
 const CREDITS_TEXT: &str = "\
 Extra Special thanks go out to: \n\n\
 Randy Bryant for trusting me to use his Mac\n\
@@ -1935,6 +1924,18 @@ fn build_window(catalog: &DriveCatalog) -> window::Window {
     add_menu_item(&mut menu_bar, "&File/E&xit", menu::MenuFlag::Normal);
     add_menu_item_with_shortcut(
         &mut menu_bar,
+        "&Edit/Set Edit &Start",
+        enums::Shortcut::Ctrl | '[',
+        menu::MenuFlag::Normal,
+    );
+    add_menu_item_with_shortcut(
+        &mut menu_bar,
+        "&Edit/Set Edit &End",
+        enums::Shortcut::Ctrl | ']',
+        menu::MenuFlag::Normal | menu::MenuFlag::MenuDivider,
+    );
+    add_menu_item_with_shortcut(
+        &mut menu_bar,
         "&Edit/&Undo",
         enums::Shortcut::Ctrl | 'z',
         menu::MenuFlag::Inactive,
@@ -1944,18 +1945,6 @@ fn build_window(catalog: &DriveCatalog) -> window::Window {
         "&Edit/&Redo",
         enums::Shortcut::Ctrl | enums::Shortcut::Shift | 'z',
         menu::MenuFlag::Inactive,
-    );
-    add_menu_item_with_shortcut(
-        &mut menu_bar,
-        "&Edit/&Set Edit Start",
-        enums::Shortcut::Ctrl | '[',
-        menu::MenuFlag::Normal,
-    );
-    add_menu_item_with_shortcut(
-        &mut menu_bar,
-        "&Edit/Set Edit &End",
-        enums::Shortcut::Ctrl | ']',
-        menu::MenuFlag::Normal,
     );
     add_menu_item(
         &mut menu_bar,
@@ -2006,10 +1995,9 @@ fn build_window(catalog: &DriveCatalog) -> window::Window {
     );
     add_menu_item(&mut menu_bar, "&Help/&About", menu::MenuFlag::Normal);
     add_menu_item(&mut menu_bar, "&Help/System &Info", menu::MenuFlag::Normal);
-    add_menu_item(&mut menu_bar, "&Help/Report a &Bug", menu::MenuFlag::Normal);
     add_menu_item(
         &mut menu_bar,
-        "&Help/Request a &Feature",
+        "&Help/Report a &bug or request a feature",
         menu::MenuFlag::Normal,
     );
     add_menu_item(&mut menu_bar, "&Help/&Credits", menu::MenuFlag::Normal);
@@ -5019,8 +5007,7 @@ enum MenuAction {
     Format,
     About,
     SystemInfo,
-    ReportBug,
-    RequestFeature,
+    ReportIssue,
     Credits,
 }
 
@@ -5045,7 +5032,7 @@ fn menu_action(path: &str) -> Option<MenuAction> {
         "&File/E&xit" => MenuAction::Exit,
         p if p == menu_path_undo(None) || p.starts_with("&Edit/&Undo ") => MenuAction::Undo,
         p if p == menu_path_redo(None) || p.starts_with("&Edit/&Redo ") => MenuAction::Redo,
-        "&Edit/&Set Edit Start" => MenuAction::SetEditStart,
+        "&Edit/Set Edit &Start" => MenuAction::SetEditStart,
         "&Edit/Set Edit &End" => MenuAction::SetEditEnd,
         "&Effects/&Reverse audio" => MenuAction::ReverseEditRange,
         "&Effects/&Fade in" => MenuAction::FadeInEditRange,
@@ -5058,8 +5045,7 @@ fn menu_action(path: &str) -> Option<MenuAction> {
         "&Tools/Format..." => MenuAction::Format,
         "&Help/&About" => MenuAction::About,
         "&Help/System &Info" => MenuAction::SystemInfo,
-        "&Help/Report a &Bug" => MenuAction::ReportBug,
-        "&Help/Request a &Feature" => MenuAction::RequestFeature,
+        "&Help/Report a &bug or request a feature" => MenuAction::ReportIssue,
         "&Help/&Credits" => MenuAction::Credits,
         _ => return None,
     };
@@ -5374,7 +5360,7 @@ fn menu_path_for_action(action: MenuAction) -> Option<&'static str> {
     match action {
         MenuAction::Undo => Some("&Edit/&Undo"),
         MenuAction::Redo => Some("&Edit/&Redo"),
-        MenuAction::SetEditStart => Some("&Edit/&Set Edit Start"),
+        MenuAction::SetEditStart => Some("&Edit/Set Edit &Start"),
         MenuAction::SetEditEnd => Some("&Edit/Set Edit &End"),
         _ => None,
     }
@@ -5451,8 +5437,7 @@ fn apply_menu_action(action: MenuAction) {
         MenuAction::Format => format_image_dialog(),
         MenuAction::About => show_about(),
         MenuAction::SystemInfo => show_system_info(),
-        MenuAction::ReportBug => dialog::message_default(REPORT_BUG_TEXT),
-        MenuAction::RequestFeature => dialog::message_default(REQUEST_FEATURE_TEXT),
+        MenuAction::ReportIssue => dialog::message_default(REPORT_ISSUE_TEXT),
         MenuAction::Credits => dialog::message_default(CREDITS_TEXT),
     }
 }
