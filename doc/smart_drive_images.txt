@@ -15,7 +15,7 @@ Design choices:
 best performance.
 - No compression.
 - 2TB (2^32 sectors) is the maximum size supported.
-- The drive whole drive is viewed as a set of clusters. Each cluster
+- The whole drive is viewed as a set of clusters. Each cluster
 is a large number of sectors.
 - Max. drive size is specified when the drive image is created.
 The file representing the drive will grow as more clusters are used; 
