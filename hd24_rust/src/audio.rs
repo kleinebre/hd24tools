@@ -551,6 +551,29 @@ impl SongAudio {
         Ok(output)
     }
 
+    /// Read track audio as signed samples scaled to the song's bit depth.
+    pub fn read_track_samples(
+        &self,
+        source: &mut impl SectorSource,
+        track: u32,
+        start_wample: u32,
+        count: u32,
+    ) -> Result<Vec<i32>, AudioError> {
+        let width = sample_bytes(self.bits_per_sample())
+            .ok_or(AudioError::UnsupportedBitDepth(self.bits_per_sample() as u8))?;
+        let bytes = self.read_track_wamples(source, track, start_wample, count)?;
+        if !bytes.len().is_multiple_of(width) {
+            return Err(AudioError::InvalidGeometry("sample buffer is not aligned"));
+        }
+        bytes
+            .chunks_exact(width)
+            .map(|chunk| {
+                decode_be_sample(chunk, self.bits_per_sample())
+                    .ok_or(AudioError::UnsupportedBitDepth(self.bits_per_sample() as u8))
+            })
+            .collect()
+    }
+
     pub fn read_track_wamples_into(
         &self,
         source: &mut impl SectorSource,

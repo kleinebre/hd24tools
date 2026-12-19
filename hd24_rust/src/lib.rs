@@ -33,6 +33,7 @@ pub mod realtime;
 pub mod realtime_ring;
 pub mod recorder;
 pub mod recording;
+pub mod replace;
 pub mod reverse;
 pub mod sector;
 pub mod smart;
@@ -158,6 +159,10 @@ pub use recorder::{
 pub use recording::{
     ADMIN_COMMIT_ORDER, AdminWrite, LocateEdit, RecordingCapture, RecordingCommit,
     RecordingSession, SharedRecordingSink, SongCaptureSink,
+};
+pub use replace::{
+    REPLACE_CROSSFADE_MS, ReplaceError, ReplaceRequest, crossfade_wamples,
+    replace_clipboard_on_source,
 };
 pub use reverse::{
     ReverseError, reverse_edit_range, reverse_edit_range_on_source, reverse_samples,

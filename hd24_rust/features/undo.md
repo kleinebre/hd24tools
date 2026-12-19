@@ -19,11 +19,11 @@ This matches the existing smart-image semantics: unallocated clusters read as ze
 ## Implemented drop-in open behavior
 
 - `open_sector_source(path, mode)` is now the drop-in opener. It returns a `Box<dyn SectorSource>` whose base is the original image/device and whose writable changes land in a smart-image overlay sidecar, leaving the original untouched.
-- `default_overlay_path(base)` appends `.undo.h24`. Its touched-cluster metadata is `<base>.undo.h24.meta`: a little-endian `u32` count followed by one little-endian `u32` cluster id per touched cluster.
-- `open_undo_sector_source(path, mode)` builds the stack explicitly. In `ReadWrite`, it verifies the base can be opened read-write (to preserve permission/read-only fallback), then opens the base read-only so undoable edits cannot mutate it. It creates the overlay sidecar when missing, or loads the existing overlay and restores its touched clusters from `.meta`. `ReadOnly` opens the base and any existing overlay read-only; it does not create an overlay.
+- `default_overlay_path(base)` appends `.undo.h24`. The overlay is a normal sparse smart image (`SMARTIMG`); no separate metadata file is used.
+- `open_undo_sector_source(path, mode)` builds the stack explicitly. In `ReadWrite`, it verifies the base can be opened read-write (to preserve permission/read-only fallback), then opens the base read-only so undoable edits cannot mutate it. It creates the overlay sidecar when missing. If an overlay already exists, it is opened and its touched-cluster map is rebuilt in RAM from the smart-image allocation table (cluster 0 is treated as owned only when it was actually edited; the smart-image format reserves cluster 0 as an allocation sentinel). `ReadOnly` opens the base and any existing overlay read-only; it does not create an overlay.
 - `open_sector_source_plain(path, mode)` is the escape hatch with the old raw/smart direct behavior. Header files use it because they are metadata sidecars, not drive images; drive/image reads and writes use the drop-in opener so overlay edits remain visible.
 - `UndoStackSource::description()` delegates to the base description (for example `raw` or `smart`) so callers cannot distinguish the wrapped source by description.
-- Touched-cluster metadata is written by `sync()` and on `Drop`. High-level mutations do not always call `sync()`, so `Drop` is required for the merged view to survive reopening the source.
+- Undo/redo touched-cluster maps are kept in RAM for the session (not expected to persist as undo history across sessions). Overlay data remains in `.undo.h24`; reopening rebuilds the active touched map from allocated clusters.
 - Character devices are still rejected and read-only retry behavior is preserved. Stale sidecars can affect later opens; tools that need the original bytes must use `open_sector_source_plain`, and tests should clean up sidecars they create.
 
 ## Smart image creation cost (measured)
@@ -92,12 +92,12 @@ Goal: a base drive image + undo stack can be mounted as one logical drive and us
   - `is_writable()` = has an active writable overlay.
   - `read_sectors()` = O(1) `top_layer` lookup per cluster, then read base or overlay.
   - `write_sectors()` = write to active overlay (COW; see below), update `top_layer`/touched sets.
-  - `sync()` = sync active overlay and write touched-cluster metadata.
+  - `sync()` = sync active overlay.
 - Recorder/playback/catalog therefore use the merged undo view transparently (same as raw/smart today) through the default opener.
 
 ### Implementation status
 1. **`UndoStackSource` type** implements `SectorSource` in `src/undo.rs`, owning `base: Box<dyn SectorSource>` + overlay `SmartSectorSource` layers + lookup maps.
-2. **Open/identification convention**: overlays are normal smart-image files (`SMARTIMG`); the sidecar is `<base>.undo.h24` with `<base>.undo.h24.meta` for touched clusters. `open_sector_source()` wraps by default; `open_undo_sector_source()` is the explicit API; `open_sector_source_plain()` bypasses wrapping.
+2. **Open/identification convention**: overlays are normal smart-image files (`SMARTIMG`); the sidecar is `<base>.undo.h24`. Touched clusters are tracked in RAM and, when reopening an existing overlay, rebuilt from allocated clusters in the smart-image alloc table. `open_sector_source()` wraps by default; `open_undo_sector_source()` is the explicit API; `open_sector_source_plain()` bypasses wrapping.
 3. **Overlay creation policy**: the current opener creates one writable session overlay sized to base `sector_count()`; named overlays can be pushed explicitly per edit through `UndoStackSource`.
 4. **Metadata/FST writes**: recorder/catalog metadata writes go through the same `SectorSource`, so they land in the overlay automatically (undo covers metadata too). Overlay has identical logical geometry as base.
 5. **Commit/flatten**: function to merge active view into a plain image (copy resolved sectors/clusters into base or a new raw/smart image) and discard overlays; needed to produce a normal "drive image" again.

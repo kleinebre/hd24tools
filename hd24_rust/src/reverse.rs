@@ -5,7 +5,6 @@ use crate::audio::{AudioError, SongAudio};
 use crate::error::SectorError;
 use crate::fst::{LOCATE_EDIT_IN, LOCATE_EDIT_OUT, SongEntry, WordSwapSource};
 use crate::mutation::locate_song;
-use crate::pcm::{decode_be_sample, sample_bytes};
 use crate::sector::SectorSource;
 use crate::{OpenMode, open_sector_source};
 
@@ -220,21 +219,9 @@ fn read_samples<S: SectorSource>(
     start_wample: u32,
     count: u32,
 ) -> Result<Vec<i32>, ReverseError> {
-    let width = sample_bytes(audio.bits_per_sample()).ok_or(AudioError::UnsupportedBitDepth(
-        audio.bits_per_sample() as u8,
-    ))?;
-    let bytes = audio.read_track_wamples(source, track, start_wample, count)?;
-    if !bytes.len().is_multiple_of(width) {
-        return Err(ReverseError::InvalidRange("sample buffer is not aligned"));
-    }
-    bytes
-        .chunks_exact(width)
-        .map(|chunk| {
-            decode_be_sample(chunk, audio.bits_per_sample()).ok_or(ReverseError::Audio(
-                AudioError::UnsupportedBitDepth(audio.bits_per_sample() as u8),
-            ))
-        })
-        .collect()
+    audio
+        .read_track_samples(source, track, start_wample, count)
+        .map_err(ReverseError::Audio)
 }
 
 #[cfg(test)]

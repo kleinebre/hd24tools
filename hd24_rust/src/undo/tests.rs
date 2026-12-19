@@ -454,7 +454,6 @@ fn open_undo_sector_source_is_drop_in_and_creates_overlay_sidecar() {
     assert_eq!(buf, pattern(2, 0x22));
 
     let _ = std::fs::remove_file(&overlay);
-    let _ = std::fs::remove_file(format!("{}.meta", overlay.display()));
 }
 
 struct SidecarCleanup(PathBuf);
@@ -462,9 +461,6 @@ struct SidecarCleanup(PathBuf);
 impl Drop for SidecarCleanup {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.0);
-        let mut meta = self.0.as_os_str().to_os_string();
-        meta.push(".meta");
-        let _ = fs::remove_file(PathBuf::from(meta));
     }
 }
 
@@ -481,27 +477,16 @@ fn rename_top_layer_updates_undo_label() {
 }
 
 #[test]
-fn undo_clears_persisted_touched_clusters() {
+fn undo_hides_touched_clusters_in_memory() {
     let (base_path, _) = make_base_image("clear_meta", 16);
     let overlay_path = default_overlay_path(base_path.path());
     let _cleanup = SidecarCleanup(overlay_path.clone());
 
     let mut undo = crate::open_undo_stack(base_path.path(), crate::OpenMode::ReadWrite).unwrap();
     undo.write_sectors(3, &pattern(3, 0xAA)).unwrap();
-    undo.sync().unwrap();
-    assert!(
-        !read_overlay_meta(overlay_meta_path(&overlay_path))
-            .unwrap()
-            .is_empty()
-    );
-
+    assert!(undo.has_pending_changes());
     assert!(undo.undo());
-    undo.sync().unwrap();
-    assert!(
-        read_overlay_meta(overlay_meta_path(&overlay_path))
-            .unwrap()
-            .is_empty()
-    );
+    assert!(!undo.has_pending_changes());
 }
 
 #[test]
@@ -599,10 +584,8 @@ fn discarded_redo_overlays_do_not_leave_files_behind() {
 
     let overlay_a = TempPath::new("redo_cleanup_a");
     let overlay_b = TempPath::new("redo_cleanup_b");
-    let meta_a = overlay_meta_path(overlay_a.path());
-    let meta_b = overlay_meta_path(overlay_b.path());
-    let _meta_cleanup_a = SidecarCleanup(meta_a.clone());
-    let _meta_cleanup_b = SidecarCleanup(meta_b.clone());
+    let _cleanup_a = SidecarCleanup(overlay_a.path().to_path_buf());
+    let _cleanup_b = SidecarCleanup(overlay_b.path().to_path_buf());
 
     let base_src: Box<dyn crate::sector::SectorSource> =
         Box::new(crate::raw::RawSectorSource::open_read_only(base_path.path()).unwrap());
@@ -635,8 +618,7 @@ fn discarded_redo_overlays_do_not_leave_files_behind() {
     assert!(undo.undo());
 
     let overlay_c = TempPath::new("redo_cleanup_c");
-    let meta_c = overlay_meta_path(overlay_c.path());
-    let _meta_cleanup_c = SidecarCleanup(meta_c.clone());
+    let _cleanup_c = SidecarCleanup(overlay_c.path().to_path_buf());
     undo.push_persistent_overlay(
         "action-c",
         SmartSectorSource::create(overlay_c.path(), 16).unwrap(),
@@ -655,9 +637,6 @@ fn discarded_redo_overlays_do_not_leave_files_behind() {
     assert_eq!(buf, pattern(1, 0xCC));
 
     assert!(!overlay_a.path().exists());
-    assert!(!meta_a.exists());
     assert!(!overlay_b.path().exists());
-    assert!(!meta_b.exists());
     assert!(!overlay_c.path().exists());
-    assert!(!meta_c.exists());
 }

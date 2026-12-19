@@ -209,6 +209,21 @@ impl SmartSectorSource {
         Ok(())
     }
 
+    /// Cluster indices with allocated smart-image entries.
+    pub fn allocated_clusters(&mut self) -> Result<Vec<u32>, SectorError> {
+        let mut out = Vec::new();
+        let count = self.header.cluster_count();
+        for cluster in 0..count {
+            let entry = self.read_allocation_entry(cluster)?;
+            if entry != 0 {
+                let cluster = u32::try_from(cluster)
+                    .map_err(|_| SectorError::Unsupported("cluster index exceeds 32 bits"))?;
+                out.push(cluster);
+            }
+        }
+        Ok(out)
+    }
+
     fn cluster_container_sector(&self, cluster: u64, entry: u32) -> u64 {
         if cluster == 0 {
             entry as u64

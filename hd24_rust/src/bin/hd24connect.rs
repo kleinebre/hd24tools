@@ -26,13 +26,14 @@ use hd24_rust::{
     CopyFormat, CopyOptions, DEFAULT_SPLIT_BYTES, FadeKind, FrameRate, ImportError,
     ImportListOptions, ImportWarning, ImportWavOptions, LOCATE_EDIT_IN, LOCATE_EDIT_OUT,
     LOCATE_LOOP_END, LOCATE_LOOP_START, LOCATE_POINT_COUNT, LOCATE_PUNCH_IN, LOCATE_PUNCH_OUT,
-    LOCATE_SONG_START, MAX_TRACKS, OpenMode, SPLIT_SIZES, SectorSource, SongCopyError,
-    SongCopyRequest, Timecode, TransferController, TransferError, TransferProgress,
-    UndoStackSource, copy_song, copy_to_pc_with_progress as transfer_copy_to_pc, create_project,
-    create_song, delete_project, delete_song, erase_track, fade_edit_range_on_source,
-    find_orphan_clusters, format_image, import_track_list_with_progress_and_warnings,
-    import_wav_to_track_with_warnings, normalize_directory_path, open_undo_stack, plan_copy,
-    read_track_list, recover_orphan_clusters, recover_song_from_power_failure,
+    LOCATE_SONG_START, MAX_TRACKS, OpenMode, ReplaceError, ReplaceRequest, SPLIT_SIZES,
+    SectorSource, SongCopyError, SongCopyRequest, Timecode, TransferController, TransferError,
+    TransferProgress, UndoStackSource, copy_song, copy_to_pc_with_progress as transfer_copy_to_pc,
+    create_project, create_song, delete_project, delete_song, erase_track,
+    fade_edit_range_on_source, find_orphan_clusters, format_image,
+    import_track_list_with_progress_and_warnings, import_wav_to_track_with_warnings,
+    normalize_directory_path, open_undo_stack, plan_copy, read_pcm_input_file, read_track_list,
+    recover_orphan_clusters, recover_song_from_power_failure, replace_clipboard_on_source,
     reverse_edit_range_on_source, save_drive_image, save_header_file, set_last_project,
     set_last_song, set_project_name, set_song_length, set_song_locate_point,
     set_song_locate_position, set_song_name, set_song_sample_rate, set_song_track_slip,
@@ -1958,6 +1959,12 @@ fn build_window(catalog: &DriveCatalog) -> window::Window {
         &mut menu_bar,
         "&Edit/&Copy",
         enums::Shortcut::Ctrl | 'c',
+        menu::MenuFlag::Normal,
+    );
+    add_menu_item_with_shortcut(
+        &mut menu_bar,
+        "&Edit/&Replace",
+        enums::Shortcut::Ctrl | 'v',
         menu::MenuFlag::Normal | menu::MenuFlag::MenuDivider,
     );
     add_menu_item_with_shortcut(
@@ -4794,6 +4801,108 @@ fn selected_track_flags(tracks: &[u32]) -> Vec<bool> {
     flags
 }
 
+fn replace_audio_ui() {
+    let tracks = selected_track_indices();
+    if tracks.is_empty() {
+        fluid_setup::lcd_show_no_track_selected();
+        show_action_error("No tracks selected for Replace");
+        return;
+    }
+    let Some((catalog, project_index, song_index, song)) = selected_song("replace audio") else {
+        return;
+    };
+    if !require_write_mode() {
+        return;
+    }
+    if recording_is_active() {
+        show_action_error("Stop recording before replacing audio");
+        return;
+    }
+    if playback_is_playing() {
+        show_action_error("Stop playback before replacing audio");
+        return;
+    }
+
+    let clipboard = clipboard_state().clone();
+    let Some(clipboard) = clipboard else {
+        show_action_error("No clipboard");
+        return;
+    };
+    let channels = usize::from(clipboard.channels);
+    if channels == 0 || !tracks.len().is_multiple_of(channels) {
+        show_action_error("Selected track count is not a multiple of clipboard channel count");
+        return;
+    }
+    let input = match read_pcm_input_file(&clipboard.path) {
+        Ok(input) => input,
+        Err(error) => {
+            show_action_error(&format!("Clipboard is invalid: {error}"));
+            return;
+        }
+    };
+    if input.sample_rate != song.sample_rate {
+        show_action_error("Clipboard sample rate does not match song");
+        return;
+    }
+    if let Err(error) = ensure_undo_stack(&catalog.path) {
+        show_action_error(&format!("Cannot prepare undo for replace: {error}"));
+        return;
+    }
+
+    let request = ReplaceRequest {
+        project: project_index + 1,
+        song: song_index,
+        tracks: tracks.clone(),
+        start_wample: recorder::position_wample(),
+        clipboard: clipboard.path.clone(),
+        clipboard_channels: clipboard.channels,
+        crossfade: true,
+    };
+    let result: Result<usize, ReplaceError>;
+    let mut sync_error = None;
+    {
+        let mut state = undo_state();
+        let Some(entry) = state.as_mut() else {
+            show_action_error("Cannot prepare undo for replace");
+            return;
+        };
+        if entry.stack.can_redo() {
+            entry.stack.redo();
+        }
+        if !entry.stack.rename_top_layer("Replace audio") {
+            show_action_error("Cannot prepare undo for replace");
+            return;
+        }
+        result = replace_clipboard_on_source(&mut entry.stack, &request);
+        if let Err(error) = entry.stack.sync() {
+            sync_error = Some(error.to_string());
+        }
+    }
+    if let Some(error) = sync_error {
+        show_action_error(&format!("Cannot save undo state: {error}"));
+        return;
+    }
+    match result {
+        Ok(count) => set_output(
+            "status_message",
+            &format!("Replaced audio on {count} selected track(s)"),
+        ),
+        Err(ReplaceError::ReadOnly) => show_action_error("Drive is read only"),
+        Err(ReplaceError::WriteProtected) => show_action_error("Song is write protected"),
+        Err(ReplaceError::NoClipboard) => show_action_error("No clipboard"),
+        Err(ReplaceError::InvalidClipboard(_)) => show_action_error("Clipboard is invalid"),
+        Err(ReplaceError::RateMismatch { .. }) => {
+            show_action_error("Clipboard sample rate does not match song");
+        }
+        Err(ReplaceError::ChannelMismatch { .. }) => {
+            show_action_error("Selected track count is not a multiple of clipboard channel count");
+        }
+        Err(error) => show_action_error(&format!("Replace failed: {error}")),
+    }
+    refresh_edit_menu();
+    update_snapshot();
+}
+
 fn reverse_edit_range_ui() {
     let tracks = selected_track_indices();
     if tracks.is_empty() {
@@ -5165,6 +5274,7 @@ enum MenuAction {
     SetEditStart,
     SetEditEnd,
     CopyEditRange,
+    ReplaceClipboard,
     ReverseEditRange,
     FadeInEditRange,
     FadeOutEditRange,
@@ -5204,6 +5314,7 @@ fn menu_action(path: &str) -> Option<MenuAction> {
         "&Edit/Set Edit &Start" => MenuAction::SetEditStart,
         "&Edit/Set Edit &End" => MenuAction::SetEditEnd,
         "&Edit/&Copy" => MenuAction::CopyEditRange,
+        "&Edit/&Replace" => MenuAction::ReplaceClipboard,
         "&Effects/&Reverse audio" => MenuAction::ReverseEditRange,
         "&Effects/&Fade in" => MenuAction::FadeInEditRange,
         "&Effects/Fade &out" => MenuAction::FadeOutEditRange,
@@ -5288,6 +5399,14 @@ fn undo_redo_blocked() -> bool {
     recording_is_active() || playback_is_active()
 }
 
+fn replace_available(clipboard: Option<&Clipboard>, selected_tracks: usize) -> bool {
+    let Some(clipboard) = clipboard else {
+        return false;
+    };
+    let channels = usize::from(clipboard.channels);
+    channels > 0 && selected_tracks > 0 && selected_tracks.is_multiple_of(channels)
+}
+
 fn refresh_edit_menu_bar(menu: &menu::MenuBar) {
     let blocked = undo_redo_blocked();
     let undo = if blocked { None } else { undo_label() };
@@ -5301,6 +5420,12 @@ fn refresh_edit_menu_bar(menu: &menu::MenuBar) {
     if let Some(mut item) = find_edit_menu_item(menu, "&Redo") {
         item.set_label(&redo_item_label);
         set_menu_item_enabled(&mut item, redo.is_some());
+    }
+    let clipboard = clipboard_state();
+    let replace = replace_available(clipboard.as_ref(), selected_track_indices().len());
+    drop(clipboard);
+    if let Some(mut item) = find_edit_menu_item(menu, "&Replace") {
+        set_menu_item_enabled(&mut item, replace);
     }
     let pending = active_catalog_path().is_some_and(|path| has_pending_undo_changes(&path));
     if let Some(mut item) = find_file_menu_item(menu, "Save &changes") {
@@ -5533,6 +5658,7 @@ fn menu_path_for_action(action: MenuAction) -> Option<&'static str> {
         MenuAction::SetEditStart => Some("&Edit/Set Edit &Start"),
         MenuAction::SetEditEnd => Some("&Edit/Set Edit &End"),
         MenuAction::CopyEditRange => Some("&Edit/&Copy"),
+        MenuAction::ReplaceClipboard => Some("&Edit/&Replace"),
         _ => None,
     }
 }
@@ -5559,6 +5685,12 @@ fn menu_shortcut_action(shortcut: enums::Shortcut) -> Option<MenuAction> {
     }
     if key == enums::Key::from_char('c') || key == enums::Key::from_char('C') {
         return Some(MenuAction::CopyEditRange);
+    }
+    if key == enums::Key::from_char('v') || key == enums::Key::from_char('V') {
+        if shift {
+            return None;
+        }
+        return Some(MenuAction::ReplaceClipboard);
     }
     None
 }
@@ -5601,6 +5733,7 @@ fn apply_menu_action(action: MenuAction) {
         MenuAction::SetEditStart => set_edit_locate_ui(LOCATE_EDIT_IN),
         MenuAction::SetEditEnd => set_edit_locate_ui(LOCATE_EDIT_OUT),
         MenuAction::CopyEditRange => copy_edit_range_ui(),
+        MenuAction::ReplaceClipboard => replace_audio_ui(),
         MenuAction::ReverseEditRange => reverse_edit_range_ui(),
         MenuAction::FadeInEditRange => fade_edit_range_ui(FadeKind::In),
         MenuAction::FadeOutEditRange => fade_edit_range_ui(FadeKind::Out),

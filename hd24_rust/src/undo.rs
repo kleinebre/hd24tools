@@ -6,8 +6,6 @@
 //! untouched sectors inside a touched cluster still resolve from lower layers.
 
 use std::collections::HashSet;
-use std::fs::{File, OpenOptions};
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use crate::error::SectorError;
@@ -354,41 +352,6 @@ impl<B: SectorSource> UndoStackSource<B> {
         let sectors = remaining.min(self.cluster_sectors as u64) as usize;
         sectors * SECTOR_SIZE
     }
-
-    fn write_active_overlay_meta(&self) -> Result<(), SectorError> {
-        let Some(index) = self
-            .active
-            .checked_sub(1)
-            .or_else(|| (!self.layers.is_empty()).then_some(0))
-        else {
-            return Ok(());
-        };
-        let mut clusters: Vec<u32> = self
-            .layer_touched
-            .get(index)
-            .map(|touched| touched.iter().copied().collect())
-            .unwrap_or_default();
-        if self.active == 0 {
-            clusters.clear();
-        }
-        clusters.sort_unstable();
-        let Some(Some(path)) = self.overlay_paths.get(index) else {
-            return Ok(());
-        };
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(overlay_meta_path(path))?;
-        let count = u32::try_from(clusters.len())
-            .map_err(|_| SectorError::Unsupported("too many undo clusters"))?;
-        file.write_all(&count.to_le_bytes())?;
-        for cluster in clusters {
-            file.write_all(&cluster.to_le_bytes())?;
-        }
-        file.flush()?;
-        Ok(())
-    }
 }
 
 impl<B: SectorSource> SectorSource for UndoStackSource<B> {
@@ -477,13 +440,7 @@ impl<B: SectorSource> SectorSource for UndoStackSource<B> {
         {
             layer.sync()?;
         }
-        self.write_active_overlay_meta()
-    }
-}
-
-impl<B: SectorSource> Drop for UndoStackSource<B> {
-    fn drop(&mut self) {
-        let _ = self.write_active_overlay_meta();
+        Ok(())
     }
 }
 
@@ -507,26 +464,40 @@ pub fn default_overlay_path(base: impl AsRef<Path>) -> PathBuf {
     PathBuf::from(os)
 }
 
-fn overlay_meta_path(overlay: impl AsRef<Path>) -> PathBuf {
-    let overlay = overlay.as_ref();
-    let mut os = overlay.as_os_str().to_os_string();
-    os.push(".meta");
-    PathBuf::from(os)
-}
-
 fn remove_overlay_files(path: impl AsRef<Path>) {
-    let path = path.as_ref();
-    let _ = std::fs::remove_file(path);
-    let _ = std::fs::remove_file(overlay_meta_path(path));
+    let _ = std::fs::remove_file(path.as_ref());
 }
 
 pub fn overlay_has_pending_changes(path: impl AsRef<Path>) -> Result<bool, SectorError> {
-    let overlay = default_overlay_path(path);
-    if !overlay.exists() {
+    let path = path.as_ref();
+    let overlay_path = default_overlay_path(path);
+    if !overlay_path.exists() {
         return Ok(false);
     }
-    let clusters = read_overlay_meta(overlay_meta_path(&overlay))?;
-    Ok(!clusters.is_empty())
+    let mut overlay = SmartSectorSource::open_read_only(&overlay_path)?;
+    let clusters = overlay.allocated_clusters()?;
+    if clusters.is_empty() {
+        return Ok(false);
+    }
+    if clusters.iter().any(|cluster| *cluster != 0) {
+        return Ok(true);
+    }
+    // Only cluster 0 allocated: sentinel vs real edit.
+    let mut base = open_base_read_write_quiet(path)?;
+    let bytes = cluster0_io_bytes(base.sector_count(), overlay.header().cluster_sectors);
+    Ok(!cluster0_matches_base(&mut overlay, base.as_mut(), bytes)?)
+}
+
+fn open_base_read_write_quiet(
+    path: &Path,
+) -> Result<Box<dyn crate::sector::SectorSource>, SectorError> {
+    let is_smart = crate::is_smart_image(path)?;
+    let base: Box<dyn crate::sector::SectorSource> = if is_smart {
+        Box::new(SmartSectorSource::open_read_only(path)?)
+    } else {
+        Box::new(crate::raw::RawSectorSource::open_read_only(path)?)
+    };
+    Ok(base)
 }
 
 fn open_base_read_write(path: &Path) -> Result<Box<dyn crate::sector::SectorSource>, SectorError> {
@@ -593,22 +564,50 @@ pub fn discard_overlay(
     Ok(())
 }
 
-fn read_overlay_meta(path: impl AsRef<Path>) -> Result<Vec<u32>, SectorError> {
-    let mut file = match File::open(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(error.into()),
-    };
-    let mut count_bytes = [0u8; 4];
-    file.read_exact(&mut count_bytes)?;
-    let count = u32::from_le_bytes(count_bytes) as usize;
-    let mut clusters = Vec::with_capacity(count);
-    for _ in 0..count {
-        let mut bytes = [0u8; 4];
-        file.read_exact(&mut bytes)?;
-        clusters.push(u32::from_le_bytes(bytes));
+fn read_overlay_clusters(
+    overlay: &mut SmartSectorSource,
+    base: &mut Box<dyn crate::sector::SectorSource>,
+    cluster_sectors: u32,
+) -> Result<Vec<u32>, SectorError> {
+    let mut clusters = overlay.allocated_clusters()?;
+    if clusters.is_empty() {
+        return Ok(clusters);
+    }
+    let bytes = cluster0_io_bytes(base.sector_count(), cluster_sectors);
+    let has_nonzero = clusters.iter().any(|cluster| *cluster != 0);
+    if !has_nonzero {
+        // Only cluster 0 is allocated. Could be create() sentinel or a real cluster-0 edit.
+        if cluster0_matches_base(overlay, base.as_mut(), bytes)? {
+            return Ok(Vec::new());
+        }
+        return Ok(clusters);
+    }
+    // Nonzero clusters allocated => cluster 0 was allocated as sentinel by smart-image format.
+    // Include cluster 0 only if it was also genuinely touched (content differs from base).
+    if clusters.first().copied() == Some(0) && cluster0_matches_base(overlay, base.as_mut(), bytes)? {
+        clusters.retain(|cluster| *cluster != 0);
     }
     Ok(clusters)
+}
+
+fn cluster0_io_bytes(sector_count: u64, cluster_sectors: u32) -> usize {
+    let sectors = sector_count.min(cluster_sectors as u64) as usize;
+    sectors * SECTOR_SIZE
+}
+
+fn cluster0_matches_base(
+    overlay: &mut SmartSectorSource,
+    base: &mut dyn crate::sector::SectorSource,
+    bytes: usize,
+) -> Result<bool, SectorError> {
+    if bytes == 0 {
+        return Ok(true);
+    }
+    let mut ov = vec![0u8; bytes];
+    let mut bs = vec![0u8; bytes];
+    overlay.read_sectors(0, &mut ov)?;
+    base.read_sectors(0, &mut bs)?;
+    Ok(ov == bs)
 }
 
 /// Open `base` and wrap it as an undo stack.
@@ -663,12 +662,13 @@ fn open_undo_stack_once(
     let mut undo = UndoStackSource::new(base, crate::smart::DEFAULT_CLUSTER_SECTORS)?;
     let overlay_path = default_overlay_path(path);
     if overlay_path.exists() {
-        let overlay = match mode {
+        let mut overlay = match mode {
             crate::OpenMode::ReadOnly => SmartSectorSource::open_read_only(&overlay_path)?,
             crate::OpenMode::ReadWrite => SmartSectorSource::open_read_write(&overlay_path)?,
         };
+        let clusters =
+            read_overlay_clusters(&mut overlay, &mut undo.base, undo.cluster_sectors)?;
         undo.push_persistent_overlay("session", overlay, &overlay_path)?;
-        let clusters = read_overlay_meta(overlay_meta_path(&overlay_path))?;
         undo.restore_touched_clusters(0, &clusters)?;
     } else if mode == crate::OpenMode::ReadWrite {
         let total = u32::try_from(sector_count)
