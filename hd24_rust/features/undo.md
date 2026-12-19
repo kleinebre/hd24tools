@@ -19,12 +19,12 @@ This matches the existing smart-image semantics: unallocated clusters read as ze
 ## Implemented drop-in open behavior
 
 - `open_sector_source(path, mode)` is now the drop-in opener. It returns a `Box<dyn SectorSource>` whose base is the original image/device and whose writable changes land in a smart-image overlay sidecar, leaving the original untouched.
-- `default_overlay_path(base)` appends `.undo.h24`. The overlay is a normal sparse smart image (`SMARTIMG`); no separate metadata file is used.
-- `open_undo_sector_source(path, mode)` builds the stack explicitly. In `ReadWrite`, it verifies the base can be opened read-write (to preserve permission/read-only fallback), then opens the base read-only so undoable edits cannot mutate it. It creates the overlay sidecar when missing. If an overlay already exists, it is opened and its touched-cluster map is rebuilt in RAM from the smart-image allocation table (cluster 0 is treated as owned only when it was actually edited; the smart-image format reserves cluster 0 as an allocation sentinel). `ReadOnly` opens the base and any existing overlay read-only; it does not create an overlay.
+- `default_overlay_path(base)` appends `.undo.h24` for layer 0; `default_undo_layer_path(base, n)` appends `.undo.n.h24` for later layers. Each overlay is a normal sparse smart image (`SMARTIMG`); no separate metadata file is used.
+- `open_undo_sector_source(path, mode)` builds the stack explicitly. In `ReadWrite`, it verifies the base can be opened read-write (to preserve permission/read-only fallback), then opens the base read-only so undoable edits cannot mutate it. It creates the overlay sidecar when missing. If an overlay already exists, it is opened and its touched-cluster map is rebuilt in RAM from the smart-image allocation table (cluster 0 is treated as owned only when its contents are no longer all-zero; the smart-image format reserves cluster 0 as a zero-filled allocation sentinel). Comparing cluster 0 against the base is incorrect: a fresh overlay over an FST-bearing base differs from the base but must not shadow it. `ReadOnly` opens the base and any existing overlay read-only; it does not create an overlay.
 - `open_sector_source_plain(path, mode)` is the escape hatch with the old raw/smart direct behavior. Header files use it because they are metadata sidecars, not drive images; drive/image reads and writes use the drop-in opener so overlay edits remain visible.
 - `UndoStackSource::description()` delegates to the base description (for example `raw` or `smart`) so callers cannot distinguish the wrapped source by description.
-- Undo/redo touched-cluster maps are kept in RAM for the session (not expected to persist as undo history across sessions). Overlay data remains in `.undo.h24`; reopening rebuilds the active touched map from allocated clusters.
-- Character devices are still rejected and read-only retry behavior is preserved. Stale sidecars can affect later opens; tools that need the original bytes must use `open_sector_source_plain`, and tests should clean up sidecars they create.
+- Undo/redo touched-cluster maps are kept in RAM for the session (one map per layer, not persisted as undo history across sessions). Overlay data remains in `.undo.h24` plus numbered `.undo.N.h24` sidecars; reopening rebuilds the active touched map from allocated clusters.
+- Character devices are still rejected and read-only retry behavior is preserved. Stale sidecars can affect later opens; tools that need the original bytes must use `open_sector_source_plain`. Tests must create their own drive images and remove the base image plus its `.undo.h24` sidecar, rather than relying on checked-in images or overlays left by an earlier run. Header-only fixtures are for metadata parsing only.
 
 ## Smart image creation cost (measured)
 Measured in `hd24_rust` (debug build, local machine, 2026-12-16) by timing `create_smart_hd24_image(MIN_TOTAL_SECTORS)`:
@@ -76,6 +76,7 @@ Undo/redo is a UI action (not real-time), so work proportional to touched cluste
 Optimization (if undo needs to be O(touched) without scanning down): keep a small per-cluster history stack only for clusters owned by >=2 active layers (`HashMap<u32, SmallVec<u16>>`); most clusters are touched once, so memory stays small. The dense `top_layer` still serves reads.
 
 ### Notes
+- Forked/reopened stacks rebuild `top_layer` from `0..active` only: inactive redo layers are hidden from reads until redo, so playback sources never hear an undone edit.
 - Standalone smart-image semantics: unallocated => zero. Overlay semantics: unallocated => defer to lower layer/base.
 - Base may be raw or smart; overlay layers are smart images.
 - The alloc table is 4 MiB max (covers 2 TiB); caching it per layer (or caching entries on touch) removes extra seeks from the hot path.
@@ -98,8 +99,8 @@ Goal: a base drive image + undo stack can be mounted as one logical drive and us
 ### Implementation status
 1. **`UndoStackSource` type** implements `SectorSource` in `src/undo.rs`, owning `base: Box<dyn SectorSource>` + overlay `SmartSectorSource` layers + lookup maps.
 2. **Open/identification convention**: overlays are normal smart-image files (`SMARTIMG`); the sidecar is `<base>.undo.h24`. Touched clusters are tracked in RAM and, when reopening an existing overlay, rebuilt from allocated clusters in the smart-image alloc table. `open_sector_source()` wraps by default; `open_undo_sector_source()` is the explicit API; `open_sector_source_plain()` bypasses wrapping.
-3. **Overlay creation policy**: the current opener creates one writable session overlay sized to base `sector_count()`; named overlays can be pushed explicitly per edit through `UndoStackSource`.
-4. **Metadata/FST writes**: recorder/catalog metadata writes go through the same `SectorSource`, so they land in the overlay automatically (undo covers metadata too). Overlay has identical logical geometry as base.
+3. **Overlay creation policy**: the opener creates one writable session overlay sized to base `sector_count()`; each GUI edit pushes a new named overlay via `UndoStackSource::push_new_undo_layer()`. The session overlay is a non-undoable baseline: it stays writable, but `can_undo()`/`undo_label()` are false at baseline and `undo()` stops there, so the Edit menu greys out Undo after undoing the last real edit. `set_active(n)` clamps to the baseline.
+4. **Metadata/FST writes**: recorder/catalog metadata writes go through the same `SectorSource`, so they land in the overlay automatically (undo covers metadata too). Overlay has identical logical geometry as base. GUI locate-point edits are written through `with_baseline_active()` so they stay in the baseline and are not undone together with a named audio edit.
 5. **Commit/flatten**: function to merge active view into a plain image (copy resolved sectors/clusters into base or a new raw/smart image) and discard overlays; needed to produce a normal "drive image" again.
 6. **GUI/API**: surface "open with undo stack" / "commit" / undo-redo controls; recorder uses the mounted `SectorSource` unchanged.
 
@@ -146,4 +147,5 @@ Cost: 2 MiB read + 2 MiB write per newly-touched cluster (once). Sequential reco
 - Items are disabled when no undo/redo is available.
 - Labels include operation name when available: `Undo <name>` / `Redo <name>`.
 - `open_undo_stack()` returns a typed stack so GUI actions can invoke `undo()`/`redo()` and read labels.
-- `Tools > Reverse audio` renames the active layer to "Reverse audio" and writes through that stack without a confirmation prompt. Undo drops the layer; redo reapplies it. `UndoStackSource::sync()` persists the active layer's touched-cluster map (empty after undo), so other openers observe the same view.
+- `reopen_undo_stack()` refreshes the base/overlay handles while carrying the in-RAM layer history forward; `fork_undo_stack()` makes a read-only or read-write copy of the current view for another consumer without losing that history. The GUI uses the fork API to read catalogs and open the playback renderer from the live undo stack, so edits held in numbered overlays are visible without Save/flatten.
+- `Tools > Reverse audio` pushes a new "Reverse audio" layer and writes through that stack without a confirmation prompt. Undo hides the layer; redo reapplies it. `UndoStackSource::sync()` flushes overlay data; touched-cluster maps stay in RAM for the session.
