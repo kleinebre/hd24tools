@@ -335,13 +335,12 @@ impl SongAudio {
         Self::open_with_mode(image, project, song, OpenMode::ReadWrite)
     }
 
-    fn open_with_mode(
-        image: &Path,
+    /// Open a song from an existing sector source, such as a forked undo stack.
+    pub fn open_with_source<S: SectorSource>(
+        source: S,
         project: usize,
         song: usize,
-        mode: OpenMode,
-    ) -> Result<(Self, WordSwapSource<Box<dyn SectorSource>>), AudioError> {
-        let source = open_sector_source(image, mode)?;
+    ) -> Result<(Self, WordSwapSource<S>), AudioError> {
         let mut fst = WordSwapSource::new(source);
         let superblock = Superblock::read(&mut fst)?;
         let drive = DriveInfo::read(&mut fst)?;
@@ -384,6 +383,16 @@ impl SongAudio {
         let allocation = superblock.read_file_allocation(&mut fst, song_sector)?;
         let audio = Self::new(superblock, song_entry, allocation)?;
         Ok((audio, fst))
+    }
+
+    fn open_with_mode(
+        image: &Path,
+        project: usize,
+        song: usize,
+        mode: OpenMode,
+    ) -> Result<(Self, WordSwapSource<Box<dyn SectorSource>>), AudioError> {
+        let source = open_sector_source(image, mode)?;
+        Self::open_with_source(source, project, song)
     }
 
     pub fn song(&self) -> &SongEntry {

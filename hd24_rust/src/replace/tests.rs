@@ -37,7 +37,7 @@ impl TempPath {
 
 impl Drop for TempPath {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        crate::tests::support::remove_image_files(&self.0);
     }
 }
 
@@ -339,4 +339,65 @@ fn replace_rejects_read_only_sources_and_write_protected_songs() {
         replace_clipboard_on_source(&mut source, &request),
         Err(ReplaceError::WriteProtected)
     ));
+}
+
+#[test]
+fn replace_writes_to_newly_created_undo_layer() {
+    let image = fixture(1, 16);
+    write_track(&image, 0, 4, &[100, 100, 100, 100]);
+    let clipboard = TempPath::new("overlay.wav");
+    pcm_clipboard(clipboard.path(), 1, 48_000, &[1000, 1000, 1000, 1000]);
+    let request = request(&image, &clipboard, &[0], 4, 1, false);
+
+    let mut undo = open_undo_stack(image.path(), OpenMode::ReadWrite).unwrap();
+    let before = undo.active_layers();
+    replace_clipboard_on_source(&mut undo, &request).unwrap();
+    assert_eq!(undo.active_layers(), before);
+
+    let (audio, mut source) = SongAudio::open(image.path(), 1, 1).unwrap();
+    let replaced = audio
+        .read_track_samples(source.inner_mut(), 0, 4, 4)
+        .unwrap();
+    assert_eq!(replaced, vec![1000, 1000, 1000, 1000]);
+    drop(source);
+    drop(audio);
+
+    let (audio, mut source) = with_audio_read_only(&image);
+    let base = audio
+        .read_track_samples(source.inner_mut(), 0, 4, 4)
+        .unwrap();
+    assert_eq!(base, vec![100, 100, 100, 100]);
+}
+
+#[test]
+fn replace_reports_progress_per_track() {
+    let image = fixture(2, 16);
+    let clipboard = TempPath::new("progress.wav");
+    pcm_clipboard(clipboard.path(), 2, 48_000, &[1, 2, 3, 4]);
+    let request = request(&image, &clipboard, &[0, 1], 0, 2, false);
+    let mut undo = open_undo_stack(image.path(), OpenMode::ReadWrite).unwrap();
+    let mut progress = Vec::new();
+
+    let written = replace_clipboard_on_source_with_progress(
+        &mut undo,
+        &request,
+        Some(|value: &TransferProgress| progress.push(value.percent())),
+    )
+    .unwrap();
+
+    assert_eq!(written, 2);
+    assert_eq!(progress, vec![0, 50, 100]);
+}
+
+fn with_audio_read_only(image: &TempPath) -> (SongAudio, WordSwapSource<Box<dyn SectorSource>>) {
+    let source = open_sector_source_plain(image.path(), OpenMode::ReadOnly).unwrap();
+    let mut fst = WordSwapSource::new(source);
+    let located = locate_song(&mut fst, 1, 1).unwrap();
+    let audio = SongAudio::new(
+        located.superblock,
+        located.song.clone(),
+        located.allocation.clone(),
+    )
+    .unwrap();
+    (audio, fst)
 }

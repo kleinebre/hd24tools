@@ -33,12 +33,11 @@ use hd24_rust::{
     fade_edit_range_on_source, find_orphan_clusters, format_image,
     import_track_list_with_progress_and_warnings, import_wav_to_track_with_warnings,
     normalize_directory_path, open_undo_stack, plan_copy, read_pcm_input_file, read_track_list,
-    recover_orphan_clusters, recover_song_from_power_failure, replace_clipboard_on_source,
-    reverse_edit_range_on_source, save_drive_image, save_header_file, set_last_project,
-    set_last_song, set_project_name, set_song_length, set_song_locate_point,
-    set_song_locate_position, set_song_name, set_song_sample_rate, set_song_track_slip,
-    set_song_write_protected, set_volume_name, sort_project_songs, stripe_smpte_track,
-    stripe_smpte_track_with_timecode,
+    recover_orphan_clusters, recover_song_from_power_failure,
+    replace_clipboard_on_source_with_progress, reverse_edit_range_on_source, save_drive_image,
+    save_header_file, set_last_project, set_last_song, set_project_name, set_song_length,
+    set_song_name, set_song_sample_rate, set_song_track_slip, set_song_write_protected,
+    set_volume_name, sort_project_songs, stripe_smpte_track, stripe_smpte_track_with_timecode,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -851,8 +850,19 @@ fn open_playback_renderer(
     song: usize,
 ) -> Result<PlaybackRenderer, String> {
     discard_recording_capture();
-    let mut renderer =
-        PlaybackRenderer::open(path, project, song).map_err(|error| error.to_string())?;
+    let forked = {
+        let mut state = undo_state();
+        state
+            .as_mut()
+            .filter(|entry| entry.path == path)
+            .map(|entry| hd24_rust::fork_undo_stack(path, OpenMode::ReadOnly, &mut entry.stack))
+    };
+    let mut renderer = match forked {
+        Some(Ok(stack)) => PlaybackRenderer::open_with_source(stack, project, song)
+            .map_err(|error| error.to_string())?,
+        Some(Err(error)) => return Err(error.to_string()),
+        None => PlaybackRenderer::open(path, project, song).map_err(|error| error.to_string())?,
+    };
     match RecordingCapture::open(path, project, song) {
         Ok(capture) => {
             let slot = Arc::new(Mutex::new(Some(capture)));
@@ -3724,6 +3734,58 @@ fn refresh_locate_point_ui(
     Some(song)
 }
 
+fn set_song_locate_with_undo_stack(
+    path: &Path,
+    project: usize,
+    song: usize,
+    locate_index: usize,
+    wamples: u32,
+) -> Result<u32, hd24_rust::SectorError> {
+    let mut state = undo_state();
+    if let Some(entry) = state.as_mut()
+        && entry.path == path
+    {
+        return entry.stack.with_baseline_active(|stack| {
+            hd24_rust::set_song_locate_position_with_source(
+                stack,
+                project,
+                song,
+                locate_index,
+                wamples,
+            )
+        });
+    }
+    drop(state);
+    hd24_rust::set_song_locate_position(path, project, song, locate_index, wamples)
+}
+
+fn set_song_locate_point_with_undo_stack(
+    path: &Path,
+    project: usize,
+    song: usize,
+    locate_index: usize,
+    wamples: u32,
+    name: &str,
+) -> Result<u32, hd24_rust::SectorError> {
+    let mut state = undo_state();
+    if let Some(entry) = state.as_mut()
+        && entry.path == path
+    {
+        return entry.stack.with_baseline_active(|stack| {
+            hd24_rust::set_song_locate_point_with_source(
+                stack,
+                project,
+                song,
+                locate_index,
+                wamples,
+                name,
+            )
+        });
+    }
+    drop(state);
+    hd24_rust::set_song_locate_point(path, project, song, locate_index, wamples, name)
+}
+
 fn set_edit_locate_ui(locate_index: usize) {
     let Some((catalog, project_index, song_index, song)) = selected_song("set edit point") else {
         return;
@@ -3736,7 +3798,7 @@ fn set_edit_locate_ui(locate_index: usize) {
         return;
     }
     let wamples = current_song_wample();
-    if let Err(error) = set_song_locate_position(
+    if let Err(error) = set_song_locate_with_undo_stack(
         &catalog.path,
         project_index + 1,
         song_index,
@@ -3778,7 +3840,7 @@ fn apply_locate_edit_result(
     if !require_write_mode() {
         return;
     }
-    if let Err(error) = set_song_locate_point(
+    if let Err(error) = set_song_locate_point_with_undo_stack(
         &catalog.path,
         project_index + 1,
         song_index,
@@ -4614,6 +4676,10 @@ fn generate_click_ui() {
         show_action_error(&format!("Cannot prepare undo for click: {error}"));
         return;
     }
+    if let Err(error) = push_edit_undo_layer(&catalog.path, "Generate click") {
+        show_action_error(&format!("Cannot prepare undo for click: {error}"));
+        return;
+    }
     let mut completed = 0usize;
     let mut errors = Vec::new();
     let mut sync_error = None;
@@ -4623,13 +4689,6 @@ fn generate_click_ui() {
             show_action_error("Cannot prepare undo for click");
             return;
         };
-        if entry.stack.can_redo() {
-            entry.stack.redo();
-        }
-        if !entry.stack.rename_top_layer("Generate click") {
-            show_action_error("Cannot prepare undo for click");
-            return;
-        }
         let result = hd24_rust::click::generate_click_track_on_source(
             &mut entry.stack,
             project_index + 1,
@@ -4788,6 +4847,7 @@ fn copy_edit_range_ui() {
         }
         Err(error) => show_action_error(&format!("Copy failed: {error}")),
     }
+    refresh_edit_menu();
     update_snapshot();
 }
 
@@ -4848,6 +4908,10 @@ fn replace_audio_ui() {
         show_action_error(&format!("Cannot prepare undo for replace: {error}"));
         return;
     }
+    if let Err(error) = push_edit_undo_layer(&catalog.path, "Replace audio") {
+        show_action_error(&format!("Cannot prepare undo for replace: {error}"));
+        return;
+    }
 
     let request = ReplaceRequest {
         project: project_index + 1,
@@ -4858,26 +4922,28 @@ fn replace_audio_ui() {
         clipboard_channels: clipboard.channels,
         crossfade: true,
     };
+    fluid_setup::lcd_show_mount_progress("  Track Paste   ", 0);
+    let progress = |value: &TransferProgress| {
+        let percent = u8::try_from(value.percent().min(100)).unwrap_or(100);
+        fluid_setup::lcd_show_mount_progress("  Track Paste   ", percent);
+        app::check();
+    };
     let result: Result<usize, ReplaceError>;
     let mut sync_error = None;
     {
         let mut state = undo_state();
         let Some(entry) = state.as_mut() else {
+            fluid_setup::lcd_restore_song_info();
             show_action_error("Cannot prepare undo for replace");
             return;
         };
-        if entry.stack.can_redo() {
-            entry.stack.redo();
-        }
-        if !entry.stack.rename_top_layer("Replace audio") {
-            show_action_error("Cannot prepare undo for replace");
-            return;
-        }
-        result = replace_clipboard_on_source(&mut entry.stack, &request);
+        result =
+            replace_clipboard_on_source_with_progress(&mut entry.stack, &request, Some(&progress));
         if let Err(error) = entry.stack.sync() {
             sync_error = Some(error.to_string());
         }
     }
+    fluid_setup::lcd_restore_song_info();
     if let Some(error) = sync_error {
         show_action_error(&format!("Cannot save undo state: {error}"));
         return;
@@ -4928,6 +4994,10 @@ fn reverse_edit_range_ui() {
         show_action_error(&format!("Cannot prepare undo for reverse: {error}"));
         return;
     }
+    if let Err(error) = push_edit_undo_layer(&catalog.path, "Reverse audio") {
+        show_action_error(&format!("Cannot prepare undo for reverse: {error}"));
+        return;
+    }
 
     let mut completed = 0usize;
     let mut errors = Vec::new();
@@ -4938,13 +5008,6 @@ fn reverse_edit_range_ui() {
             show_action_error("Cannot prepare undo for reverse");
             return;
         };
-        if entry.stack.can_redo() {
-            entry.stack.redo();
-        }
-        if !entry.stack.rename_top_layer("Reverse audio") {
-            show_action_error("Cannot prepare undo for reverse");
-            return;
-        }
         for track in tracks {
             let result = reverse_edit_range_on_source(
                 &mut entry.stack,
@@ -5012,6 +5075,10 @@ fn fade_edit_range_ui(kind: FadeKind) {
         show_action_error(&format!("Cannot prepare undo for {action_name}: {error}"));
         return;
     }
+    if let Err(error) = push_edit_undo_layer(&catalog.path, label) {
+        show_action_error(&format!("Cannot prepare undo for {action_name}: {error}"));
+        return;
+    }
 
     let mut completed = 0usize;
     let mut errors = Vec::new();
@@ -5022,13 +5089,6 @@ fn fade_edit_range_ui(kind: FadeKind) {
             show_action_error(&format!("Cannot prepare undo for {action_name}"));
             return;
         };
-        if entry.stack.can_redo() {
-            entry.stack.redo();
-        }
-        if !entry.stack.rename_top_layer(label) {
-            show_action_error(&format!("Cannot prepare undo for {action_name}"));
-            return;
-        }
         for track in tracks {
             let result = fade_edit_range_on_source(
                 &mut entry.stack,
@@ -5466,10 +5526,8 @@ fn has_pending_undo_changes(path: &Path) -> bool {
     if let Some(entry) = state.as_mut()
         && entry.path == path
     {
-        let _ = entry.stack.sync();
         let stack_pending = entry.stack.has_pending_changes();
-        let overlay_pending = hd24_rust::overlay_has_pending_changes(path).unwrap_or(false);
-        return stack_pending || overlay_pending;
+        return stack_pending || hd24_rust::overlay_has_pending_changes(path).unwrap_or(false);
     }
     drop(state);
     hd24_rust::overlay_has_pending_changes(path).unwrap_or(false)
@@ -5614,8 +5672,8 @@ fn undo_action_ui() {
         refresh_catalog(&path);
     } else {
         set_output("status_message", &format!("Undid {label}"));
-        refresh_edit_menu();
     }
+    refresh_edit_menu();
 }
 
 fn redo_action_ui() {
@@ -5647,8 +5705,8 @@ fn redo_action_ui() {
         refresh_catalog(&path);
     } else {
         set_output("status_message", &format!("Redid {label}"));
-        refresh_edit_menu();
     }
+    refresh_edit_menu();
 }
 
 fn menu_path_for_action(action: MenuAction) -> Option<&'static str> {
@@ -6437,8 +6495,22 @@ fn refresh_catalog(path: &Path) {
     }
 }
 
+fn open_catalog_with_undo_stack(
+    path: &Path,
+    options: CatalogOpenOptions,
+) -> Result<DriveCatalog, hd24_rust::SectorError> {
+    let mut state = undo_state();
+    if let Some(entry) = state.as_mut()
+        && entry.path == path
+    {
+        return DriveCatalog::open_with_source(&mut entry.stack, path, options);
+    }
+    drop(state);
+    DriveCatalog::open_with_options(path, options)
+}
+
 fn reload_catalog_without_ui(path: &Path) -> Result<DriveCatalog, hd24_rust::SectorError> {
-    let catalog = DriveCatalog::open_with_options(path, current_catalog_options(path))?;
+    let catalog = open_catalog_with_undo_stack(path, current_catalog_options(path))?;
     store_catalog(catalog.clone());
     Ok(catalog)
 }
@@ -6480,7 +6552,7 @@ fn open_catalog_with_options(
     path: &Path,
     options: CatalogOpenOptions,
 ) -> Result<(), hd24_rust::SectorError> {
-    let catalog = DriveCatalog::open_with_options(path, options)?;
+    let catalog = open_catalog_with_undo_stack(path, options)?;
     let index = active_drive().unwrap_or(0);
     mount_catalog(index, &catalog);
     Ok(())
@@ -6490,7 +6562,7 @@ fn open_catalog_with_options_and_probe(
     path: &Path,
     options: CatalogOpenOptions,
 ) -> Result<(), hd24_rust::SectorError> {
-    let catalog = DriveCatalog::open_with_options(path, options.clone())?;
+    let catalog = open_catalog_with_undo_stack(path, options.clone())?;
     let index = active_drive().unwrap_or(0);
     mount_catalog(index, &catalog);
     refresh_mount_speed(&catalog, &options);
@@ -7784,7 +7856,7 @@ fn apply_recorder_locate_point(point: RecorderLocatePoint) {
         dialog::alert_default("The selected song is write protected.");
         return;
     }
-    if let Err(error) = set_song_locate_position(
+    if let Err(error) = set_song_locate_with_undo_stack(
         &catalog.path,
         project_index + 1,
         song_index,
@@ -7877,7 +7949,6 @@ fn select_song(index: usize) {
 
 fn update_snapshot() {
     update_track_slip_controls();
-    refresh_edit_menu();
     store_snapshot(snapshot_from_widgets());
 }
 
@@ -8074,15 +8145,32 @@ fn undo_state() -> MutexGuard<'static, Option<GuiUndoState>> {
 
 fn ensure_undo_stack(path: &Path) -> Result<(), String> {
     let mut state = undo_state();
-    if state.as_ref().is_some_and(|entry| entry.path == path) {
-        return Ok(());
+    let existing = if state.as_ref().is_some_and(|entry| entry.path == path) {
+        state.take().map(|entry| entry.stack)
+    } else {
+        None
+    };
+    let stack = match existing {
+        Some(stack) => hd24_rust::reopen_undo_stack(path, OpenMode::ReadWrite, stack),
+        None => open_undo_stack(path, OpenMode::ReadWrite),
     }
-    let stack = open_undo_stack(path, OpenMode::ReadWrite).map_err(|error| error.to_string())?;
+    .map_err(|error| error.to_string())?;
     *state = Some(GuiUndoState {
         path: path.to_path_buf(),
         stack,
     });
     Ok(())
+}
+
+fn push_edit_undo_layer(path: &Path, label: &str) -> Result<(), String> {
+    let mut state = undo_state();
+    let Some(entry) = state.as_mut() else {
+        return Err("Cannot prepare undo".to_owned());
+    };
+    entry
+        .stack
+        .push_new_undo_layer(path, label)
+        .map_err(|error| error.to_string())
 }
 
 fn active_drive() -> Option<usize> {

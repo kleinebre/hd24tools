@@ -10,6 +10,7 @@ use hd24_rust::{
     LOCATE_LOOP_END, LOCATE_LOOP_START, LOCATE_POINT_COUNT, LOCATE_PUNCH_IN, LOCATE_PUNCH_OUT,
     SECTOR_SIZE, SectorSource, Superblock, WavWriter, WordSwapSource, decode_be_sample,
     encode_le_sample, open_sector_source, required_capture_bytes_per_second, sample_bytes,
+    set_song_locate_position,
 };
 use std::fs::File;
 use std::panic::{self, AssertUnwindSafe};
@@ -3755,6 +3756,56 @@ fn playback_timer_does_not_pump_events_reentrantly() {
 }
 
 #[test]
+fn playback_refresh_must_not_flush_undo_state_to_disk() {
+    let source = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/bin/hd24connect.rs"),
+    )
+    .unwrap();
+    let snapshot = function_body(&source, "fn update_snapshot()");
+    assert!(
+        !snapshot.contains("refresh_edit_menu()"),
+        "playback timer must not refresh menus on every tick"
+    );
+    let pending = function_body(&source, "fn has_pending_undo_changes(path: &Path) -> bool");
+    assert!(
+        !pending.contains(".sync()"),
+        "checking pending changes must not flush to disk"
+    );
+}
+
+#[test]
+fn mixer_load_path_does_not_pump_events_or_flush_disk() {
+    let source = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/bin/hd24connect/mixer.rs"),
+    )
+    .unwrap();
+    for signature in [
+        "pub fn load(path: &Path) -> Result<(), String>",
+        "pub fn refresh()",
+        "pub fn load_dialog()",
+    ] {
+        let body = function_body(&source, signature);
+        assert!(!body.contains("app::check()"), "{signature} pumps events");
+        assert!(
+            !body.contains("app::wait()"),
+            "{signature} waits for events"
+        );
+        assert!(!body.contains("sync_all()"), "{signature} flushes disk");
+    }
+}
+
+#[test]
+fn audio_callback_never_waits_for_ui_locks() {
+    let source = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/audio_backend.rs"),
+    )
+    .unwrap();
+    let callback = function_body(&source, "unsafe extern \"C\" fn stream_callback(");
+    assert!(callback.contains("source.try_lock()"));
+    assert!(!callback.contains("source.lock()"));
+}
+
+#[test]
 fn playback_refresh_leaves_pending_events_undispatched() {
     on_gui_thread(|| {
         fluid_setup::reset_visual_cache();
@@ -7292,7 +7343,7 @@ fn generate_confirmation_accepts_yes_only() {
 }
 
 #[test]
-fn reverse_audio_registers_undo_layer_without_confirmation() {
+fn reverse_audio_pushes_undo_layer_without_confirmation() {
     let source = std::fs::read_to_string(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/bin/hd24connect.rs"),
     )
@@ -7301,14 +7352,14 @@ fn reverse_audio_registers_undo_layer_without_confirmation() {
 
     assert!(!body.contains("dialog::choice2_default"));
     assert!(!body.contains("generate_confirmed"));
-    assert!(body.contains("rename_top_layer(\"Reverse audio\")"));
+    assert!(body.contains("push_edit_undo_layer(&catalog.path, \"Reverse audio\")"));
     assert!(body.contains("sync()"));
     assert!(!body.contains("refresh_catalog"));
     assert!(body.contains("update_snapshot()"));
 }
 
 #[test]
-fn fade_audio_registers_undo_layer_without_confirmation() {
+fn fade_audio_pushes_undo_layer_without_confirmation() {
     let source = std::fs::read_to_string(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/bin/hd24connect.rs"),
     )
@@ -7317,7 +7368,7 @@ fn fade_audio_registers_undo_layer_without_confirmation() {
 
     assert!(!body.contains("dialog::choice2_default"));
     assert!(!body.contains("generate_confirmed"));
-    assert!(body.contains("rename_top_layer(label)"));
+    assert!(body.contains("push_edit_undo_layer(&catalog.path, label)"));
     assert!(body.contains("sync()"));
     assert!(body.contains("update_snapshot()"));
 }
@@ -7357,7 +7408,7 @@ fn replace_enabled_requires_clipboard_and_channel_multiple() {
 }
 
 #[test]
-fn replace_audio_registers_one_undo_layer_without_confirmation() {
+fn replace_audio_pushes_one_undo_layer_without_confirmation() {
     let source = std::fs::read_to_string(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/bin/hd24connect.rs"),
     )
@@ -7367,11 +7418,25 @@ fn replace_audio_registers_one_undo_layer_without_confirmation() {
     assert!(!body.contains("dialog::choice2_default"));
     assert!(!body.contains("generate_confirmed"));
     assert_eq!(
-        body.matches("rename_top_layer(\"Replace audio\")").count(),
+        body.matches("push_edit_undo_layer(&catalog.path, \"Replace audio\")")
+            .count(),
         1
     );
     assert_eq!(body.matches(".sync()").count(), 1);
     assert!(body.contains("update_snapshot()"));
+}
+
+#[test]
+fn replace_region_uses_track_paste_progress_bar() {
+    let source = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/bin/hd24connect.rs"),
+    )
+    .unwrap();
+    let body = function_body(&source, "fn replace_audio_ui(");
+
+    assert!(body.contains("\"  Track Paste   \""));
+    assert!(body.contains("lcd_show_mount_progress"));
+    assert!(body.contains("lcd_restore_song_info"));
 }
 
 fn gui_clipboard_file(name: &str, frames: usize) -> PathBuf {
@@ -7436,20 +7501,125 @@ fn replace_from_clipboard_is_undoable() {
         apply_menu_action(MenuAction::ReplaceClipboard);
 
         assert_eq!(undo_label().as_deref(), Some("Replace audio"));
-        let (audio, mut source) = hd24_rust::SongAudio::open(image.path(), 1, 1).unwrap();
-        let pasted = audio
-            .read_track_samples(source.inner_mut(), 0, 504, 1)
-            .unwrap();
+        let (audio, _source) = hd24_rust::SongAudio::open(image.path(), 1, 1).unwrap();
+        let pasted = {
+            let mut state = undo_state();
+            let stack = &mut state.as_mut().unwrap().stack;
+            audio.read_track_samples(stack, 0, 504, 1).unwrap()
+        };
         assert_eq!(pasted, vec![1_000]);
-        drop(source);
-        drop(audio);
 
         apply_menu_action(MenuAction::Undo);
-        let (audio, mut source) = hd24_rust::SongAudio::open(image.path(), 1, 1).unwrap();
-        let restored = audio
-            .read_track_samples(source.inner_mut(), 0, 504, 1)
-            .unwrap();
+        let restored = {
+            let mut state = undo_state();
+            let stack = &mut state.as_mut().unwrap().stack;
+            audio.read_track_samples(stack, 0, 504, 1).unwrap()
+        };
         assert_eq!(restored, vec![0]);
+    });
+}
+
+#[test]
+fn undoing_the_only_edit_greys_out_undo() {
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        let image = gui_test_image("replace_undo_greyed");
+        let catalog = DriveCatalog::open(image.path(), OpenMode::ReadOnly).unwrap();
+        let _window = build_window(&catalog);
+        let _restore = RecorderRestoreGuard::new(recorder::state());
+        let clipboard_path = gui_clipboard_file("undo_greyed", 1_000);
+        let _clipboard = ClipboardRestoreGuard::set(clipboard_path, 1);
+        enable_drive_write_mode();
+        apply_command(Command::SelectProject(1));
+        apply_command(Command::SelectSong(1));
+
+        let mut state = recorder::state();
+        state.toggle_track_selected(0).unwrap();
+        state.position_wample = 4;
+        recorder::replace_state_without_refresh(state);
+        apply_menu_action(MenuAction::ReplaceClipboard);
+        apply_menu_action(MenuAction::Undo);
+
+        assert_eq!(undo_label(), None);
+        assert_eq!(redo_label().as_deref(), Some("Replace audio"));
+        let menu = app::widget_from_id::<menu::MenuBar>("main_menu_bar").unwrap();
+        let undo_texts: Vec<String> = (0..menu.size())
+            .filter_map(|index| menu.text(index))
+            .filter(|label| label.contains("Undo"))
+            .collect();
+        assert!(
+            !undo_texts.iter().any(|label| label.contains("session")),
+            "baseline session shown as undoable: {undo_texts:?}"
+        );
+        let item = menu.find_item("&Edit/&Undo").unwrap();
+        assert!(
+            !item.active(),
+            "Undo is still enabled after undoing the edit"
+        );
+    });
+}
+
+#[test]
+fn successive_replace_edits_push_new_undo_layers() {
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        let image = gui_test_image("replace_new_layer_per_edit");
+        let catalog = DriveCatalog::open(image.path(), OpenMode::ReadOnly).unwrap();
+        let _window = build_window(&catalog);
+        let _restore = RecorderRestoreGuard::new(recorder::state());
+        let clipboard_path = gui_clipboard_file("new_layer_per_edit", 1_000);
+        let _clipboard = ClipboardRestoreGuard::set(clipboard_path, 1);
+        enable_drive_write_mode();
+        apply_command(Command::SelectProject(1));
+        apply_command(Command::SelectSong(1));
+
+        let mut state = recorder::state();
+        state.toggle_track_selected(0).unwrap();
+        state.position_wample = 4;
+        recorder::replace_state_without_refresh(state);
+        apply_menu_action(MenuAction::ReplaceClipboard);
+
+        {
+            let guard = undo_state();
+            let entry = guard.as_ref().unwrap();
+            assert_eq!(entry.stack.layer_count(), 2);
+            assert_eq!(entry.stack.active_layers(), 2);
+            assert_eq!(entry.stack.undo_labels(), vec!["Replace audio"]);
+        }
+
+        let (audio, _source) = hd24_rust::SongAudio::open(image.path(), 1, 1).unwrap();
+        let sample_at = |wample| {
+            let mut guard = undo_state();
+            let stack = &mut guard.as_mut().unwrap().stack;
+            audio.read_track_samples(stack, 0, wample, 1).unwrap()[0]
+        };
+        assert_eq!(sample_at(504), 1_000);
+
+        let mut state = recorder::state();
+        state.position_wample = 1_004;
+        recorder::replace_state_without_refresh(state);
+        apply_menu_action(MenuAction::ReplaceClipboard);
+
+        {
+            let guard = undo_state();
+            let entry = guard.as_ref().unwrap();
+            assert_eq!(entry.stack.layer_count(), 3);
+            assert_eq!(entry.stack.active_layers(), 3);
+            assert_eq!(
+                entry.stack.undo_labels(),
+                vec!["Replace audio", "Replace audio"]
+            );
+        }
+
+        assert_eq!(sample_at(504), 1_000);
+        assert_eq!(sample_at(1_504), 1_000);
+
+        apply_menu_action(MenuAction::Undo);
+        assert_eq!(sample_at(1_504), 0);
+        assert_eq!(sample_at(504), 1_000);
+
+        apply_menu_action(MenuAction::Undo);
+        assert_eq!(sample_at(504), 0);
     });
 }
 
@@ -7531,6 +7701,498 @@ fn undo_replace_preserves_edit_points_set_before_copy() {
 }
 
 #[test]
+fn undo_two_replaces_preserves_locate_points_set_before_each_replace() {
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        let image = gui_test_image("replace_undo_two_levels_locates");
+        {
+            let mut stack = hd24_rust::open_undo_stack(image.path(), OpenMode::ReadWrite).unwrap();
+            hd24_rust::flatten_to_base(&mut stack, image.path()).unwrap();
+        }
+        let catalog = DriveCatalog::open(image.path(), OpenMode::ReadOnly).unwrap();
+        let _window = build_window(&catalog);
+        let _restore = RecorderRestoreGuard::new(recorder::state());
+        let _clipboard = ClipboardRestoreGuard::set(gui_clipboard_file("two_level", 1), 1);
+        enable_drive_write_mode();
+        apply_command(Command::SelectProject(1));
+        apply_command(Command::SelectSong(1));
+
+        let edit_points = || {
+            let current =
+                open_catalog_with_undo_stack(image.path(), current_catalog_options(image.path()))
+                    .unwrap();
+            let song = &current.projects[0].songs[0];
+            (
+                song.locate_point_wamples[LOCATE_EDIT_IN],
+                song.locate_point_wamples[LOCATE_EDIT_OUT],
+            )
+        };
+
+        apply_locate_edit_result(
+            &catalog,
+            0,
+            1,
+            LOCATE_EDIT_IN,
+            locate_edit::LocateEditResult {
+                wamples: 4,
+                name: "IN".to_owned(),
+                use_as_range: false,
+            },
+        );
+        apply_locate_edit_result(
+            &catalog,
+            0,
+            1,
+            LOCATE_EDIT_OUT,
+            locate_edit::LocateEditResult {
+                wamples: 504,
+                name: "OUT".to_owned(),
+                use_as_range: false,
+            },
+        );
+        let mut state = recorder::state();
+        state.toggle_track_selected(0).unwrap();
+        state.toggle_track_selected(1).unwrap();
+        recorder::replace_state_without_refresh(state);
+        apply_menu_action(MenuAction::CopyEditRange);
+
+        let mut state = recorder::state();
+        state.position_wample = 1_004;
+        recorder::replace_state_without_refresh(state);
+        apply_menu_action(MenuAction::ReplaceClipboard);
+        assert_eq!(edit_points(), (4, 504));
+
+        apply_locate_edit_result(
+            &catalog,
+            0,
+            1,
+            LOCATE_EDIT_IN,
+            locate_edit::LocateEditResult {
+                wamples: 8,
+                name: "IN".to_owned(),
+                use_as_range: false,
+            },
+        );
+        apply_locate_edit_result(
+            &catalog,
+            0,
+            1,
+            LOCATE_EDIT_OUT,
+            locate_edit::LocateEditResult {
+                wamples: 508,
+                name: "OUT".to_owned(),
+                use_as_range: false,
+            },
+        );
+        let mut state = recorder::state();
+        state.position_wample = 4;
+        recorder::replace_state_without_refresh(state);
+        apply_menu_action(MenuAction::CopyEditRange);
+
+        let mut state = recorder::state();
+        state.position_wample = 1_004;
+        recorder::replace_state_without_refresh(state);
+        apply_menu_action(MenuAction::ReplaceClipboard);
+
+        assert_eq!(edit_points(), (8, 508));
+
+        apply_menu_action(MenuAction::Undo);
+        assert_eq!(
+            edit_points(),
+            (8, 508),
+            "undo of replace 2 changed edit in/out set before replace 2"
+        );
+
+        apply_menu_action(MenuAction::Undo);
+        assert_eq!(
+            edit_points(),
+            (8, 508),
+            "undo of replace 1 changed edit in/out"
+        );
+        let _ = std::fs::remove_file(hd24_rust::clipboard_path());
+    });
+}
+
+#[test]
+fn copy_replace_lands_clipboard_at_edit_out_on_target_tracks() {
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        let image = gui_test_image("copy_replace_edit_out");
+        let catalog = DriveCatalog::open(image.path(), OpenMode::ReadOnly).unwrap();
+        let _window = build_window(&catalog);
+        let _restore = RecorderRestoreGuard::new(recorder::state());
+        let previous_clipboard = clipboard_state().clone();
+        enable_drive_write_mode();
+        apply_command(Command::SelectProject(1));
+        apply_command(Command::SelectSong(1));
+
+        let source_values: Vec<i32> = (0..20)
+            .map(|index| if (2..10).contains(&index) { 2_000 } else { 0 })
+            .collect();
+        let (audio, mut source) = hd24_rust::SongAudio::open_for_write(image.path(), 1, 1).unwrap();
+        for track in 0..2 {
+            audio
+                .write_track_wamples(source.inner_mut(), track, 0, &source_values)
+                .unwrap();
+        }
+        drop(source);
+
+        apply_locate_edit_result(
+            &catalog,
+            0,
+            1,
+            LOCATE_EDIT_IN,
+            locate_edit::LocateEditResult {
+                wamples: 2,
+                name: "IN".to_owned(),
+                use_as_range: false,
+            },
+        );
+        apply_locate_edit_result(
+            &catalog,
+            0,
+            1,
+            LOCATE_EDIT_OUT,
+            locate_edit::LocateEditResult {
+                wamples: 10,
+                name: "OUT".to_owned(),
+                use_as_range: false,
+            },
+        );
+
+        let mut state = recorder::state();
+        state.clear_track_selection();
+        state.toggle_track_selected(0).unwrap();
+        state.toggle_track_selected(1).unwrap();
+        state.position_wample = 10;
+        recorder::replace_state_without_refresh(state);
+        apply_menu_action(MenuAction::CopyEditRange);
+        assert!(clipboard_state().is_some(), "Ctrl-C did not fill clipboard");
+
+        let mut state = recorder::state();
+        state.clear_track_selection();
+        state.toggle_track_selected(2).unwrap();
+        state.toggle_track_selected(3).unwrap();
+        state.position_wample = 10;
+        recorder::replace_state_without_refresh(state);
+        apply_menu_action(MenuAction::ReplaceClipboard);
+
+        let (audio, _source) = hd24_rust::SongAudio::open(image.path(), 1, 1).unwrap();
+        let sample_at = |track: u32, wample: u32| {
+            let mut guard = undo_state();
+            let stack = &mut guard.as_mut().unwrap().stack;
+            audio.read_track_samples(stack, track, wample, 1).unwrap()[0]
+        };
+        for track in [2, 3] {
+            assert_eq!(sample_at(track, 9), 0, "paste moved before edit-out");
+            assert_eq!(
+                sample_at(track, 17),
+                2_000,
+                "clipboard missing at edit-out on track {track}"
+            );
+        }
+        assert!(open_playback_renderer(image.path(), 1, 1).is_ok());
+        *clipboard_state() = previous_clipboard;
+    });
+}
+
+fn four_track_ten_second_image(prefix: &str) -> TempPath {
+    let image = TempPath::new(prefix);
+    let total_sectors = MIN_TOTAL_SECTORS + AUDIO_BLOCK_SECTORS * 40;
+    create_new_image(image.path(), total_sectors, "GUI", "Project").unwrap();
+    create_song(image.path(), 1, "GUI Song", 48_000, 4).unwrap();
+    set_song_length(image.path(), 1, 1, 480_000, true).unwrap();
+    set_song_locate_position(image.path(), 1, 1, LOCATE_EDIT_IN, 0).unwrap();
+    set_song_locate_position(image.path(), 1, 1, LOCATE_EDIT_OUT, 480_000).unwrap();
+    set_last_project(image.path(), 1).unwrap();
+    set_last_song(image.path(), 1, 1).unwrap();
+    image
+}
+
+fn remove_undo_sidecars(path: &Path) {
+    let base = path.as_os_str();
+    for layer in 0.. {
+        let mut os = base.to_os_string();
+        if layer == 0 {
+            os.push(".undo.h24");
+        } else {
+            os.push(format!(".undo.{layer}.h24"));
+        }
+        let overlay = PathBuf::from(&os);
+        if !overlay.exists() {
+            break;
+        }
+        let mut meta = os;
+        meta.push(".meta");
+        let _ = std::fs::remove_file(PathBuf::from(meta));
+        let _ = std::fs::remove_file(overlay);
+    }
+}
+
+fn copy_two_tracks_replace_other_two(image: &TempPath, catalog: &DriveCatalog) {
+    enable_drive_write_mode();
+    apply_command(Command::SelectProject(1));
+    apply_command(Command::SelectSong(1));
+
+    let values = vec![2_000; 480_000];
+    let (audio, mut source) = hd24_rust::SongAudio::open_for_write(image.path(), 1, 1).unwrap();
+    for track in 0..2 {
+        audio
+            .write_track_wamples(source.inner_mut(), track, 0, &values)
+            .unwrap();
+    }
+    drop(source);
+
+    apply_locate_edit_result(
+        catalog,
+        0,
+        1,
+        LOCATE_EDIT_IN,
+        locate_edit::LocateEditResult {
+            wamples: 0,
+            name: "IN".to_owned(),
+            use_as_range: false,
+        },
+    );
+    apply_locate_edit_result(
+        catalog,
+        0,
+        1,
+        LOCATE_EDIT_OUT,
+        locate_edit::LocateEditResult {
+            wamples: 96_000,
+            name: "OUT".to_owned(),
+            use_as_range: false,
+        },
+    );
+
+    let mut state = recorder::state();
+    state.clear_track_selection();
+    state.toggle_track_selected(0).unwrap();
+    state.toggle_track_selected(1).unwrap();
+    recorder::replace_state_without_refresh(state);
+    apply_menu_action(MenuAction::CopyEditRange);
+    assert!(clipboard_state().is_some(), "Ctrl-C did not fill clipboard");
+
+    let mut state = recorder::state();
+    state.clear_track_selection();
+    state.toggle_track_selected(2).unwrap();
+    state.toggle_track_selected(3).unwrap();
+    state.position_wample = 96_000;
+    recorder::replace_state_without_refresh(state);
+    apply_menu_action(MenuAction::ReplaceClipboard);
+    assert_eq!(undo_label().as_deref(), Some("Replace audio"));
+}
+
+#[test]
+fn copy_two_tracks_replace_other_two_and_undo() {
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        let image = four_track_ten_second_image("copy_replace_undo");
+        {
+            let mut stack = hd24_rust::open_undo_stack(image.path(), OpenMode::ReadWrite).unwrap();
+            hd24_rust::flatten_to_base(&mut stack, image.path()).unwrap();
+        }
+        let catalog = DriveCatalog::open(image.path(), OpenMode::ReadOnly).unwrap();
+        let _window = build_window(&catalog);
+        let _restore = RecorderRestoreGuard::new(recorder::state());
+        let _clipboard = ClipboardRestoreGuard::set(gui_clipboard_file("copy_replace_undo", 1), 1);
+        copy_two_tracks_replace_other_two(&image, &catalog);
+        let (audio, _source) = hd24_rust::SongAudio::open(image.path(), 1, 1).unwrap();
+        let sample_at = |track: u32, wample: u32| {
+            let mut guard = undo_state();
+            let stack = &mut guard.as_mut().unwrap().stack;
+            audio.read_track_samples(stack, track, wample, 1).unwrap()[0]
+        };
+        for track in 0..2 {
+            assert_ne!(
+                sample_at(track, 48_000),
+                0,
+                "track {track} lost its audio within the first four seconds"
+            );
+        }
+        for track in 2..4 {
+            assert_eq!(
+                sample_at(track, 48_000),
+                0,
+                "track {track} was not silent before the paste"
+            );
+            assert_ne!(
+                sample_at(track, 144_000),
+                0,
+                "replaced audio missing on track {track} within the first four seconds"
+            );
+        }
+
+        apply_menu_action(MenuAction::Undo);
+        for track in 0..2 {
+            assert_ne!(
+                sample_at(track, 48_000),
+                0,
+                "undo removed the original audio on track {track}"
+            );
+        }
+        for track in 2..4 {
+            assert_eq!(
+                sample_at(track, 144_000),
+                0,
+                "replaced audio on track {track} survived undo"
+            );
+        }
+
+        let _ = std::fs::remove_file(hd24_rust::clipboard_path());
+        remove_undo_sidecars(image.path());
+    });
+}
+
+fn forked_sample_at(image: &TempPath, track: u32, wample: u32) -> i32 {
+    let mut guard = undo_state();
+    let entry = guard.as_mut().unwrap();
+    let fork =
+        hd24_rust::fork_undo_stack(image.path(), OpenMode::ReadOnly, &mut entry.stack).unwrap();
+    let (audio, mut fst) = hd24_rust::SongAudio::open_with_source(fork, 1, 1).unwrap();
+    audio
+        .read_track_samples(&mut fst, track, wample, 1)
+        .unwrap()[0]
+}
+
+struct CopyReplaceCleanup(PathBuf);
+
+impl Drop for CopyReplaceCleanup {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(hd24_rust::clipboard_path());
+        remove_undo_sidecars(&self.0);
+    }
+}
+
+#[test]
+fn fork_after_undo_hides_replaced_audio_on_other_tracks() {
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        let image = four_track_ten_second_image("copy_replace_undo_fork");
+        let _cleanup = CopyReplaceCleanup(image.path().to_path_buf());
+        {
+            let mut stack = hd24_rust::open_undo_stack(image.path(), OpenMode::ReadWrite).unwrap();
+            hd24_rust::flatten_to_base(&mut stack, image.path()).unwrap();
+        }
+        let catalog = DriveCatalog::open(image.path(), OpenMode::ReadOnly).unwrap();
+        let _window = build_window(&catalog);
+        let _restore = RecorderRestoreGuard::new(recorder::state());
+        let _clipboard =
+            ClipboardRestoreGuard::set(gui_clipboard_file("copy_replace_undo_fork", 1), 1);
+        copy_two_tracks_replace_other_two(&image, &catalog);
+
+        for track in 2..4 {
+            assert_ne!(
+                forked_sample_at(&image, track, 144_000),
+                0,
+                "forked source has no replaced audio on track {track} before undo"
+            );
+        }
+
+        apply_menu_action(MenuAction::Undo);
+        for track in 0..2 {
+            assert_ne!(
+                forked_sample_at(&image, track, 48_000),
+                0,
+                "forked source lost original audio on track {track}"
+            );
+        }
+        for track in 2..4 {
+            assert_eq!(
+                forked_sample_at(&image, track, 144_000),
+                0,
+                "forked playback source still exposes undone replace on track {track}"
+            );
+        }
+    });
+}
+
+#[test]
+fn redo_restores_replaced_audio_and_later_edit_discards_the_redo_layer() {
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        let image = four_track_ten_second_image("copy_replace_redo");
+        let _cleanup = CopyReplaceCleanup(image.path().to_path_buf());
+        {
+            let mut stack = hd24_rust::open_undo_stack(image.path(), OpenMode::ReadWrite).unwrap();
+            hd24_rust::flatten_to_base(&mut stack, image.path()).unwrap();
+        }
+        let catalog = DriveCatalog::open(image.path(), OpenMode::ReadOnly).unwrap();
+        let _window = build_window(&catalog);
+        let _restore = RecorderRestoreGuard::new(recorder::state());
+        let _clipboard = ClipboardRestoreGuard::set(gui_clipboard_file("copy_replace_redo", 1), 1);
+        copy_two_tracks_replace_other_two(&image, &catalog);
+
+        apply_menu_action(MenuAction::Undo);
+        assert_eq!(redo_label().as_deref(), Some("Replace audio"));
+        for track in 2..4 {
+            assert_eq!(
+                forked_sample_at(&image, track, 144_000),
+                0,
+                "forked source still hears undone replace on track {track}"
+            );
+        }
+
+        apply_menu_action(MenuAction::Redo);
+        assert_eq!(undo_label().as_deref(), Some("Replace audio"));
+        for track in 2..4 {
+            assert_ne!(
+                forked_sample_at(&image, track, 144_000),
+                0,
+                "redo did not restore replaced audio on track {track}"
+            );
+        }
+
+        apply_menu_action(MenuAction::Undo);
+        let mut state = recorder::state();
+        state.clear_track_selection();
+        state.toggle_track_selected(2).unwrap();
+        state.toggle_track_selected(3).unwrap();
+        state.position_wample = 96_000;
+        recorder::replace_state_without_refresh(state);
+        apply_menu_action(MenuAction::ReplaceClipboard);
+        assert_eq!(undo_label().as_deref(), Some("Replace audio"));
+        assert_eq!(redo_label(), None);
+        {
+            let guard = undo_state();
+            let entry = guard.as_ref().unwrap();
+            assert_eq!(entry.stack.layer_count(), 2);
+            assert_eq!(entry.stack.undo_labels(), vec!["Replace audio"]);
+            assert!(entry.stack.redo_labels().is_empty());
+        }
+        for track in 2..4 {
+            assert_ne!(
+                forked_sample_at(&image, track, 144_000),
+                0,
+                "new edit is not audible on track {track}"
+            );
+        }
+
+        apply_menu_action(MenuAction::Undo);
+        for track in 2..4 {
+            assert_eq!(
+                forked_sample_at(&image, track, 144_000),
+                0,
+                "new edit on track {track} could not be undone"
+            );
+        }
+    });
+}
+
+#[test]
+fn playback_opens_from_the_live_undo_stack() {
+    let source = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/bin/hd24connect.rs"),
+    )
+    .unwrap();
+    let body = function_body(&source, "fn open_playback_renderer(");
+
+    assert!(body.contains("fork_undo_stack"));
+    assert!(body.contains("PlaybackRenderer::open_with_source"));
+}
+
+#[test]
 fn reverse_audio_is_audible_and_enables_undo() {
     on_gui_thread(|| {
         let _app = app::App::default();
@@ -7556,10 +8218,12 @@ fn reverse_audio_is_audible_and_enables_undo() {
         recorder::replace_state_without_refresh(state);
         apply_menu_action(MenuAction::ReverseEditRange);
         assert_eq!(undo_label().as_deref(), Some("Reverse audio"));
-        let (audio, mut source) = hd24_rust::SongAudio::open(image.path(), 1, 1).unwrap();
-        let bytes = audio
-            .read_track_wamples(source.inner_mut(), 0, 0, length)
-            .unwrap();
+        let (audio, _source) = hd24_rust::SongAudio::open(image.path(), 1, 1).unwrap();
+        let bytes = {
+            let mut state = undo_state();
+            let stack = &mut state.as_mut().unwrap().stack;
+            audio.read_track_wamples(stack, 0, 0, length).unwrap()
+        };
         let width = sample_bytes(audio.bits_per_sample()).unwrap();
         let actual: Vec<i32> = bytes
             .chunks_exact(width)
@@ -9931,6 +10595,7 @@ fn copy_menu_writes_a_multitrack_clipboard_wav() {
         let catalog = DriveCatalog::open(image.path(), OpenMode::ReadOnly).unwrap();
         let _window = build_window(&catalog);
         let _restore = RecorderRestoreGuard::new(recorder::state());
+        let previous_clipboard = clipboard_state().clone();
         apply_command(Command::SelectProject(1));
         apply_command(Command::SelectSong(1));
 
@@ -9950,6 +10615,86 @@ fn copy_menu_writes_a_multitrack_clipboard_wav() {
         assert_eq!(wav.bits_per_sample, 24);
         assert_eq!(wav.samples.len(), 8 * 3);
         let _ = std::fs::remove_file(path);
+        *clipboard_state() = previous_clipboard;
+    });
+}
+
+#[test]
+fn copy_sets_clipboard_state_and_file() {
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        let image = gui_test_image("copy_sets_clipboard_state");
+        set_song_locate_position(image.path(), 1, 1, LOCATE_EDIT_IN, 2).unwrap();
+        set_song_locate_position(image.path(), 1, 1, LOCATE_EDIT_OUT, 10).unwrap();
+        let catalog = DriveCatalog::open(image.path(), OpenMode::ReadOnly).unwrap();
+        let _window = build_window(&catalog);
+        let _restore = RecorderRestoreGuard::new(recorder::state());
+        let previous_clipboard = clipboard_state().clone();
+        *clipboard_state() = None;
+        let _ = std::fs::remove_file(hd24_rust::clipboard_path());
+
+        apply_command(Command::SelectProject(1));
+        apply_command(Command::SelectSong(1));
+        let mut state = recorder::state();
+        state.toggle_track_selected(0).unwrap();
+        state.toggle_track_selected(1).unwrap();
+        recorder::replace_state_without_refresh(state);
+
+        apply_menu_action(MenuAction::CopyEditRange);
+
+        let path = hd24_rust::clipboard_path();
+        assert!(path.is_file(), "clipboard file missing after copy");
+        let clipboard = clipboard_state().clone();
+        let entry = clipboard.expect("clipboard state missing after copy");
+        assert_eq!(entry.channels, 2);
+        assert_eq!(entry.path, path);
+        assert_eq!(
+            selected_track_indices().len(),
+            2,
+            "selection changed by copy"
+        );
+
+        let _ = std::fs::remove_file(path);
+        *clipboard_state() = previous_clipboard;
+    });
+}
+
+#[test]
+fn copy_enables_replace_menu() {
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        let image = gui_test_image("copy_enables_replace_menu");
+        set_song_locate_position(image.path(), 1, 1, LOCATE_EDIT_IN, 2).unwrap();
+        set_song_locate_position(image.path(), 1, 1, LOCATE_EDIT_OUT, 10).unwrap();
+        let catalog = DriveCatalog::open(image.path(), OpenMode::ReadOnly).unwrap();
+        let _window = build_window(&catalog);
+        let _restore = RecorderRestoreGuard::new(recorder::state());
+        let previous_clipboard = clipboard_state().clone();
+        *clipboard_state() = None;
+        let _ = std::fs::remove_file(hd24_rust::clipboard_path());
+
+        apply_command(Command::SelectProject(1));
+        apply_command(Command::SelectSong(1));
+        let mut state = recorder::state();
+        state.toggle_track_selected(0).unwrap();
+        state.toggle_track_selected(1).unwrap();
+        recorder::replace_state_without_refresh(state);
+        refresh_edit_menu();
+
+        let menu = app::widget_from_id::<menu::MenuBar>("main_menu_bar").unwrap();
+        let before = menu.find_item("&Edit/&Replace").unwrap();
+        assert!(
+            !before.active(),
+            "precondition: Replace disabled without clipboard"
+        );
+
+        apply_menu_action(MenuAction::CopyEditRange);
+
+        let after = menu.find_item("&Edit/&Replace").unwrap();
+        assert!(after.active(), "Replace should be enabled after Copy");
+
+        let _ = std::fs::remove_file(hd24_rust::clipboard_path());
+        *clipboard_state() = previous_clipboard;
     });
 }
 

@@ -1,6 +1,5 @@
 use super::*;
 use crate::sector::SECTOR_SIZE;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -25,7 +24,7 @@ impl TempPath {
 
 impl Drop for TempPath {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+        crate::tests::support::remove_image_files(&self.0);
     }
 }
 
@@ -460,7 +459,7 @@ struct SidecarCleanup(PathBuf);
 
 impl Drop for SidecarCleanup {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+        crate::tests::support::remove_image_files(&self.0);
     }
 }
 
@@ -483,10 +482,50 @@ fn undo_hides_touched_clusters_in_memory() {
     let _cleanup = SidecarCleanup(overlay_path.clone());
 
     let mut undo = crate::open_undo_stack(base_path.path(), crate::OpenMode::ReadWrite).unwrap();
+    undo.push_new_undo_layer(base_path.path(), "edit").unwrap();
     undo.write_sectors(3, &pattern(3, 0xAA)).unwrap();
     assert!(undo.has_pending_changes());
     assert!(undo.undo());
     assert!(!undo.has_pending_changes());
+}
+
+#[test]
+fn fresh_overlay_does_not_shadow_base_cluster_zero() {
+    let (base_path, mut base) = make_base_image("fresh_overlay", 16);
+    let base_bytes = pattern(0, 0x5A);
+    base.write_sectors(0, &base_bytes).unwrap();
+    drop(base);
+    let overlay_path = default_overlay_path(base_path.path());
+    let _cleanup = SidecarCleanup(overlay_path.clone());
+
+    let overlay = SmartSectorSource::create(&overlay_path, 16).unwrap();
+    drop(overlay);
+
+    let mut undo = crate::open_undo_stack(base_path.path(), crate::OpenMode::ReadOnly).unwrap();
+    assert!(!undo.has_pending_changes());
+    let mut buf = [0u8; SECTOR_SIZE];
+    undo.read_sectors(0, &mut buf).unwrap();
+    assert_eq!(buf, base_bytes);
+}
+
+#[test]
+fn edited_cluster_zero_in_overlay_shadows_base() {
+    let (base_path, mut base) = make_base_image("edited_cluster0", 16);
+    base.write_sectors(0, &pattern(0, 0x5A)).unwrap();
+    drop(base);
+    let overlay_path = default_overlay_path(base_path.path());
+    let _cleanup = SidecarCleanup(overlay_path.clone());
+
+    let edited = pattern(0, 0xCC);
+    let mut overlay = SmartSectorSource::create(&overlay_path, 16).unwrap();
+    overlay.write_sectors(0, &edited).unwrap();
+    drop(overlay);
+
+    let mut undo = crate::open_undo_stack(base_path.path(), crate::OpenMode::ReadOnly).unwrap();
+    assert!(undo.has_pending_changes());
+    let mut buf = [0u8; SECTOR_SIZE];
+    undo.read_sectors(0, &mut buf).unwrap();
+    assert_eq!(buf, edited);
 }
 
 #[test]
@@ -530,6 +569,27 @@ fn flatten_writes_visible_state_to_base_and_clears_pending() {
 }
 
 #[test]
+fn flatten_removes_numbered_overlay_files() {
+    let (base_path, _base) = make_base_image("flatten_numbered", 16);
+    let mut undo = crate::open_undo_stack(base_path.path(), crate::OpenMode::ReadWrite).unwrap();
+    undo.push_new_undo_layer(base_path.path(), "first").unwrap();
+    undo.write_sectors(2, &pattern(2, 0xAA)).unwrap();
+    undo.push_new_undo_layer(base_path.path(), "second")
+        .unwrap();
+    undo.write_sectors(2, &pattern(2, 0xBB)).unwrap();
+    undo.sync().unwrap();
+
+    let overlay_0 = default_undo_layer_path(base_path.path(), 0);
+    let overlay_1 = default_undo_layer_path(base_path.path(), 1);
+    assert!(overlay_0.exists());
+    assert!(overlay_1.exists());
+
+    crate::undo::flatten_to_base(&mut undo, base_path.path()).unwrap();
+    assert!(!overlay_0.exists());
+    assert!(!overlay_1.exists());
+}
+
+#[test]
 fn flatten_after_undo_keeps_base_and_clears_pending() {
     let (base_path, mut base) = make_base_image("flatten_undo", 16);
     base.write_sectors(2, &pattern(2, 0x22)).unwrap();
@@ -538,6 +598,7 @@ fn flatten_after_undo_keeps_base_and_clears_pending() {
     let _cleanup = SidecarCleanup(overlay_path.clone());
 
     let mut undo = crate::open_undo_stack(base_path.path(), crate::OpenMode::ReadWrite).unwrap();
+    undo.push_new_undo_layer(base_path.path(), "edit").unwrap();
     undo.write_sectors(2, &pattern(2, 0xCC)).unwrap();
     assert!(undo.undo());
     assert!(!undo.has_pending_changes());
@@ -573,6 +634,184 @@ fn discard_changes_removes_overlay_and_restores_base_view() {
     assert_eq!(buf, pattern(2, 0x22));
     assert!(!undo.has_pending_changes());
     assert!(!overlay_path.exists());
+}
+
+#[test]
+fn push_new_undo_layer_tracks_each_layer() {
+    let base_path = TempPath::new("push_new_layer");
+    let mut undo =
+        UndoStackSource::new(MemSource::new(16), crate::smart::DEFAULT_CLUSTER_SECTORS).unwrap();
+
+    undo.push_new_undo_layer(base_path.path(), "first").unwrap();
+    assert_eq!(undo.layer_count(), 1);
+    assert_eq!(undo.active_layers(), 1);
+    assert_eq!(undo.undo_label(), Some("first"));
+    assert_eq!(
+        undo.overlay_path(0),
+        Some(default_undo_layer_path(base_path.path(), 0).as_path())
+    );
+
+    undo.write_sectors(1, &pattern(1, 0xAA)).unwrap();
+    undo.sync().unwrap();
+
+    undo.push_new_undo_layer(base_path.path(), "second")
+        .unwrap();
+    assert_eq!(undo.layer_count(), 2);
+    assert_eq!(undo.active_layers(), 2);
+    assert_eq!(undo.undo_label(), Some("second"));
+    assert_eq!(
+        undo.overlay_path(1),
+        Some(default_undo_layer_path(base_path.path(), 1).as_path())
+    );
+
+    undo.write_sectors(1, &pattern(1, 0xBB)).unwrap();
+    let mut latest = [0u8; SECTOR_SIZE];
+    undo.read_sectors(1, &mut latest).unwrap();
+    assert_eq!(latest, pattern(1, 0xBB));
+
+    assert!(undo.undo());
+    let mut previous = [0u8; SECTOR_SIZE];
+    undo.read_sectors(1, &mut previous).unwrap();
+    assert_eq!(previous, pattern(1, 0xAA));
+}
+
+#[test]
+fn session_layer_is_not_an_undo_step() {
+    let (base_path, _) = make_base_image("session_not_undo", 16);
+    let mut undo = crate::open_undo_stack(base_path.path(), crate::OpenMode::ReadWrite).unwrap();
+    assert!(!undo.can_undo());
+    assert_eq!(undo.undo_label(), None);
+    assert!(!undo.undo());
+
+    undo.push_new_undo_layer(base_path.path(), "Replace audio")
+        .unwrap();
+    undo.write_sectors(2, &pattern(2, 0xAA)).unwrap();
+    assert_eq!(undo.undo_labels(), vec!["Replace audio"]);
+
+    assert!(undo.undo());
+    assert!(!undo.can_undo());
+    assert_eq!(undo.undo_label(), None);
+    assert_eq!(undo.redo_label(), Some("Replace audio"));
+}
+
+#[test]
+fn baseline_writes_stay_out_of_edit_undo_layers() {
+    let (base_path, _) = make_base_image("baseline_writes", 16);
+    let mut undo = crate::open_undo_stack(base_path.path(), crate::OpenMode::ReadWrite).unwrap();
+    undo.push_new_undo_layer(base_path.path(), "edit").unwrap();
+    undo.write_sectors(2, &pattern(2, 0xAA)).unwrap();
+    undo.with_baseline_active(|stack| stack.write_sectors(3, &pattern(3, 0xBB)).map(|_| ()))
+        .unwrap();
+    assert_eq!(undo.active_layers(), 2);
+
+    assert!(undo.undo());
+    let mut buf = [0u8; SECTOR_SIZE];
+    undo.read_sectors(2, &mut buf).unwrap();
+    assert_eq!(buf[0], 2);
+    undo.read_sectors(3, &mut buf).unwrap();
+    assert_eq!(buf, pattern(3, 0xBB));
+
+    assert!(undo.redo());
+    undo.read_sectors(2, &mut buf).unwrap();
+    assert_eq!(buf, pattern(2, 0xAA));
+}
+
+#[test]
+fn reopening_with_existing_stack_preserves_history_and_data() {
+    let (base_path, _) = make_base_image("reopen_existing", 16);
+    let mut undo = crate::open_undo_stack(base_path.path(), crate::OpenMode::ReadWrite).unwrap();
+    undo.push_new_undo_layer(base_path.path(), "Replace audio")
+        .unwrap();
+    undo.write_sectors(2, &pattern(2, 0xAA)).unwrap();
+    undo.sync().unwrap();
+
+    let mut reopened =
+        crate::undo::reopen_undo_stack(base_path.path(), crate::OpenMode::ReadWrite, undo).unwrap();
+    assert_eq!(reopened.layer_count(), 2);
+    assert_eq!(reopened.active_layers(), 2);
+    assert_eq!(reopened.undo_labels(), vec!["Replace audio"]);
+    let mut buf = [0u8; SECTOR_SIZE];
+    reopened.read_sectors(2, &mut buf).unwrap();
+    assert_eq!(buf, pattern(2, 0xAA));
+
+    assert!(reopened.undo());
+    assert!(!reopened.can_undo());
+    reopened.read_sectors(2, &mut buf).unwrap();
+    assert_eq!(buf[0], 2);
+}
+
+#[test]
+fn forking_stack_preserves_history_and_leaves_original_usable() {
+    let (base_path, _) = make_base_image("fork_existing", 16);
+    let mut undo = crate::open_undo_stack(base_path.path(), crate::OpenMode::ReadWrite).unwrap();
+    undo.push_new_undo_layer(base_path.path(), "Replace audio")
+        .unwrap();
+    undo.write_sectors(2, &pattern(2, 0xAA)).unwrap();
+    undo.sync().unwrap();
+
+    let mut fork =
+        crate::undo::fork_undo_stack(base_path.path(), crate::OpenMode::ReadOnly, &mut undo)
+            .unwrap();
+    assert_eq!(fork.layer_count(), 2);
+    assert_eq!(fork.undo_labels(), vec!["Replace audio"]);
+    let mut buf = [0u8; SECTOR_SIZE];
+    fork.read_sectors(2, &mut buf).unwrap();
+    assert_eq!(buf, pattern(2, 0xAA));
+
+    fork.undo();
+    fork.read_sectors(2, &mut buf).unwrap();
+    assert_eq!(buf[0], 2);
+    undo.read_sectors(2, &mut buf).unwrap();
+    assert_eq!(buf, pattern(2, 0xAA));
+}
+
+#[test]
+fn forked_stack_hides_undone_layer_until_redo_then_discards_it_on_next_edit() {
+    let (base_path, _) = make_base_image("fork_redo", 16);
+    let mut undo = crate::open_undo_stack(base_path.path(), crate::OpenMode::ReadWrite).unwrap();
+    undo.push_new_undo_layer(base_path.path(), "Replace audio")
+        .unwrap();
+    undo.write_sectors(2, &pattern(2, 0xAA)).unwrap();
+    undo.sync().unwrap();
+
+    let read_sector_two = |stack: &mut UndoStackSource<Box<dyn SectorSource>>| {
+        let mut buf = [0u8; SECTOR_SIZE];
+        stack.read_sectors(2, &mut buf).unwrap();
+        buf
+    };
+
+    assert!(undo.undo());
+    let mut fork =
+        crate::undo::fork_undo_stack(base_path.path(), crate::OpenMode::ReadOnly, &mut undo)
+            .unwrap();
+    assert_eq!(read_sector_two(&mut fork)[0], 2);
+    assert_eq!(fork.redo_labels(), vec!["Replace audio"]);
+
+    assert!(fork.redo());
+    let mut redone_fork =
+        crate::undo::fork_undo_stack(base_path.path(), crate::OpenMode::ReadOnly, &mut fork)
+            .unwrap();
+    assert_eq!(read_sector_two(&mut redone_fork), pattern(2, 0xAA));
+    assert_eq!(redone_fork.undo_labels(), vec!["Replace audio"]);
+
+    assert!(redone_fork.undo());
+    redone_fork
+        .push_new_undo_layer(base_path.path(), "Next edit")
+        .unwrap();
+    redone_fork.write_sectors(2, &pattern(2, 0xBB)).unwrap();
+    redone_fork.sync().unwrap();
+
+    let mut edited_fork = crate::undo::fork_undo_stack(
+        base_path.path(),
+        crate::OpenMode::ReadOnly,
+        &mut redone_fork,
+    )
+    .unwrap();
+    assert_eq!(edited_fork.layer_count(), 2);
+    assert_eq!(edited_fork.undo_labels(), vec!["Next edit"]);
+    assert!(edited_fork.redo_labels().is_empty());
+    assert_eq!(read_sector_two(&mut edited_fork), pattern(2, 0xBB));
+    assert!(!edited_fork.redo());
 }
 
 #[test]

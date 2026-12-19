@@ -12,7 +12,7 @@ use crate::format::AUDIO_BLOCK_SECTORS;
 use crate::fst::{
     DriveInfo, LOCATE_POINT_COUNT, ProjectInfo, SongEntry, Superblock, WordSwapSource,
 };
-use crate::sector::SECTOR_SIZE;
+use crate::sector::{SECTOR_SIZE, SectorSource};
 use crate::{OpenMode, open_header_overlay, open_sector_source};
 
 /// Metadata for one song in a drive catalog.
@@ -164,6 +164,23 @@ impl DriveCatalog {
     ) -> Result<Self, SectorError> {
         let path = path.as_ref().to_path_buf();
         let source = open_sector_source(&path, options.mode)?;
+        Self::open_from_source(source, path, options)
+    }
+
+    /// Read a catalog from an existing sector source, preserving its undo state.
+    pub fn open_with_source<S: SectorSource>(
+        source: S,
+        path: impl AsRef<Path>,
+        options: CatalogOpenOptions,
+    ) -> Result<Self, SectorError> {
+        Self::open_from_source(source, path.as_ref().to_path_buf(), options)
+    }
+
+    fn open_from_source<S: SectorSource>(
+        source: S,
+        path: PathBuf,
+        options: CatalogOpenOptions,
+    ) -> Result<Self, SectorError> {
         let sector_count = source.sector_count();
 
         if let Some(header_path) = options.header_path.as_ref() {

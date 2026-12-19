@@ -37,6 +37,7 @@ impl TempPath {
             tag,
             id
         ));
+        support::remove_image_files(&path);
         Self(path)
     }
 
@@ -47,7 +48,7 @@ impl TempPath {
 
 impl Drop for TempPath {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        support::remove_image_files(&self.0);
     }
 }
 

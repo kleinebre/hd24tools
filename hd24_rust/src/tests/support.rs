@@ -1,5 +1,6 @@
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use crate::error::SectorError;
 use crate::fst::{
@@ -7,6 +8,54 @@ use crate::fst::{
     SongEntry, Superblock,
 };
 use crate::sector::{SECTOR_SIZE, SectorSource};
+
+static IMAGE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn remove_image_files(path: &Path) {
+    let _ = std::fs::remove_file(path);
+    crate::undo::remove_all_overlay_files(path);
+}
+
+pub(crate) struct TempImage(PathBuf);
+
+impl TempImage {
+    pub(crate) fn new(prefix: &str) -> Self {
+        let id = IMAGE_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "hd24_rust_support_{prefix}_{}_{}.h24",
+            std::process::id(),
+            id
+        ));
+        remove_image_files(&path);
+        Self(path)
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempImage {
+    fn drop(&mut self) {
+        remove_image_files(&self.0);
+    }
+}
+
+pub(crate) fn create_test_image(path: &Path, songs: &[(&str, u32, u32)], wamples: u32) -> u32 {
+    use crate::format::{
+        AUDIO_BLOCK_SECTORS, FormatParams, MIN_TOTAL_SECTORS, create_smart_hd24_image,
+    };
+    use crate::mutation::{create_song, set_song_length};
+
+    let total_sectors = MIN_TOTAL_SECTORS + AUDIO_BLOCK_SECTORS * songs.len() as u32;
+    create_smart_hd24_image(path, &FormatParams::new(total_sectors), false).unwrap();
+    let mut last_wamples = 0;
+    for (name, rate, tracks) in songs {
+        let song = create_song(path, 1, name, *rate, *tracks).unwrap();
+        last_wamples = set_song_length(path, 1, song, wamples, true).unwrap();
+    }
+    last_wamples
+}
 
 pub(crate) struct MemorySource {
     data: Vec<u8>,

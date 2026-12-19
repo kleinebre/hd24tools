@@ -25,6 +25,7 @@ pub struct UndoStackSource<B: SectorSource> {
     base: B,
     layers: Vec<SmartSectorSource>,
     active: usize,
+    baseline_layers: usize,
     cluster_sectors: u32,
     cluster_count: usize,
     top_layer: Vec<u16>,
@@ -47,6 +48,7 @@ impl<B: SectorSource> UndoStackSource<B> {
             base,
             layers: Vec::new(),
             active: 0,
+            baseline_layers: 0,
             cluster_sectors,
             cluster_count,
             top_layer: vec![BASE_LAYER; cluster_count],
@@ -69,7 +71,7 @@ impl<B: SectorSource> UndoStackSource<B> {
     }
 
     pub fn can_undo(&self) -> bool {
-        self.active > 0
+        self.active > self.baseline_layers
     }
 
     pub fn can_redo(&self) -> bool {
@@ -98,6 +100,7 @@ impl<B: SectorSource> UndoStackSource<B> {
     pub fn clear_history(&mut self) {
         self.layers.clear();
         self.active = 0;
+        self.baseline_layers = 0;
         self.top_layer.fill(BASE_LAYER);
         self.top_entry.fill(0);
         self.layer_touched.clear();
@@ -134,14 +137,7 @@ impl<B: SectorSource> UndoStackSource<B> {
         layer: SmartSectorSource,
     ) -> Result<(), SectorError> {
         self.validate_layer(&layer)?;
-        while self.layers.len() > self.active {
-            self.layers.pop();
-            self.layer_touched.pop();
-            self.layer_meta.pop();
-            if let Some(path) = self.overlay_paths.pop().flatten() {
-                remove_overlay_files(path);
-            }
-        }
+        self.discard_redo_layers();
         self.layers.push(layer);
         self.layer_touched.push(HashSet::new());
         self.layer_meta.push(UndoLayerMeta { name: name.into() });
@@ -161,6 +157,41 @@ impl<B: SectorSource> UndoStackSource<B> {
         let index = self.layers.len() - 1;
         self.overlay_paths[index] = Some(path.as_ref().to_path_buf());
         Ok(())
+    }
+
+    /// Create and push a new overlay for one edit.
+    ///
+    /// Cluster ownership maps stay in RAM only; the overlay files hold sector
+    /// data and can be used to rebuild those maps when reopening an image.
+    pub fn push_new_undo_layer(
+        &mut self,
+        base_path: impl AsRef<Path>,
+        name: impl Into<String>,
+    ) -> Result<(), SectorError> {
+        self.discard_redo_layers();
+        let layer = self.active;
+        let path = default_undo_layer_path(base_path, layer);
+        remove_overlay_files(&path);
+        let total = u32::try_from(self.base.sector_count())
+            .map_err(|_| SectorError::Unsupported("drive image exceeds 2 TiB"))?;
+        let overlay = SmartSectorSource::create(&path, total)?;
+        if let Err(error) = self.push_persistent_overlay(name, overlay, &path) {
+            remove_overlay_files(&path);
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// Discard inactive redo layers and their overlay files.
+    pub fn discard_redo_layers(&mut self) {
+        while self.layers.len() > self.active {
+            self.layers.pop();
+            self.layer_touched.pop();
+            self.layer_meta.pop();
+            if let Some(path) = self.overlay_paths.pop().flatten() {
+                remove_overlay_files(path);
+            }
+        }
     }
 
     /// Rename the topmost active overlay.
@@ -199,6 +230,7 @@ impl<B: SectorSource> UndoStackSource<B> {
     pub fn undo_label(&self) -> Option<&str> {
         self.active
             .checked_sub(1)
+            .filter(|_| self.can_undo())
             .and_then(|i| self.layer_meta.get(i).map(|m| m.name.as_str()))
     }
 
@@ -207,7 +239,7 @@ impl<B: SectorSource> UndoStackSource<B> {
     }
 
     pub fn undo_labels(&self) -> Vec<&str> {
-        (0..self.active)
+        (self.baseline_layers..self.active)
             .rev()
             .filter_map(|i| self.layer_meta.get(i).map(|m| m.name.as_str()))
             .collect()
@@ -221,7 +253,7 @@ impl<B: SectorSource> UndoStackSource<B> {
 
     /// Undo the topmost active layer.
     pub fn undo(&mut self) -> bool {
-        if self.active == 0 {
+        if !self.can_undo() {
             return false;
         }
         let layer_index = self.active - 1;
@@ -259,20 +291,44 @@ impl<B: SectorSource> UndoStackSource<B> {
 
     /// Move active pointer to `index` (0..=layer_count), applying undo/redo steps.
     pub fn set_active(&mut self, index: usize) -> bool {
-        if index > self.layers.len() {
+        let target = index.max(self.baseline_layers);
+        if target > self.layers.len() {
             return false;
         }
-        while self.active > index {
+        while self.active > target {
             if !self.undo() {
                 return false;
             }
         }
-        while self.active < index {
+        while self.active < target {
             if !self.redo() {
                 return false;
             }
         }
         true
+    }
+
+    pub fn with_baseline_active<T>(
+        &mut self,
+        operation: impl FnOnce(&mut Self) -> Result<T, SectorError>,
+    ) -> Result<T, SectorError> {
+        let previous = self.active;
+        if !self.set_active(self.baseline_layers) {
+            return Err(SectorError::InvalidSmartImage(
+                "baseline undo layer unavailable",
+            ));
+        }
+        let result = operation(self);
+        let result = match result {
+            Ok(value) => self.sync().map(|_| value),
+            Err(error) => Err(error),
+        };
+        if !self.set_active(previous) {
+            return Err(SectorError::InvalidSmartImage(
+                "cannot restore the active undo layer",
+            ));
+        }
+        result
     }
 
     fn validate_layer(&self, layer: &SmartSectorSource) -> Result<(), SectorError> {
@@ -287,6 +343,20 @@ impl<B: SectorSource> UndoStackSource<B> {
             ));
         }
         Ok(())
+    }
+
+    fn rebuild_top_maps(&mut self, top: usize) {
+        self.top_layer.fill(BASE_LAYER);
+        self.top_entry.fill(0);
+        for (index, touched) in self.layer_touched.iter().enumerate().take(top) {
+            for &cluster in touched {
+                let cluster_usize = cluster as usize;
+                if cluster_usize < self.top_layer.len() {
+                    self.top_layer[cluster_usize] = index as u16 + 1;
+                    self.top_entry[cluster_usize] = 0;
+                }
+            }
+        }
     }
 
     fn resolve_below(&self, layer_index: usize, cluster: usize) -> (u16, u32) {
@@ -464,8 +534,37 @@ pub fn default_overlay_path(base: impl AsRef<Path>) -> PathBuf {
     PathBuf::from(os)
 }
 
+/// Overlay file for `layer` of the in-RAM undo stack.
+///
+/// Layer zero uses the default sidecar; later layers use numbered sidecars.
+pub fn default_undo_layer_path(base: impl AsRef<Path>, layer: usize) -> PathBuf {
+    if layer == 0 {
+        return default_overlay_path(base);
+    }
+    let base = base.as_ref();
+    let mut os = base.as_os_str().to_os_string();
+    os.push(format!(".undo.{layer}.h24"));
+    PathBuf::from(os)
+}
+
 fn remove_overlay_files(path: impl AsRef<Path>) {
-    let _ = std::fs::remove_file(path.as_ref());
+    let path = path.as_ref();
+    let _ = std::fs::remove_file(path);
+    let mut meta = path.as_os_str().to_os_string();
+    meta.push(".meta");
+    let _ = std::fs::remove_file(PathBuf::from(meta));
+}
+
+pub(crate) fn remove_all_overlay_files(base: impl AsRef<Path>) {
+    let base = base.as_ref();
+    remove_overlay_files(default_overlay_path(base));
+    for layer in 1.. {
+        let path = default_undo_layer_path(base, layer);
+        if !path.exists() {
+            break;
+        }
+        remove_overlay_files(path);
+    }
 }
 
 pub fn overlay_has_pending_changes(path: impl AsRef<Path>) -> Result<bool, SectorError> {
@@ -483,9 +582,9 @@ pub fn overlay_has_pending_changes(path: impl AsRef<Path>) -> Result<bool, Secto
         return Ok(true);
     }
     // Only cluster 0 allocated: sentinel vs real edit.
-    let mut base = open_base_read_write_quiet(path)?;
+    let base = open_base_read_write_quiet(path)?;
     let bytes = cluster0_io_bytes(base.sector_count(), overlay.header().cluster_sectors);
-    Ok(!cluster0_matches_base(&mut overlay, base.as_mut(), bytes)?)
+    Ok(!cluster0_is_zero(&mut overlay, bytes)?)
 }
 
 fn open_base_read_write_quiet(
@@ -544,7 +643,7 @@ pub fn flatten_to_base(
             remove_overlay_files(path);
         }
     }
-    remove_overlay_files(default_overlay_path(path));
+    remove_all_overlay_files(path);
     undo.clear_history();
     Ok(())
 }
@@ -559,7 +658,7 @@ pub fn discard_overlay(
             remove_overlay_files(path);
         }
     }
-    remove_overlay_files(default_overlay_path(path));
+    remove_all_overlay_files(path);
     undo.clear_history();
     Ok(())
 }
@@ -577,14 +676,14 @@ fn read_overlay_clusters(
     let has_nonzero = clusters.iter().any(|cluster| *cluster != 0);
     if !has_nonzero {
         // Only cluster 0 is allocated. Could be create() sentinel or a real cluster-0 edit.
-        if cluster0_matches_base(overlay, base.as_mut(), bytes)? {
+        if cluster0_is_zero(overlay, bytes)? {
             return Ok(Vec::new());
         }
         return Ok(clusters);
     }
     // Nonzero clusters allocated => cluster 0 was allocated as sentinel by smart-image format.
-    // Include cluster 0 only if it was also genuinely touched (content differs from base).
-    if clusters.first().copied() == Some(0) && cluster0_matches_base(overlay, base.as_mut(), bytes)? {
+    // Include cluster 0 only if it was also genuinely touched (content is no longer zero).
+    if clusters.first().copied() == Some(0) && cluster0_is_zero(overlay, bytes)? {
         clusters.retain(|cluster| *cluster != 0);
     }
     Ok(clusters)
@@ -595,19 +694,13 @@ fn cluster0_io_bytes(sector_count: u64, cluster_sectors: u32) -> usize {
     sectors * SECTOR_SIZE
 }
 
-fn cluster0_matches_base(
-    overlay: &mut SmartSectorSource,
-    base: &mut dyn crate::sector::SectorSource,
-    bytes: usize,
-) -> Result<bool, SectorError> {
+fn cluster0_is_zero(overlay: &mut SmartSectorSource, bytes: usize) -> Result<bool, SectorError> {
     if bytes == 0 {
         return Ok(true);
     }
     let mut ov = vec![0u8; bytes];
-    let mut bs = vec![0u8; bytes];
     overlay.read_sectors(0, &mut ov)?;
-    base.read_sectors(0, &mut bs)?;
-    Ok(ov == bs)
+    Ok(ov.iter().all(|byte| *byte == 0))
 }
 
 /// Open `base` and wrap it as an undo stack.
@@ -641,6 +734,56 @@ pub fn open_undo_stack(
     }
 }
 
+/// Reopen `path` while preserving the history held in `existing`.
+///
+/// Overlay files are reopened from disk; layer names, ordering, active point and
+/// touched-cluster maps are carried over from `existing` so a fresh source view
+/// does not silently drop the undo stack.
+pub fn reopen_undo_stack(
+    path: impl AsRef<Path>,
+    mode: crate::OpenMode,
+    mut existing: UndoStackSource<Box<dyn crate::sector::SectorSource>>,
+) -> Result<UndoStackSource<Box<dyn crate::sector::SectorSource>>, SectorError> {
+    fork_undo_stack(path, mode, &mut existing)
+}
+
+/// Create an independent source view with the same undo history as `existing`.
+///
+/// The existing stack stays usable. Overlay files are reopened from disk after
+/// syncing, so the fork sees the same layer data and metadata.
+pub fn fork_undo_stack(
+    path: impl AsRef<Path>,
+    mode: crate::OpenMode,
+    existing: &mut UndoStackSource<Box<dyn crate::sector::SectorSource>>,
+) -> Result<UndoStackSource<Box<dyn crate::sector::SectorSource>>, SectorError> {
+    existing.sync()?;
+    let mut reopened = open_undo_stack(path, mode)?;
+    if existing.layers.is_empty() {
+        return Ok(reopened);
+    }
+    let mut layers = Vec::with_capacity(existing.layers.len());
+    for overlay_path in &existing.overlay_paths {
+        let Some(overlay_path) = overlay_path else {
+            return Err(SectorError::InvalidSmartImage("undo layer has no overlay"));
+        };
+        let layer = match mode {
+            crate::OpenMode::ReadOnly => SmartSectorSource::open_read_only(overlay_path)?,
+            crate::OpenMode::ReadWrite => SmartSectorSource::open_read_write(overlay_path)?,
+        };
+        layers.push(layer);
+    }
+    reopened.layers = layers;
+    reopened.layer_touched = existing.layer_touched.clone();
+    reopened.layer_meta = existing.layer_meta.clone();
+    reopened.overlay_paths = existing.overlay_paths.clone();
+    reopened.baseline_layers = existing.baseline_layers;
+    reopened.active = existing
+        .active
+        .clamp(reopened.baseline_layers, reopened.layers.len());
+    reopened.rebuild_top_maps(reopened.active);
+    Ok(reopened)
+}
+
 fn open_undo_stack_once(
     path: &Path,
     mode: crate::OpenMode,
@@ -666,15 +809,16 @@ fn open_undo_stack_once(
             crate::OpenMode::ReadOnly => SmartSectorSource::open_read_only(&overlay_path)?,
             crate::OpenMode::ReadWrite => SmartSectorSource::open_read_write(&overlay_path)?,
         };
-        let clusters =
-            read_overlay_clusters(&mut overlay, &mut undo.base, undo.cluster_sectors)?;
+        let clusters = read_overlay_clusters(&mut overlay, &mut undo.base, undo.cluster_sectors)?;
         undo.push_persistent_overlay("session", overlay, &overlay_path)?;
+        undo.baseline_layers = 1;
         undo.restore_touched_clusters(0, &clusters)?;
     } else if mode == crate::OpenMode::ReadWrite {
         let total = u32::try_from(sector_count)
             .map_err(|_| SectorError::Unsupported("drive image exceeds 2 TiB"))?;
         let overlay = SmartSectorSource::create(&overlay_path, total)?;
         undo.push_persistent_overlay("session", overlay, &overlay_path)?;
+        undo.baseline_layers = 1;
     }
     Ok(undo)
 }

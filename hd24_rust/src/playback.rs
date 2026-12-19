@@ -370,14 +370,17 @@ impl AudioBlockRing {
     }
 }
 
-struct SongWampleSource {
+struct SongWampleSource<S = Box<dyn SectorSource>>
+where
+    S: SectorSource + 'static,
+{
     audio: SongAudio,
-    fst: WordSwapSource<Box<dyn SectorSource>>,
+    fst: WordSwapSource<S>,
     blocks: AudioBlockRing,
 }
 
-impl SongWampleSource {
-    fn new(audio: SongAudio, fst: WordSwapSource<Box<dyn SectorSource>>) -> Self {
+impl<S: SectorSource + 'static> SongWampleSource<S> {
+    fn new(audio: SongAudio, fst: WordSwapSource<S>) -> Self {
         Self {
             audio,
             fst,
@@ -394,7 +397,7 @@ impl SongWampleSource {
     }
 }
 
-impl WampleSource for SongWampleSource {
+impl<S: SectorSource + 'static> WampleSource for SongWampleSource<S> {
     fn tracks(&self) -> usize {
         self.audio.logical_channels() as usize
     }
@@ -610,16 +613,33 @@ impl PlaybackRenderer {
 
     pub fn open(image: &Path, project: usize, song: usize) -> Result<Self, PlaybackError> {
         let (audio, fst) = SongAudio::open(image, project, song)?;
+        Ok(Self::from_song_audio(audio, fst))
+    }
+
+    /// Open a song from an existing sector source, such as a forked undo stack.
+    pub fn open_with_source<S: SectorSource + 'static>(
+        source: S,
+        project: usize,
+        song: usize,
+    ) -> Result<Self, PlaybackError> {
+        let (audio, fst) = SongAudio::open_with_source(source, project, song)?;
+        Ok(Self::from_song_audio(audio, fst))
+    }
+
+    fn from_song_audio<S: SectorSource + 'static>(
+        audio: SongAudio,
+        fst: WordSwapSource<S>,
+    ) -> Self {
         let entry = audio.song().clone();
         let output_rate = entry.effective_sample_rate();
         let tracks = audio.logical_channels() as usize;
         let mut recorder = RecorderState::new(tracks, output_rate);
         recorder.set_song_length(entry.wamples);
-        Ok(Self::new(
+        Self::new(
             Box::new(SongWampleSource::new(audio, fst)),
             recorder,
             MixerState::new(24, output_rate),
-        ))
+        )
     }
 
     pub fn idle() -> Self {

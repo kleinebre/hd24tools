@@ -5,11 +5,18 @@ use crate::mount_speed::required_capture_bytes_per_second;
 use crate::pcm::encode_be_sample;
 use crate::recorder::{InputRoutingPreset, RecorderState, ScrubDirection, TransportState};
 use crate::sector::SECTOR_SIZE;
-use crate::tests::support::{CountingSource, allocation, song, superblock};
-use crate::{EqBand, MixerState};
-use std::path::PathBuf;
+use crate::tests::support::{
+    CountingSource, TempImage, allocation, create_test_image, song, superblock,
+};
+use crate::{EqBand, MixerState, OpenMode};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+
+fn smart_image(wamples: u32) -> TempImage {
+    let image = TempImage::new("playback");
+    create_test_image(image.path(), &[("Playback", 44_100, 2)], wamples);
+    image
+}
 
 struct FakeWampleSource {
     samples: Vec<i32>,
@@ -712,9 +719,9 @@ fn loops_within_selected_bounds() {
 
 #[test]
 fn opens_a_song_from_a_smart_image() {
-    let image = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../images/longliverec.h24");
+    let image = smart_image(64);
 
-    let renderer = PlaybackRenderer::open(&image, 1, 1).unwrap();
+    let renderer = PlaybackRenderer::open(image.path(), 1, 1).unwrap();
 
     assert_eq!(renderer.output_rate(), 44_100);
     assert_eq!(renderer.track_count(), 2);
@@ -723,8 +730,8 @@ fn opens_a_song_from_a_smart_image() {
 
 #[test]
 fn renders_a_full_real_image_buffer() {
-    let image = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../images/weekend.h24");
-    let mut renderer = PlaybackRenderer::open(&image, 1, 1).unwrap();
+    let image = smart_image(2048);
+    let mut renderer = PlaybackRenderer::open(image.path(), 1, 1).unwrap();
     let mut state = renderer.recorder();
     state.play();
     renderer.set_recorder_state(state);
@@ -737,13 +744,39 @@ fn renders_a_full_real_image_buffer() {
 }
 
 #[test]
-fn rejects_invalid_song_selections() {
-    let image = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../images/longliverec.h24");
+fn playback_from_forked_undo_stack_hears_overlay_edits() {
+    let image = smart_image(2048);
+    let mut stack = crate::open_undo_stack(image.path(), OpenMode::ReadWrite).unwrap();
+    stack
+        .push_new_undo_layer(image.path(), "Replace audio")
+        .unwrap();
+    let (audio, _source) = SongAudio::open(image.path(), 1, 1).unwrap();
+    let samples = vec![4_194_304; 256];
+    audio
+        .write_track_wamples(&mut stack, 0, 0, &samples)
+        .unwrap();
+    stack.sync().unwrap();
 
-    assert!(PlaybackRenderer::open(&image, 0, 1).is_err());
-    assert!(PlaybackRenderer::open(&image, 99, 1).is_err());
-    assert!(PlaybackRenderer::open(&image, 1, 0).is_err());
-    assert!(PlaybackRenderer::open(&image, 1, 99).is_err());
+    let fork = crate::fork_undo_stack(image.path(), OpenMode::ReadOnly, &mut stack).unwrap();
+    let mut renderer = PlaybackRenderer::open_with_source(fork, 1, 1).unwrap();
+    let mut state = renderer.recorder();
+    state.play();
+    renderer.set_recorder_state(state);
+    let mut output = vec![0.0; 128];
+
+    renderer.render(128, &mut output);
+
+    assert!(output.iter().any(|sample| sample.abs() > 0.1));
+}
+
+#[test]
+fn rejects_invalid_song_selections() {
+    let image = smart_image(64);
+
+    assert!(PlaybackRenderer::open(image.path(), 0, 1).is_err());
+    assert!(PlaybackRenderer::open(image.path(), 99, 1).is_err());
+    assert!(PlaybackRenderer::open(image.path(), 1, 0).is_err());
+    assert!(PlaybackRenderer::open(image.path(), 1, 99).is_err());
 }
 
 #[test]

@@ -40,7 +40,7 @@ impl TempImage {
 
 impl Drop for TempImage {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+        crate::tests::support::remove_image_files(&self.path);
     }
 }
 

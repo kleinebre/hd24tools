@@ -10,6 +10,7 @@ use crate::fst::{
     DriveUsageTable, FileAllocationTable, LOCATE_POINT_COUNT, LOCATE_PUNCH_IN, LOCATE_PUNCH_OUT,
     SONG_MAX_TRACKS, track_slip_limit,
 };
+use crate::tests::support::{create_test_image, remove_image_files};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -20,11 +21,13 @@ struct TempPath(PathBuf);
 impl TempPath {
     fn new(prefix: &str) -> Self {
         let id = COUNTER.fetch_add(1, Ordering::Relaxed);
-        Self(std::env::temp_dir().join(format!(
+        let path = std::env::temp_dir().join(format!(
             "hd24_rust_{prefix}_{}_{}.h24",
             std::process::id(),
             id
-        )))
+        ));
+        remove_image_files(&path);
+        Self(path)
     }
 
     fn path(&self) -> &Path {
@@ -34,7 +37,7 @@ impl TempPath {
 
 impl Drop for TempPath {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        remove_image_files(&self.0);
     }
 }
 
@@ -154,13 +157,8 @@ fn project_rename_rejects_invalid_indices() {
 
 #[test]
 fn renames_song_in_a_copied_fixture() {
-    let fixture =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../images/longliverec.h24");
-    if !fixture.exists() {
-        return;
-    }
     let path = TempPath::new("mutation_song_renamed");
-    std::fs::copy(&fixture, path.path()).unwrap();
+    create_test_image(path.path(), &[("Fixture", 48_000, 2)], 16);
 
     set_song_name(path.path(), 1, 1, "Renamed Song").unwrap();
 
@@ -249,13 +247,8 @@ fn sorting_a_project_with_fewer_than_two_songs_is_a_no_op() {
 
 #[test]
 fn toggles_song_write_protection_in_a_copied_fixture() {
-    let fixture =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../images/longliverec.h24");
-    if !fixture.exists() {
-        return;
-    }
     let path = TempPath::new("mutation_song_lock");
-    std::fs::copy(&fixture, path.path()).unwrap();
+    create_test_image(path.path(), &[("Fixture", 48_000, 2)], 16);
 
     let before = DriveCatalog::open(path.path(), OpenMode::ReadOnly).unwrap();
     let original = before.projects[0].songs[0].clone();
@@ -353,13 +346,8 @@ fn restamp_song_sample_rate_rejects_invalid_pairs_indices_and_read_only() {
 
 #[test]
 fn sets_song_locate_position_in_a_copied_fixture() {
-    let fixture =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../images/longliverec.h24");
-    if !fixture.exists() {
-        return;
-    }
     let path = TempPath::new("mutation_locate");
-    std::fs::copy(&fixture, path.path()).unwrap();
+    create_test_image(path.path(), &[("Fixture", 48_000, 2)], 16);
     let before = DriveCatalog::open(path.path(), OpenMode::ReadOnly).unwrap();
     let original = before.projects[0].songs[0].clone();
     let position = original.locate_point_wamples[LOCATE_PUNCH_IN] + original.sample_rate * 2;
@@ -380,13 +368,8 @@ fn sets_song_locate_position_in_a_copied_fixture() {
 
 #[test]
 fn sets_song_locate_point_name_and_position_in_a_copied_fixture() {
-    let fixture =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../images/longliverec.h24");
-    if !fixture.exists() {
-        return;
-    }
     let path = TempPath::new("mutation_locate_edit");
-    std::fs::copy(&fixture, path.path()).unwrap();
+    create_test_image(path.path(), &[("Fixture", 48_000, 2)], 16);
     let before = DriveCatalog::open(path.path(), OpenMode::ReadOnly).unwrap();
     let original = before.projects[0].songs[0].clone();
     let position = original.locate_point_wamples[LOCATE_PUNCH_IN] + original.sample_rate * 2;
@@ -406,13 +389,8 @@ fn sets_song_locate_point_name_and_position_in_a_copied_fixture() {
 
 #[test]
 fn set_locate_point_rejects_invalid_index_and_truncates_long_names() {
-    let fixture =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../images/longliverec.h24");
-    if !fixture.exists() {
-        return;
-    }
     let path = TempPath::new("mutation_locate_edit_limits");
-    std::fs::copy(&fixture, path.path()).unwrap();
+    create_test_image(path.path(), &[("Fixture", 48_000, 2)], 16);
     let before = DriveCatalog::open(path.path(), OpenMode::ReadOnly).unwrap();
     let position = before.projects[0].songs[0].locate_point_wamples[LOCATE_PUNCH_IN];
 
@@ -643,13 +621,9 @@ fn project_delete_rejects_invalid_indices_and_last_project() {
 
 #[test]
 fn project_delete_rejects_projects_that_still_have_songs() {
-    let fixture =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../images/longliverec.h24");
-    if !fixture.exists() {
-        return;
-    }
     let path = TempPath::new("mutation_delete_project_songs");
-    std::fs::copy(&fixture, path.path()).unwrap();
+    create_test_image(path.path(), &[("Fixture", 48_000, 2)], 16);
+    create_project(path.path(), "Second").unwrap();
     let catalog = DriveCatalog::open(path.path(), OpenMode::ReadOnly).unwrap();
     let index = catalog
         .projects
@@ -830,13 +804,8 @@ fn deletes_empty_song_and_shifts_remaining_songs() {
 
 #[test]
 fn song_delete_rejects_songs_that_still_have_audio() {
-    let fixture =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../images/longliverec.h24");
-    if !fixture.exists() {
-        return;
-    }
     let path = TempPath::new("mutation_delete_song_audio");
-    std::fs::copy(&fixture, path.path()).unwrap();
+    create_test_image(path.path(), &[("Fixture", 48_000, 2)], 16);
     let catalog = DriveCatalog::open(path.path(), OpenMode::ReadOnly).unwrap();
     let project_index = catalog
         .projects

@@ -132,9 +132,10 @@ pub use mutation::{
     find_orphan_clusters, find_orphan_clusters_on_source, open_recording_target,
     plan_all_free_recording_clusters, plan_recording_clusters, recover_orphan_clusters,
     recover_orphan_clusters_on_source, release_recording_clusters, set_last_project, set_last_song,
-    set_project_name, set_song_length, set_song_locate_point, set_song_locate_position,
-    set_song_name, set_song_sample_rate, set_song_track_slip, set_song_write_protected,
-    set_volume_name, sort_project_songs,
+    set_project_name, set_song_length, set_song_locate_point, set_song_locate_point_with_source,
+    set_song_locate_position, set_song_locate_position_with_source, set_song_name,
+    set_song_sample_rate, set_song_track_slip, set_song_write_protected, set_volume_name,
+    sort_project_songs,
 };
 pub use pcm::{
     PcmError, convert_be_to_be, convert_be_to_be_into, convert_be_to_le, convert_be_to_le_into,
@@ -162,7 +163,7 @@ pub use recording::{
 };
 pub use replace::{
     REPLACE_CROSSFADE_MS, ReplaceError, ReplaceRequest, crossfade_wamples,
-    replace_clipboard_on_source,
+    replace_clipboard_on_source, replace_clipboard_on_source_with_progress,
 };
 pub use reverse::{
     ReverseError, reverse_edit_range, reverse_edit_range_on_source, reverse_samples,
@@ -187,8 +188,9 @@ pub use transfer::{
     copy_to_pc_with_progress, format_timestamp, plan_copy, render_filename,
 };
 pub use undo::{
-    UndoStackSource, default_overlay_path, discard_overlay, flatten_to_base,
-    open_undo_sector_source, open_undo_stack, overlay_has_pending_changes,
+    UndoStackSource, default_overlay_path, default_undo_layer_path, discard_overlay,
+    flatten_to_base, fork_undo_stack, open_undo_sector_source, open_undo_stack,
+    overlay_has_pending_changes, reopen_undo_stack,
 };
 pub use wav::{WAV_HEADER_BYTES, WavError, WavPcm, WavWriter, read_pcm_wav, read_pcm_wav_file};
 

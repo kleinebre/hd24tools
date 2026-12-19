@@ -30,7 +30,7 @@ use crate::recording::LocateEdit;
 use crate::sector::{SECTOR_SIZE, SectorSource};
 use crate::{OpenMode, open_sector_source};
 
-type TrackedSource = WordSwapSource<DirtySectorSource<Box<dyn SectorSource>>>;
+type TrackedSource<S = Box<dyn SectorSource>> = WordSwapSource<DirtySectorSource<S>>;
 
 static RECORDING_RESERVATIONS: OnceLock<Mutex<BTreeSet<(PathBuf, u32)>>> = OnceLock::new();
 
@@ -96,6 +96,18 @@ fn mutate_with_commit<T>(
     operation: impl FnOnce(&mut TrackedSource) -> Result<T, SectorError>,
 ) -> Result<T, SectorError> {
     let source = open_sector_source(path, OpenMode::ReadWrite)?;
+    let mut tracked = WordSwapSource::new(DirtySectorSource::new(source));
+    let result = operation(&mut tracked)?;
+    let mut tracked = tracked.into_inner();
+    let dirty = std::mem::take(&mut tracked.dirty);
+    commit_sectors(&mut tracked, &dirty, false)?;
+    Ok(result)
+}
+
+fn mutate_source_with_commit<T, S: SectorSource>(
+    source: &mut S,
+    operation: impl FnOnce(&mut TrackedSource<&mut S>) -> Result<T, SectorError>,
+) -> Result<T, SectorError> {
     let mut tracked = WordSwapSource::new(DirtySectorSource::new(source));
     let result = operation(&mut tracked)?;
     let mut tracked = tracked.into_inner();
@@ -322,6 +334,18 @@ pub fn set_song_locate_position(
     })
 }
 
+pub fn set_song_locate_position_with_source<S: SectorSource>(
+    source: &mut S,
+    project_index: usize,
+    song_index: usize,
+    locate_index: usize,
+    wamples: u32,
+) -> Result<u32, SectorError> {
+    mutate_source_with_commit(source, |fst| {
+        set_song_locate_position_on_source(fst, project_index, song_index, locate_index, wamples)
+    })
+}
+
 pub(crate) fn set_song_locate_position_on_source(
     source: &mut impl SectorSource,
     project_index: usize,
@@ -353,6 +377,19 @@ pub fn set_song_locate_point(
     name: &str,
 ) -> Result<u32, SectorError> {
     mutate_with_commit(path, |fst| {
+        set_song_locate_point_on_source(fst, project_index, song_index, locate_index, wamples, name)
+    })
+}
+
+pub fn set_song_locate_point_with_source<S: SectorSource>(
+    source: &mut S,
+    project_index: usize,
+    song_index: usize,
+    locate_index: usize,
+    wamples: u32,
+    name: &str,
+) -> Result<u32, SectorError> {
+    mutate_source_with_commit(source, |fst| {
         set_song_locate_point_on_source(fst, project_index, song_index, locate_index, wamples, name)
     })
 }

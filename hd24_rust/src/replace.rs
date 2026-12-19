@@ -9,6 +9,7 @@ use crate::error::SectorError;
 use crate::fst::WordSwapSource;
 use crate::mutation::{locate_song, set_song_length_on_source};
 use crate::pcm_input::{InputError, PcmInput, read_pcm_input_file};
+use crate::progress::TransferProgress;
 use crate::sector::SectorSource;
 
 pub const REPLACE_CROSSFADE_MS: u64 = 10;
@@ -99,6 +100,19 @@ pub fn replace_clipboard_on_source<S: SectorSource>(
     source: &mut S,
     request: &ReplaceRequest,
 ) -> Result<usize, ReplaceError> {
+    replace_clipboard_on_source_with_progress(source, request, None::<fn(&TransferProgress)>)
+}
+
+/// Replace selected tracks and report completion after each track.
+pub fn replace_clipboard_on_source_with_progress<S, F>(
+    source: &mut S,
+    request: &ReplaceRequest,
+    mut on_progress: Option<F>,
+) -> Result<usize, ReplaceError>
+where
+    S: SectorSource,
+    F: FnMut(&TransferProgress),
+{
     if request.tracks.is_empty() {
         return Err(ReplaceError::NoSelectedTracks);
     }
@@ -166,6 +180,13 @@ pub fn replace_clipboard_on_source<S: SectorSource>(
         old_wamples,
         end_wample,
     };
+    let total = request.tracks.len() as u64;
+    if let Some(callback) = on_progress.as_mut() {
+        callback(&TransferProgress {
+            completed_bytes: 0,
+            total_bytes: total,
+        });
+    }
     for (index, track) in request.tracks.iter().enumerate() {
         let source_channel = index % channels;
         let samples = track_samples(&input, source_channel, chanmult, clip_wamples);
@@ -175,6 +196,12 @@ pub fn replace_clipboard_on_source<S: SectorSource>(
             samples
         };
         audio.write_track_wamples(fst.inner_mut(), *track, request.start_wample, &samples)?;
+        if let Some(callback) = on_progress.as_mut() {
+            callback(&TransferProgress {
+                completed_bytes: (index + 1) as u64,
+                total_bytes: total,
+            });
+        }
     }
 
     Ok(request.tracks.len())

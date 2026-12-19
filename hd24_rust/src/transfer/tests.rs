@@ -1,10 +1,12 @@
 use super::*;
 use crate::format::{
-    AUDIO_BLOCK_SECTORS, FormatParams, MIN_TOTAL_SECTORS, create_smart_hd24_image,
+    FormatParams, MIN_TOTAL_SECTORS, create_smart_hd24_image, finalize_metadata_block,
 };
-use crate::mutation::{create_song, set_song_length};
+use crate::fst::{AUDIO_BLOCKS_OFFSET, SONG_LENGTH_OFFSET};
+use crate::mutation::{create_song, locate_song};
+use crate::tests::support::{create_test_image, remove_image_files};
 use std::cell::RefCell;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -14,17 +16,19 @@ struct TempImage(PathBuf);
 impl TempImage {
     fn new() -> Self {
         let id = COUNTER.fetch_add(1, Ordering::Relaxed);
-        Self(std::env::temp_dir().join(format!(
+        let path = std::env::temp_dir().join(format!(
             "hd24_rust_transfer_{}_{}.h24",
             std::process::id(),
             id
-        )))
+        ));
+        remove_image_files(&path);
+        Self(path)
     }
 }
 
 impl Drop for TempImage {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        remove_image_files(&self.0);
     }
 }
 
@@ -51,14 +55,25 @@ impl Drop for TempOutput {
 
 fn fixture(songs: &[(&str, u32, u32)]) -> (TempImage, u32) {
     let image = TempImage::new();
-    let total_sectors = MIN_TOTAL_SECTORS + AUDIO_BLOCK_SECTORS * songs.len() as u32;
-    create_smart_hd24_image(image.0.as_path(), &FormatParams::new(total_sectors), false).unwrap();
-    let mut wamples = 0;
-    for (name, rate, tracks) in songs {
-        let song = create_song(image.0.as_path(), 1, name, *rate, *tracks).unwrap();
-        wamples = set_song_length(image.0.as_path(), 1, song, 16, true).unwrap();
-    }
+    let wamples = create_test_image(image.0.as_path(), songs, 16);
     (image, wamples)
+}
+
+fn set_unbounded_song_length(path: &std::path::Path) {
+    let mut source = WordSwapSource::new(open_sector_source(path, OpenMode::ReadWrite).unwrap());
+    let mut song = locate_song(&mut source, 1, 1).unwrap();
+    let unbounded = u32::MAX.to_be_bytes();
+    song.song_buffer[SONG_LENGTH_OFFSET..SONG_LENGTH_OFFSET + 4].copy_from_slice(&unbounded);
+    song.song_buffer[AUDIO_BLOCKS_OFFSET..AUDIO_BLOCKS_OFFSET + 4].copy_from_slice(&unbounded);
+    song.allocation_buffer[4..8].copy_from_slice(&unbounded);
+    finalize_metadata_block(&mut song.song_buffer, song.song_sector).unwrap();
+    finalize_metadata_block(&mut song.allocation_buffer, song.allocation_sector).unwrap();
+    source
+        .write_sectors(song.song_sector as u64, &song.song_buffer)
+        .unwrap();
+    source
+        .write_sectors(song.allocation_sector as u64, &song.allocation_buffer)
+        .unwrap();
 }
 
 fn test_options(output: &TempOutput) -> CopyOptions {
@@ -553,10 +568,8 @@ fn mixdown_does_not_require_track_selection() {
 
 #[test]
 fn does_not_read_beyond_allocated_sectors_for_unknown_song_length() {
-    let image = Path::new(env!("CARGO_MANIFEST_DIR")).join("../images/longliverec.h24");
-    if !image.exists() {
-        return;
-    }
+    let (image, _) = fixture(&[("Long Live", 44_100, 2)]);
+    set_unbounded_song_length(image.0.as_path());
     let output = TempOutput::new();
     let mut options = test_options(&output);
     options.project = 1;
@@ -565,7 +578,7 @@ fn does_not_read_beyond_allocated_sectors_for_unknown_song_length() {
     options.start_wample = Some(100);
     options.end_wample = Some(220_600);
 
-    let report = copy_to_pc(&image, &options, false).unwrap();
+    let report = copy_to_pc(image.0.as_path(), &options, false).unwrap();
 
     assert!(report.files.len() <= 1);
     for path in &report.files {
