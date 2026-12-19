@@ -118,6 +118,34 @@ fn imports_mono_wav_into_one_track_and_preserves_other_tracks() {
 }
 
 #[test]
+fn imports_short_wav_into_longer_song_without_shrinking() {
+    let image = empty_image();
+    create_song(image.path(), 1, "LongSong", 48_000, 2).unwrap();
+    let mut source =
+        WordSwapSource::new(open_sector_source(image.path(), OpenMode::ReadWrite).unwrap());
+    set_song_length_on_source(&mut source, 1, 1, 40, true).unwrap();
+    drop(source);
+
+    let mut pcm = Vec::new();
+    pcm.extend(le_i24(1));
+    pcm.extend(le_i24(2));
+    pcm.extend(le_i24(3));
+    let wav = pcm_wav(1, 24, 48_000, &pcm);
+
+    let length = import_wav_to_track(image.path(), options(&wav)).unwrap();
+
+    assert_eq!(length, 40);
+    let mut fst =
+        WordSwapSource::new(open_sector_source(image.path(), OpenMode::ReadOnly).unwrap());
+    let song = crate::mutation::locate_song(&mut fst, 1, 1).unwrap();
+    assert_eq!(song.song.wamples, 40);
+    assert_eq!(
+        read_track_samples(image.path(), 0, 5),
+        [0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0, 0, 0]
+    );
+}
+
+#[test]
 fn mixes_stereo_wav_to_mono_track() {
     let image = empty_image();
     create_song(image.path(), 1, "Mix", 48_000, 2).unwrap();

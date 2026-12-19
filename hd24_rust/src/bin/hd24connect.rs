@@ -4061,16 +4061,19 @@ fn set_to_hd24_action(track: u32, action: u32) {
 }
 
 fn choose_to_hd24_file() {
-    let mut chooser = dialog::NativeFileChooser::new(dialog::NativeFileChooserType::BrowseFile);
+    let mut chooser =
+        dialog::NativeFileChooser::new(dialog::NativeFileChooserType::BrowseMultiFile);
     chooser.set_filter("*.wav");
     if let Some(dir) = settings::last_dir("to_hd24_wav") {
         let _ = chooser.set_directory(&dir);
     }
     match chooser.try_show() {
         Ok(dialog::NativeFileChooserAction::Success) => {
-            let path = chooser.filename();
-            settings::remember_path_dir("to_hd24_wav", &path);
-            insert_to_hd24_file(&path);
+            let paths = chooser.filenames();
+            if let Some(path) = paths.first() {
+                settings::remember_path_dir("to_hd24_wav", path);
+            }
+            insert_to_hd24_files(&paths);
         }
         Ok(_) => {}
         Err(error) => set_output(
@@ -4080,15 +4083,21 @@ fn choose_to_hd24_file() {
     }
 }
 
-fn insert_to_hd24_file(path: &Path) {
-    if path.as_os_str().is_empty() {
-        return;
+fn insert_to_hd24_files(paths: &[PathBuf]) {
+    let mut inserted = 0;
+    for path in paths.iter().filter(|path| !path.as_os_str().is_empty()) {
+        let Some(track) = (1..=MAX_TRACKS).find(|track| to_hd24_file(*track as u32).is_empty())
+        else {
+            set_output(
+                "status_message",
+                &format!("Added {inserted} file(s); all {MAX_TRACKS} Copy to HD24 tracks are full"),
+            );
+            return;
+        };
+        set_to_hd24_file(track as u32, path);
+        inserted += 1;
     }
-    let Some(track) = (1..=MAX_TRACKS).find(|track| to_hd24_file(*track as u32).is_empty()) else {
-        set_output("status_message", "All 24 Copy to HD24 tracks are full");
-        return;
-    };
-    set_to_hd24_file(track as u32, path);
+    set_output("status_message", &format!("Added {inserted} file(s)"));
 }
 
 fn clear_to_hd24_files() {

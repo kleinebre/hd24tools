@@ -348,6 +348,9 @@ fn estimated_import_bytes(options: &ImportListOptions, max_wamples: u32) -> u64 
 }
 
 /// Import one WAV or AIFF file into a single track.
+///
+/// A source shorter than the existing song leaves the song length unchanged;
+/// a longer source lengthens the song with silenced clusters.
 pub fn import_wav_to_track(
     path: impl AsRef<Path>,
     options: ImportWavOptions,
@@ -410,7 +413,7 @@ fn import_pcm_input_on_source<S: SectorSource>(
     )?;
     let mono = mono_samples(input, options.source_channel)?;
     let (samples, required) = pad_to_wamples(mono, chanmult)?;
-    write_samples(source, options, &samples, required)
+    write_samples(source, options, &samples, required, song.song.wamples)
 }
 
 pub fn erase_track(
@@ -709,14 +712,19 @@ fn write_samples<S: SectorSource>(
     options: &ImportWavOptions,
     samples: &[i32],
     required: u32,
+    current_wamples: u32,
 ) -> Result<u32, ImportError> {
-    let actual = set_song_length_on_source(
-        source,
-        options.project_index,
-        options.song_index,
-        required,
-        true,
-    )?;
+    let actual = if required > current_wamples {
+        set_song_length_on_source(
+            source,
+            options.project_index,
+            options.song_index,
+            required,
+            true,
+        )?
+    } else {
+        current_wamples
+    };
     let updated: WritableSong = locate_song(source, options.project_index, options.song_index)?;
     let audio = SongAudio::new(
         updated.superblock,

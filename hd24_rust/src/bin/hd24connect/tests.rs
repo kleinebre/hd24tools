@@ -1705,12 +1705,47 @@ fn copy_to_hd24_entries_keep_action_rows_without_files() {
 }
 
 #[test]
+fn copy_to_hd24_load_chooser_selects_multiple_files() {
+    let source = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/bin/hd24connect.rs"),
+    )
+    .unwrap();
+    let body = function_body(&source, "fn choose_to_hd24_file()");
+    assert!(body.contains("NativeFileChooserType::BrowseMultiFile"));
+    assert!(body.contains("chooser.filenames()"));
+    assert!(body.contains("insert_to_hd24_files"));
+}
+
+#[test]
+fn copy_to_hd24_load_inserts_all_chosen_files() {
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        let _win = build_window(&DriveCatalog::empty());
+        let paths: Vec<PathBuf> = (1..=5)
+            .map(|number| PathBuf::from(format!("/tmp/track_{number}.wav")))
+            .collect();
+
+        insert_to_hd24_files(&paths);
+
+        for (index, path) in paths.iter().enumerate() {
+            let widget =
+                app::widget_from_id::<output::Output>(&to_hd24_file_id(index as u32 + 1)).unwrap();
+            assert_eq!(widget.value(), path.to_string_lossy());
+        }
+        let unused = app::widget_from_id::<output::Output>(&to_hd24_file_id(6)).unwrap();
+        assert_eq!(unused.value(), "");
+    });
+}
+
+#[test]
 fn copy_to_hd24_track_list_controls_move_and_clear() {
     on_gui_thread(|| {
         let _app = app::App::default();
         let _win = build_window(&DriveCatalog::empty());
-        insert_to_hd24_file(Path::new("/tmp/first.wav"));
-        insert_to_hd24_file(Path::new("/tmp/second.wav"));
+        insert_to_hd24_files(&[
+            PathBuf::from("/tmp/first.wav"),
+            PathBuf::from("/tmp/second.wav"),
+        ]);
         apply_command(Command::ToHd24Action(1, 0));
         apply_command(Command::ToHd24Action(2, 9));
 
@@ -1753,6 +1788,7 @@ fn copy_to_hd24_transfer_imports_and_erases() {
         let total_sectors = MIN_TOTAL_SECTORS + AUDIO_BLOCK_SECTORS * 3;
         create_smart_hd24_image(image.path(), &FormatParams::new(total_sectors), false).unwrap();
         create_song(image.path(), 1, "Import", 48_000, 24).unwrap();
+        set_song_length(image.path(), 1, 1, 40, true).unwrap();
         let catalog = DriveCatalog::open(image.path(), OpenMode::ReadWrite).unwrap();
         let mut win = build_window(&catalog);
         win.show();
