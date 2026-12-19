@@ -8,9 +8,9 @@ use hd24_rust::format::{
 use hd24_rust::{
     BitTable, CaptureSink, CopyFormat, ImportWarning, LOCATE_EDIT_IN, LOCATE_EDIT_OUT,
     LOCATE_LOOP_END, LOCATE_LOOP_START, LOCATE_POINT_COUNT, LOCATE_PUNCH_IN, LOCATE_PUNCH_OUT,
-    SECTOR_SIZE, SectorSource, Superblock, WavWriter, WordSwapSource, decode_be_sample,
-    encode_le_sample, open_sector_source, required_capture_bytes_per_second, sample_bytes,
-    set_song_locate_position,
+    SECTOR_SIZE, SampleFormat, SectorSource, Superblock, WavWriter, WordSwapSource,
+    decode_be_sample, encode_le_sample, open_sector_source, required_capture_bytes_per_second,
+    sample_bytes, set_song_locate_position,
 };
 use std::fs::File;
 use std::panic::{self, AssertUnwindSafe};
@@ -7150,6 +7150,7 @@ fn menu_matches_cpp_labels_and_flags() {
             "Set Edit &Start",
             "Set Edit &End",
             "&Copy",
+            "&Copy Mix",
             "&Replace",
             "&Undo",
             "&Redo",
@@ -7169,6 +7170,7 @@ fn menu_matches_cpp_labels_and_flags() {
                 "Set Edit &Start",
                 "Set Edit &End",
                 "&Copy",
+                "&Copy Mix",
                 "&Replace",
                 "&Undo",
                 "&Redo",
@@ -7341,6 +7343,7 @@ fn menu_paths_map_to_cpp_actions() {
         ("&Edit/Set Edit &Start", MenuAction::SetEditStart),
         ("&Edit/Set Edit &End", MenuAction::SetEditEnd),
         ("&Edit/&Copy", MenuAction::CopyEditRange),
+        ("&Edit/&Copy Mix", MenuAction::CopyMixEditRange),
         ("&Edit/&Replace", MenuAction::ReplaceClipboard),
         ("&Effects/&Reverse audio", MenuAction::ReverseEditRange),
         ("&Effects/&Fade in", MenuAction::FadeInEditRange),
@@ -7441,6 +7444,41 @@ fn replace_enabled_requires_clipboard_and_channel_multiple() {
     assert!(!replace_available(Some(&clipboard), 3));
     assert!(replace_available(Some(&clipboard), 2));
     assert!(replace_available(Some(&clipboard), 4));
+}
+
+#[test]
+fn track_selection_refreshes_replace_menu() {
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        let _window = build_window(&DriveCatalog::empty());
+        let _restore = RecorderRestoreGuard::new(recorder::state());
+        let previous_clipboard = clipboard_state().clone();
+        recorder::apply_state(hd24_rust::RecorderState::new(MAX_TRACKS, 48_000));
+        set_clipboard(Clipboard {
+            path: PathBuf::from("clipboard.wav"),
+            channels: 2,
+        });
+        refresh_edit_menu();
+
+        let menu = app::widget_from_id::<menu::MenuBar>("main_menu_bar").unwrap();
+        let before = menu.find_item("&Edit/&Replace").unwrap();
+        assert!(
+            !before.active(),
+            "precondition: Replace disabled without selection"
+        );
+
+        apply_command(Command::Recorder(RecorderCommand::TrackSelectToggle(1)));
+        apply_command(Command::Recorder(RecorderCommand::TrackSelectToggle(2)));
+
+        assert_eq!(selected_track_indices(), vec![0, 1]);
+        let after = menu.find_item("&Edit/&Replace").unwrap();
+        assert!(
+            after.active(),
+            "Replace should follow track selection changes"
+        );
+
+        *clipboard_state() = previous_clipboard;
+    });
 }
 
 #[test]
@@ -10599,8 +10637,16 @@ fn edit_menu_shortcuts_map_to_actions() {
         Some(MenuAction::CopyEditRange)
     );
     assert_eq!(
+        menu_shortcut_action(enums::Shortcut::Ctrl | enums::Shortcut::Shift | 'c'),
+        Some(MenuAction::CopyMixEditRange)
+    );
+    assert_eq!(
         menu_path_for_action(MenuAction::CopyEditRange),
         Some("&Edit/&Copy")
+    );
+    assert_eq!(
+        menu_path_for_action(MenuAction::CopyMixEditRange),
+        Some("&Edit/&Copy Mix")
     );
 }
 
@@ -10617,8 +10663,10 @@ fn copy_region_uses_the_song_info_progress_bar() {
     assert!(copy.contains("lcd_restore_song_info"));
     assert!(copy.contains("copy_region_to_clipboard"));
     assert!(copy.contains("No tracks selected for Copy"));
-    assert!(copy.contains("Copy of data is too long"));
+    assert!(copy.contains("show_copy_error(error)"));
     assert!(!copy.contains("require_write_mode"));
+    let error = function_body(&source, "fn show_copy_error(");
+    assert!(error.contains("Copy of data is too long"));
 }
 
 #[test]
@@ -10651,6 +10699,101 @@ fn copy_menu_writes_a_multitrack_clipboard_wav() {
         assert_eq!(wav.bits_per_sample, 24);
         assert_eq!(wav.samples.len(), 8 * 3);
         let _ = std::fs::remove_file(path);
+        *clipboard_state() = previous_clipboard;
+    });
+}
+
+#[test]
+fn copy_mix_menu_writes_a_stereo_float_clipboard_wav() {
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        let image = gui_test_image("copy_mix_clipboard");
+        set_song_locate_position(image.path(), 1, 1, LOCATE_EDIT_IN, 2).unwrap();
+        set_song_locate_position(image.path(), 1, 1, LOCATE_EDIT_OUT, 10).unwrap();
+        let catalog = DriveCatalog::open(image.path(), OpenMode::ReadOnly).unwrap();
+        let _window = build_window(&catalog);
+        let _restore = RecorderRestoreGuard::new(recorder::state());
+        let previous_clipboard = clipboard_state().clone();
+        let previous_mixer = mixer::state();
+        let mut mixer_state = previous_mixer.clone();
+        mixer_state.set_bypass(false).unwrap();
+        for channel in &mut mixer_state.channels {
+            channel.mute = false;
+            channel.solo = false;
+        }
+        mixer::set_state(mixer_state);
+        apply_command(Command::SelectProject(1));
+        apply_command(Command::SelectSong(1));
+
+        let mut state = recorder::state();
+        state.toggle_track_selected(0).unwrap();
+        state.toggle_track_selected(2).unwrap();
+        recorder::replace_state_without_refresh(state);
+
+        apply_menu_action(MenuAction::CopyMixEditRange);
+
+        let path = hd24_rust::clipboard_path();
+        assert!(path.is_file(), "Copy Mix did not write a clipboard WAV");
+        let wav = hd24_rust::read_pcm_wav_file(&path).unwrap();
+        assert_eq!(wav.channels, 2);
+        assert_eq!(wav.sample_rate, 48_000);
+        assert_eq!(wav.bits_per_sample, 32);
+        assert_eq!(wav.format, SampleFormat::Float);
+        assert_eq!(wav.samples.len(), 8 * 2);
+        let entry = clipboard_state().clone().expect("clipboard state missing");
+        assert_eq!(entry.channels, 2);
+        assert_eq!(entry.path, path);
+        let state_after_copy = mixer::state();
+        assert!(!state_after_copy.bypass);
+        assert!(
+            state_after_copy
+                .channels
+                .iter()
+                .all(|channel| !channel.mute)
+        );
+        assert_eq!(selected_track_indices(), vec![0, 2]);
+
+        let _ = std::fs::remove_file(path);
+        *clipboard_state() = previous_clipboard;
+        mixer::set_state(previous_mixer);
+    });
+}
+
+#[test]
+fn copy_mix_enables_replace_menu_for_two_selected_tracks() {
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        let image = gui_test_image("copy_mix_enables_replace_menu");
+        set_song_locate_position(image.path(), 1, 1, LOCATE_EDIT_IN, 2).unwrap();
+        set_song_locate_position(image.path(), 1, 1, LOCATE_EDIT_OUT, 10).unwrap();
+        let catalog = DriveCatalog::open(image.path(), OpenMode::ReadOnly).unwrap();
+        let _window = build_window(&catalog);
+        let _restore = RecorderRestoreGuard::new(recorder::state());
+        let previous_clipboard = clipboard_state().clone();
+        *clipboard_state() = None;
+        let _ = std::fs::remove_file(hd24_rust::clipboard_path());
+
+        apply_command(Command::SelectProject(1));
+        apply_command(Command::SelectSong(1));
+        let mut state = recorder::state();
+        state.toggle_track_selected(0).unwrap();
+        state.toggle_track_selected(1).unwrap();
+        recorder::replace_state_without_refresh(state);
+        refresh_edit_menu();
+
+        let menu = app::widget_from_id::<menu::MenuBar>("main_menu_bar").unwrap();
+        let before = menu.find_item("&Edit/&Replace").unwrap();
+        assert!(
+            !before.active(),
+            "precondition: Replace disabled without clipboard"
+        );
+
+        apply_menu_action(MenuAction::CopyMixEditRange);
+
+        let after = menu.find_item("&Edit/&Replace").unwrap();
+        assert!(after.active(), "Replace should be enabled after Copy Mix");
+
+        let _ = std::fs::remove_file(hd24_rust::clipboard_path());
         *clipboard_state() = previous_clipboard;
     });
 }

@@ -1,14 +1,16 @@
-//! Clipboard storage for region Copy/Replace operations.
+//! Clipboard storage for region Copy/Copy Mix/Replace operations.
 //!
-//! Copy writes one multitrack 24-bit PCM WAV file into a temporary directory.
-//! The file is staged under a unique name and renamed into place so a failed
-//! copy never leaves a half-written clipboard.
+//! Copy writes one multitrack 24-bit PCM WAV file, while Copy Mix writes one
+//! stereo 32-bit float WAV file, into a temporary directory. The file is staged
+//! under a unique name and renamed into place so a failed copy never leaves a
+//! half-written clipboard.
 
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::MixerState;
 use crate::progress::TransferProgress;
 use crate::reverse::{ReverseError, validated_range};
 use crate::transfer::{
@@ -24,6 +26,7 @@ pub const MAX_CLIPBOARD_BYTES: u64 = 1024 * 1024 * 1024;
 
 const WAV_HEADER_BYTES: u64 = 44;
 const BYTES_PER_SAMPLE: u64 = 3;
+const MIX_BYTES_PER_SAMPLE: u64 = 4;
 const HIGH_RATE_THRESHOLD: u32 = 88_200;
 
 /// A completed clipboard entry.
@@ -163,31 +166,38 @@ pub fn exceeds_size_limit(bytes: u64) -> bool {
     bytes > MAX_CLIPBOARD_BYTES
 }
 
+#[derive(Clone, Copy)]
+enum ClipboardSource<'a> {
+    Tracks,
+    Mix(&'a MixerState),
+}
+
 /// Copy one edit range of selected tracks into a single clipboard WAV.
 pub fn copy_region_to_clipboard(
     request: &CopyRequest,
     progress: Option<&dyn Fn(&TransferProgress)>,
 ) -> Result<Clipboard, ClipboardError> {
-    let selected = request.tracks.iter().filter(|&&value| value).count();
-    if selected == 0 {
-        return Err(ClipboardError::NoSelectedTracks);
-    }
-    let channels = u16::try_from(selected).unwrap_or(u16::MAX);
-    let (start, end) = validated_range(
-        request.start_wample,
-        request.end_wample,
-        request.song_wamples,
-    )
-    .map_err(map_range_error)?;
-    let multiplier = sample_multiplier(request.sample_rate);
-    let estimated = estimated_bytes(end - start, multiplier, channels, BYTES_PER_SAMPLE);
-    if exceeds_size_limit(estimated) {
-        return Err(ClipboardError::TooLong);
-    }
+    copy_to_clipboard(request, ClipboardSource::Tracks, progress)
+}
 
+/// Copy one edit range as a stereo mix with unselected tracks muted.
+pub fn copy_mix_to_clipboard(
+    request: &CopyRequest,
+    mixer: &MixerState,
+    progress: Option<&dyn Fn(&TransferProgress)>,
+) -> Result<Clipboard, ClipboardError> {
+    copy_to_clipboard(request, ClipboardSource::Mix(mixer), progress)
+}
+
+fn copy_to_clipboard(
+    request: &CopyRequest,
+    source: ClipboardSource<'_>,
+    progress: Option<&dyn Fn(&TransferProgress)>,
+) -> Result<Clipboard, ClipboardError> {
+    let (start, end, channels) = clipboard_layout(request, source)?;
     let target = request.output_dir.join(CLIPBOARD_FILENAME);
     clear_clipboard_at(&request.output_dir)?;
-    let options = staging_options(request, start, end);
+    let options = staging_options(request, source, start, end);
     let plan = plan_copy(&request.image, &options)?;
     if plan.len() != 1 {
         return Err(ClipboardError::UnexpectedFileCount(plan.len()));
@@ -205,6 +215,35 @@ pub fn copy_region_to_clipboard(
     })
 }
 
+fn clipboard_layout(
+    request: &CopyRequest,
+    source: ClipboardSource<'_>,
+) -> Result<(u32, u32, u16), ClipboardError> {
+    let selected = request.tracks.iter().filter(|&&value| value).count();
+    if selected == 0 {
+        return Err(ClipboardError::NoSelectedTracks);
+    }
+    let (start, end) = validated_range(
+        request.start_wample,
+        request.end_wample,
+        request.song_wamples,
+    )
+    .map_err(map_range_error)?;
+    let (channels, bytes_per_sample) = match source {
+        ClipboardSource::Tracks => (
+            u16::try_from(selected).unwrap_or(u16::MAX),
+            BYTES_PER_SAMPLE,
+        ),
+        ClipboardSource::Mix(_) => (2, MIX_BYTES_PER_SAMPLE),
+    };
+    let multiplier = sample_multiplier(request.sample_rate);
+    let estimated = estimated_bytes(end - start, multiplier, channels, bytes_per_sample);
+    if exceeds_size_limit(estimated) {
+        return Err(ClipboardError::TooLong);
+    }
+    Ok((start, end, channels))
+}
+
 fn map_range_error(error: ReverseError) -> ClipboardError {
     match error {
         ReverseError::InvalidRange(reason) => ClipboardError::InvalidRange(reason),
@@ -212,20 +251,41 @@ fn map_range_error(error: ReverseError) -> ClipboardError {
     }
 }
 
-fn staging_options(request: &CopyRequest, start: u32, end: u32) -> CopyOptions {
-    CopyOptions {
+fn staging_options(
+    request: &CopyRequest,
+    source: ClipboardSource<'_>,
+    start: u32,
+    end: u32,
+) -> CopyOptions {
+    let mut options = CopyOptions {
         project: request.project,
         song: Some(request.song),
         tracks: request.tracks.clone(),
         output_dir: request.output_dir.clone(),
-        format: CopyFormat::Wav24Multi,
+        format: CopyFormat::Wav24,
         start_wample: Some(start),
         end_wample: Some(end),
         autosplit: false,
         filename_format: staging_stem(),
         timestamp: Some(String::new()),
         ..CopyOptions::default()
+    };
+    match source {
+        ClipboardSource::Tracks => options.format = CopyFormat::Wav24Multi,
+        ClipboardSource::Mix(mixer) => {
+            options.mix_left = true;
+            options.mixer = Some(mute_unselected_tracks(mixer, &request.tracks));
+        }
     }
+    options
+}
+
+fn mute_unselected_tracks(mixer: &MixerState, tracks: &[bool]) -> MixerState {
+    let mut muted = mixer.clone();
+    for (index, channel) in muted.channels.iter_mut().enumerate() {
+        channel.mute = !tracks.get(index).copied().unwrap_or(false);
+    }
+    muted
 }
 
 fn staging_stem() -> String {

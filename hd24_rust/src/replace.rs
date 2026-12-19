@@ -15,6 +15,7 @@ use crate::sector::SectorSource;
 pub const REPLACE_CROSSFADE_MS: u64 = 10;
 
 const I24_MAX: i32 = 8_388_607;
+const PROGRESS_CHUNK_SAMPLES: usize = 4096;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplaceRequest {
@@ -180,13 +181,15 @@ where
         old_wamples,
         end_wample,
     };
-    let total = request.tracks.len() as u64;
-    if let Some(callback) = on_progress.as_mut() {
-        callback(&TransferProgress {
-            completed_bytes: 0,
-            total_bytes: total,
-        });
-    }
+    let samples_per_track = (clip_wamples as usize).saturating_mul(chanmult as usize);
+    let total =
+        u64::try_from(samples_per_track.saturating_mul(request.tracks.len())).unwrap_or(u64::MAX);
+    let mut reporter = ProgressReporter {
+        completed: 0,
+        total,
+        callback: on_progress.as_mut(),
+    };
+    reporter.report();
     for (index, track) in request.tracks.iter().enumerate() {
         let source_channel = index % channels;
         let samples = track_samples(&input, source_channel, chanmult, clip_wamples);
@@ -195,16 +198,73 @@ where
         } else {
             samples
         };
-        audio.write_track_wamples(fst.inner_mut(), *track, request.start_wample, &samples)?;
-        if let Some(callback) = on_progress.as_mut() {
+        write_track_samples_with_progress(
+            &audio,
+            &mut fst,
+            *track,
+            request.start_wample,
+            &samples,
+            chanmult,
+            &mut reporter,
+        )?;
+    }
+
+    Ok(request.tracks.len())
+}
+
+struct ProgressReporter<'a, F> {
+    completed: u64,
+    total: u64,
+    callback: Option<&'a mut F>,
+}
+
+impl<F: FnMut(&TransferProgress)> ProgressReporter<'_, F> {
+    fn report(&mut self) {
+        if let Some(callback) = self.callback.as_mut() {
             callback(&TransferProgress {
-                completed_bytes: (index + 1) as u64,
-                total_bytes: total,
+                completed_bytes: self.completed,
+                total_bytes: self.total,
             });
         }
     }
 
-    Ok(request.tracks.len())
+    fn add_samples(&mut self, samples: usize) {
+        self.completed = self.completed.saturating_add(samples as u64);
+        self.report();
+    }
+}
+
+fn write_track_samples_with_progress<S, F>(
+    audio: &SongAudio,
+    fst: &mut WordSwapSource<S>,
+    track: u32,
+    start_wample: u32,
+    samples: &[i32],
+    chanmult: u32,
+    reporter: &mut ProgressReporter<'_, F>,
+) -> Result<(), ReplaceError>
+where
+    S: SectorSource,
+    F: FnMut(&TransferProgress),
+{
+    let width = usize::try_from(chanmult.max(1)).unwrap_or(usize::MAX);
+    let chunk_samples = (PROGRESS_CHUNK_SAMPLES / width).max(1) * width;
+    let mut offset = 0;
+    loop {
+        if offset >= samples.len() {
+            return Ok(());
+        }
+        let take = (samples.len() - offset).min(chunk_samples);
+        let chunk = &samples[offset..offset + take];
+        let wample_offset =
+            u32::try_from(offset / width).map_err(|_| ReplaceError::LengthOverflow)?;
+        let chunk_start = start_wample
+            .checked_add(wample_offset)
+            .ok_or(ReplaceError::LengthOverflow)?;
+        audio.write_track_wamples(fst.inner_mut(), track, chunk_start, chunk)?;
+        offset += take;
+        reporter.add_samples(take);
+    }
 }
 
 fn read_clipboard(path: &std::path::Path, channels: u16) -> Result<PcmInput, ReplaceError> {

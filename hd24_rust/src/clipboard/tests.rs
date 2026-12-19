@@ -1,12 +1,17 @@
 use super::*;
+use crate::audio::SongAudio;
 use crate::format::{
     AUDIO_BLOCK_SECTORS, FormatParams, MIN_TOTAL_SECTORS, create_smart_hd24_image,
 };
-use crate::fst::{LOCATE_EDIT_IN, LOCATE_EDIT_OUT};
+use crate::fst::{
+    DriveInfo, LOCATE_EDIT_IN, LOCATE_EDIT_OUT, ProjectInfo, SongEntry, Superblock, WordSwapSource,
+};
 use crate::mutation::{create_song, set_song_length, set_song_locate_position};
 use crate::read_pcm_wav_file;
+use crate::sector::SectorSource;
+use crate::{OpenMode, SampleFormat, open_sector_source};
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -72,6 +77,35 @@ fn request(image: &TempImage, output: &TempOutput, start: u32, end: u32) -> Copy
         sample_rate: 48_000,
         output_dir: output.0.clone(),
     }
+}
+
+type Source = WordSwapSource<Box<dyn SectorSource>>;
+
+fn open_source(path: &Path, mode: OpenMode) -> Source {
+    WordSwapSource::new(open_sector_source(path, mode).unwrap())
+}
+
+fn write_samples(path: &Path, track: u32, values: &[i32]) {
+    let mut source = open_source(path, OpenMode::ReadWrite);
+    let superblock = Superblock::read(&mut source).unwrap();
+    let drive = DriveInfo::read(&mut source).unwrap();
+    let project_sector = drive
+        .project_sectors(superblock.max_projects)
+        .next()
+        .unwrap();
+    let project = ProjectInfo::read(&mut source, project_sector).unwrap();
+    let song_sector = project
+        .song_sectors(superblock.max_songs_per_project)
+        .next()
+        .unwrap();
+    let song = SongEntry::read(&mut source, song_sector).unwrap();
+    let allocation = superblock
+        .read_file_allocation(&mut source, song_sector)
+        .unwrap();
+    let audio = SongAudio::new(superblock, song, allocation).unwrap();
+    audio
+        .write_track_wamples(source.inner_mut(), track, 0, values)
+        .unwrap();
 }
 
 #[test]
@@ -210,6 +244,89 @@ fn copy_region_replaces_a_stale_clipboard_wav() {
 
     assert_eq!(clipboard.channels, 3);
     assert_eq!(read_pcm_wav_file(&clipboard.path).unwrap().channels, 3);
+}
+
+#[test]
+fn copy_mix_requires_selected_tracks() {
+    let (image, output) = (TempImage::new(), TempOutput::new());
+    let mut options = request(&image, &output, 0, 16);
+    options.tracks = vec![false; 3];
+    let mixer = MixerState::new(3, 48_000);
+
+    assert!(matches!(
+        copy_mix_to_clipboard(&options, &mixer, None),
+        Err(ClipboardError::NoSelectedTracks)
+    ));
+}
+
+#[test]
+fn copy_mix_rejects_invalid_edit_ranges() {
+    let (image, output) = (TempImage::new(), TempOutput::new());
+    let options = request(&image, &output, 8, 8);
+    let mixer = MixerState::new(3, 48_000);
+
+    assert!(matches!(
+        copy_mix_to_clipboard(&options, &mixer, None),
+        Err(ClipboardError::InvalidRange(_))
+    ));
+}
+
+#[test]
+fn copy_mix_prechecks_the_size_before_transfer() {
+    let (image, _wamples) = fixture();
+    let output = TempOutput::new();
+    let mut options = request(&image, &output, 0, u32::MAX);
+    options.song_wamples = u32::MAX;
+    let mixer = MixerState::new(3, 48_000);
+
+    assert!(matches!(
+        copy_mix_to_clipboard(&options, &mixer, None),
+        Err(ClipboardError::TooLong)
+    ));
+    assert!(!output.0.join(CLIPBOARD_FILENAME).exists());
+}
+
+#[test]
+fn mute_unselected_tracks_does_not_mutate_the_source_mixer() {
+    let original = MixerState::new(3, 48_000);
+    let copy = mute_unselected_tracks(&original, &[false, true, false]);
+
+    assert!(!original.channels[0].mute);
+    assert!(copy.channels[0].mute);
+    assert!(!copy.channels[1].mute);
+    assert!(copy.channels[2].mute);
+}
+
+#[test]
+fn copy_mix_writes_stereo_float_with_unselected_tracks_muted() {
+    let (image, wamples) = fixture();
+    let output = TempOutput::new();
+    write_samples(image.0.as_path(), 0, &[0x60_0000; 4]);
+    write_samples(image.0.as_path(), 1, &[0x10_0000; 4]);
+    write_samples(image.0.as_path(), 2, &[-0x60_0000; 4]);
+    let mut options = request(&image, &output, 0, 4);
+    options.song_wamples = wamples;
+    options.tracks = vec![false, true, false];
+    let mut mixer = MixerState::new(3, 48_000);
+    mixer.set_bypass(false).unwrap();
+
+    let clipboard = copy_mix_to_clipboard(&options, &mixer, None).unwrap();
+
+    assert_eq!(clipboard.channels, 2);
+    let wav = read_pcm_wav_file(&clipboard.path).unwrap();
+    assert_eq!(wav.channels, 2);
+    assert_eq!(wav.sample_rate, 48_000);
+    assert_eq!(wav.bits_per_sample, 32);
+    assert_eq!(wav.format, SampleFormat::Float);
+    assert_eq!(wav.samples.len(), 4 * 2);
+    let expected = 1_048_576.0_f64 * 0.5 * 8_388_607.0 / 8_388_608.0;
+    for sample in wav.samples {
+        assert!(
+            (f64::from(sample) - expected).abs() < 5_000.0,
+            "unselected track leaked into mix: {sample}"
+        );
+    }
+    assert!(!mixer.channels[0].mute, "source mixer state was changed");
 }
 
 fn clipboard_path_for(output: &TempOutput) -> PathBuf {

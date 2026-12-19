@@ -389,6 +389,32 @@ fn replace_reports_progress_per_track() {
     assert_eq!(progress, vec![0, 50, 100]);
 }
 
+#[test]
+fn replace_reports_progress_while_writing_one_track() {
+    let image = fixture(2, 16);
+    let clipboard = TempPath::new("single_progress.wav");
+    let samples: Vec<i32> = (0..20_000).map(|value| (value % 1_000) - 500).collect();
+    pcm_clipboard(clipboard.path(), 2, 48_000, &samples);
+    let request = request(&image, &clipboard, &[0, 1], 0, 2, false);
+    let mut undo = open_undo_stack(image.path(), OpenMode::ReadWrite).unwrap();
+    let mut progress = Vec::new();
+
+    let written = replace_clipboard_on_source_with_progress(
+        &mut undo,
+        &request,
+        Some(|value: &TransferProgress| progress.push(value.percent())),
+    )
+    .unwrap();
+
+    assert_eq!(written, 2);
+    assert_eq!(progress.first(), Some(&0));
+    assert_eq!(progress.last(), Some(&100));
+    assert!(
+        progress.len() >= 5,
+        "expected progress during the write, got {progress:?}"
+    );
+}
+
 fn with_audio_read_only(image: &TempPath) -> (SongAudio, WordSwapSource<Box<dyn SectorSource>>) {
     let source = open_sector_source_plain(image.path(), OpenMode::ReadOnly).unwrap();
     let mut fst = WordSwapSource::new(source);

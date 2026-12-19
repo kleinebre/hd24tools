@@ -82,8 +82,8 @@ pub use catalog::{
 };
 pub use clipboard::{
     CLIPBOARD_DIR_NAME, CLIPBOARD_FILENAME, Clipboard, ClipboardError, CopyRequest,
-    MAX_CLIPBOARD_BYTES, clear_clipboard, clipboard_dir, clipboard_path, copy_region_to_clipboard,
-    estimated_bytes, exceeds_size_limit, sample_multiplier,
+    MAX_CLIPBOARD_BYTES, clear_clipboard, clipboard_dir, clipboard_path, copy_mix_to_clipboard,
+    copy_region_to_clipboard, estimated_bytes, exceeds_size_limit, sample_multiplier,
 };
 pub use error::SectorError;
 pub use fade::{

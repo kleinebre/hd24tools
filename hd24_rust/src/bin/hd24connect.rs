@@ -1973,6 +1973,12 @@ fn build_window(catalog: &DriveCatalog) -> window::Window {
     );
     add_menu_item_with_shortcut(
         &mut menu_bar,
+        "&Edit/&Copy Mix",
+        enums::Shortcut::Ctrl | enums::Shortcut::Shift | 'c',
+        menu::MenuFlag::Normal,
+    );
+    add_menu_item_with_shortcut(
+        &mut menu_bar,
         "&Edit/&Replace",
         enums::Shortcut::Ctrl | 'v',
         menu::MenuFlag::Normal | menu::MenuFlag::MenuDivider,
@@ -4808,31 +4814,8 @@ fn copy_edit_range_ui() {
         show_action_error("No tracks selected for Copy");
         return;
     }
-    let Some((catalog, project_index, song_index, song)) = selected_song("copy regions") else {
+    let Some(request) = clipboard_request(&tracks, "copy regions") else {
         return;
-    };
-    let Some(edit_in) = song.locate_point_wamples.get(LOCATE_EDIT_IN).copied() else {
-        show_action_error("No edit range set");
-        return;
-    };
-    let Some(edit_out) = song.locate_point_wamples.get(LOCATE_EDIT_OUT).copied() else {
-        show_action_error("No edit range set");
-        return;
-    };
-    if edit_in == 0 && edit_out == 0 {
-        show_action_error("No edit range set");
-        return;
-    }
-    let request = CopyRequest {
-        image: catalog.path.clone(),
-        project: project_index + 1,
-        song: song_index,
-        tracks: selected_track_flags(&tracks),
-        start_wample: edit_in,
-        end_wample: edit_out,
-        song_wamples: song.locate_point_wamples.last().copied().unwrap_or(0),
-        sample_rate: song.sample_rate,
-        output_dir: clipboard::clipboard_dir(),
     };
     fluid_setup::lcd_show_mount_progress("Copy Region(s)", 0);
     let progress = |value: &TransferProgress| {
@@ -4850,14 +4833,77 @@ fn copy_edit_range_ui() {
             );
             set_clipboard(entry);
         }
-        Err(ClipboardError::TooLong) => show_action_error("Copy of data is too long"),
-        Err(ClipboardError::InvalidRange(reason)) => {
-            show_action_error(&format!("Invalid edit range: {reason}"));
-        }
-        Err(error) => show_action_error(&format!("Copy failed: {error}")),
+        Err(error) => show_copy_error(error),
     }
     refresh_edit_menu();
     update_snapshot();
+}
+
+fn copy_mix_edit_range_ui() {
+    let tracks = selected_track_indices();
+    if tracks.is_empty() {
+        fluid_setup::lcd_show_no_track_selected();
+        show_action_error("No tracks selected for Copy Mix");
+        return;
+    }
+    let Some(request) = clipboard_request(&tracks, "copy mix") else {
+        return;
+    };
+    let mixer = mixer::state();
+    fluid_setup::lcd_show_mount_progress("Copy Mix", 0);
+    let progress = |value: &TransferProgress| {
+        let percent = u8::try_from(value.percent().min(100)).unwrap_or(100);
+        fluid_setup::lcd_show_mount_progress("Copy Mix", percent);
+        app::check();
+    };
+    let result = clipboard::copy_mix_to_clipboard(&request, &mixer, Some(&progress));
+    fluid_setup::lcd_restore_song_info();
+    match result {
+        Ok(entry) => {
+            set_output("status_message", "Copied stereo mix to clipboard");
+            set_clipboard(entry);
+        }
+        Err(error) => show_copy_error(error),
+    }
+    refresh_edit_menu();
+    update_snapshot();
+}
+
+fn clipboard_request(tracks: &[u32], purpose: &str) -> Option<CopyRequest> {
+    let (catalog, project_index, song_index, song) = selected_song(purpose)?;
+    let Some(edit_in) = song.locate_point_wamples.get(LOCATE_EDIT_IN).copied() else {
+        show_action_error("No edit range set");
+        return None;
+    };
+    let Some(edit_out) = song.locate_point_wamples.get(LOCATE_EDIT_OUT).copied() else {
+        show_action_error("No edit range set");
+        return None;
+    };
+    if edit_in == 0 && edit_out == 0 {
+        show_action_error("No edit range set");
+        return None;
+    }
+    Some(CopyRequest {
+        image: catalog.path.clone(),
+        project: project_index + 1,
+        song: song_index,
+        tracks: selected_track_flags(tracks),
+        start_wample: edit_in,
+        end_wample: edit_out,
+        song_wamples: song.locate_point_wamples.last().copied().unwrap_or(0),
+        sample_rate: song.sample_rate,
+        output_dir: clipboard::clipboard_dir(),
+    })
+}
+
+fn show_copy_error(error: ClipboardError) {
+    match error {
+        ClipboardError::TooLong => show_action_error("Copy of data is too long"),
+        ClipboardError::InvalidRange(reason) => {
+            show_action_error(&format!("Invalid edit range: {reason}"));
+        }
+        other => show_action_error(&format!("Copy failed: {other}")),
+    }
 }
 
 fn selected_track_flags(tracks: &[u32]) -> Vec<bool> {
@@ -5343,6 +5389,7 @@ enum MenuAction {
     SetEditStart,
     SetEditEnd,
     CopyEditRange,
+    CopyMixEditRange,
     ReplaceClipboard,
     ReverseEditRange,
     FadeInEditRange,
@@ -5383,6 +5430,7 @@ fn menu_action(path: &str) -> Option<MenuAction> {
         "&Edit/Set Edit &Start" => MenuAction::SetEditStart,
         "&Edit/Set Edit &End" => MenuAction::SetEditEnd,
         "&Edit/&Copy" => MenuAction::CopyEditRange,
+        "&Edit/&Copy Mix" => MenuAction::CopyMixEditRange,
         "&Edit/&Replace" => MenuAction::ReplaceClipboard,
         "&Effects/&Reverse audio" => MenuAction::ReverseEditRange,
         "&Effects/&Fade in" => MenuAction::FadeInEditRange,
@@ -5725,6 +5773,7 @@ fn menu_path_for_action(action: MenuAction) -> Option<&'static str> {
         MenuAction::SetEditStart => Some("&Edit/Set Edit &Start"),
         MenuAction::SetEditEnd => Some("&Edit/Set Edit &End"),
         MenuAction::CopyEditRange => Some("&Edit/&Copy"),
+        MenuAction::CopyMixEditRange => Some("&Edit/&Copy Mix"),
         MenuAction::ReplaceClipboard => Some("&Edit/&Replace"),
         _ => None,
     }
@@ -5751,6 +5800,9 @@ fn menu_shortcut_action(shortcut: enums::Shortcut) -> Option<MenuAction> {
         return Some(MenuAction::SetEditEnd);
     }
     if key == enums::Key::from_char('c') || key == enums::Key::from_char('C') {
+        if shift {
+            return Some(MenuAction::CopyMixEditRange);
+        }
         return Some(MenuAction::CopyEditRange);
     }
     if key == enums::Key::from_char('v') || key == enums::Key::from_char('V') {
@@ -5800,6 +5852,7 @@ fn apply_menu_action(action: MenuAction) {
         MenuAction::SetEditStart => set_edit_locate_ui(LOCATE_EDIT_IN),
         MenuAction::SetEditEnd => set_edit_locate_ui(LOCATE_EDIT_OUT),
         MenuAction::CopyEditRange => copy_edit_range_ui(),
+        MenuAction::CopyMixEditRange => copy_mix_edit_range_ui(),
         MenuAction::ReplaceClipboard => replace_audio_ui(),
         MenuAction::ReverseEditRange => reverse_edit_range_ui(),
         MenuAction::FadeInEditRange => fade_edit_range_ui(FadeKind::In),
@@ -7839,6 +7892,7 @@ fn apply_recorder_command(command: RecorderCommand) {
             if let Err(error) = recorder::toggle_track_selected(track as usize - 1) {
                 set_output("status_message", &format!("Cannot select track: {error}"));
             }
+            refresh_edit_menu();
         }
         RecorderCommand::Preview(directory) => render_preview(&directory),
         RecorderCommand::LedTest(visible) => fluid_setup::set_all_recorder_leds(visible),
