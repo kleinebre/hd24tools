@@ -322,7 +322,7 @@ impl RecorderState {
         self.seek(self.position_wample);
         self.loop_end = self.loop_end.min(wamples);
         if self.loop_start >= self.loop_end {
-            self.loop_enabled = false;
+            self.set_loop_enabled(false);
             self.loop_start = 0;
             self.loop_end = wamples;
         }
@@ -353,6 +353,7 @@ impl RecorderState {
         if self.selected_track >= channels {
             self.selected_track = 0;
         }
+        self.refresh_capture();
     }
 
     pub fn copy_capture_controls_from(&mut self, other: &Self) {
@@ -388,7 +389,7 @@ impl RecorderState {
         self.loop_start = other.loop_start.min(self.song_wamples);
         self.loop_end = other.loop_end.min(self.song_wamples);
         if self.loop_start >= self.loop_end {
-            self.loop_enabled = false;
+            self.set_loop_enabled(false);
         }
         self.refresh_capture();
     }
@@ -426,7 +427,7 @@ impl RecorderState {
         self.loop_start = previous.loop_start.min(self.song_wamples);
         self.loop_end = previous.loop_end.min(self.song_wamples);
         if self.loop_start >= self.loop_end {
-            self.loop_enabled = false;
+            self.set_loop_enabled(false);
         }
     }
 
@@ -440,6 +441,7 @@ impl RecorderState {
             .get_mut(track)
             .ok_or(RecorderError::InvalidTrack(track))?;
         *stored = armed;
+        self.refresh_capture();
         Ok(())
     }
 
@@ -466,6 +468,7 @@ impl RecorderState {
         for stored in self.armed.iter_mut().take(self.logical_channels) {
             *stored = armed;
         }
+        self.refresh_capture();
     }
 
     pub fn arm_all_or_clear(&mut self) -> bool {
@@ -488,6 +491,7 @@ impl RecorderState {
                 *stored = armed;
             }
         }
+        self.refresh_capture();
     }
 
     pub fn set_auto_input(&mut self, enabled: bool) {
@@ -500,8 +504,9 @@ impl RecorderState {
     }
 
     pub fn set_auto_rec(&mut self, enabled: bool) {
+        let was_auto_rec = self.auto_rec;
         self.auto_rec = enabled;
-        if !enabled {
+        if was_auto_rec && !enabled {
             self.auto_engaged = false;
             self.recording = false;
         }
@@ -524,23 +529,28 @@ impl RecorderState {
 
     pub fn set_writable(&mut self, writable: bool) {
         self.writable = writable;
+        self.refresh_capture();
     }
 
     pub fn set_write_protected(&mut self, protected: bool) {
         self.write_protected = protected;
+        self.refresh_capture();
     }
 
     pub fn set_input_available(&mut self, available: bool) {
         self.input_available = available;
+        self.refresh_capture();
     }
 
     pub fn set_jack_rate(&mut self, rate: Option<u32>) {
         self.jack_rate = rate;
+        self.refresh_capture();
     }
 
     /// Record the measured sustained write throughput of the mounted drive.
     pub fn set_drive_bytes_per_second(&mut self, bytes_per_second: u64) {
         self.drive_bytes_per_second = bytes_per_second;
+        self.refresh_capture();
     }
 
     /// Measured sustained write throughput of the mounted drive.
@@ -604,6 +614,12 @@ impl RecorderState {
 
     pub fn set_punch_enabled(&mut self, enabled: bool) {
         self.punch_enabled = enabled;
+        if !enabled && self.auto_rec {
+            self.auto_engaged = false;
+            self.recording = false;
+            self.record_ready = false;
+        }
+        self.refresh_capture();
     }
 
     pub fn toggle_punch_enabled(&mut self) -> bool {
@@ -613,6 +629,7 @@ impl RecorderState {
 
     pub fn set_punch_in(&mut self, wample: u32) {
         self.punch_in_wample = wample.min(self.song_wamples);
+        self.refresh_capture();
     }
 
     pub fn set_punch_out(&mut self, wample: u32) -> bool {
@@ -621,6 +638,7 @@ impl RecorderState {
             return false;
         }
         self.punch_out_wample = wample;
+        self.refresh_capture();
         true
     }
 

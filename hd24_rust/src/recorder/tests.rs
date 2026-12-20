@@ -1027,3 +1027,113 @@ fn restore_user_state_preserves_track_selection() {
     assert!(fresh.is_track_selected(2));
     assert!(!fresh.is_track_selected(3));
 }
+
+#[test]
+fn set_song_length_clears_loop_auto_flags_when_loop_invalid() {
+    let mut recorder = RecorderState::new(2, 48_000);
+    recorder.set_loop(100, 200, true).unwrap();
+
+    recorder.set_song_length(50);
+
+    assert!(!recorder.loop_enabled);
+    assert!(!recorder.auto_play);
+    assert!(!recorder.auto_return);
+}
+
+#[test]
+fn copy_capture_controls_from_clears_auto_flags_for_invalid_loop() {
+    let mut source = RecorderState::new(2, 48_000);
+    source.set_loop(100, 200, true).unwrap();
+    let mut target = RecorderState::new(2, 48_000);
+    target.set_song_length(100);
+
+    target.copy_capture_controls_from(&source);
+
+    assert!(!target.loop_enabled);
+    assert!(!target.auto_play);
+    assert!(!target.auto_return);
+}
+
+#[test]
+fn restore_user_state_clears_auto_flags_for_invalid_loop() {
+    let mut previous = RecorderState::new(2, 48_000);
+    previous.set_loop(100, 200, true).unwrap();
+    let mut fresh = RecorderState::new(2, 48_000);
+    fresh.set_song_length(100);
+
+    fresh.restore_user_state(&previous);
+
+    assert!(!fresh.loop_enabled);
+    assert!(!fresh.auto_play);
+    assert!(!fresh.auto_return);
+}
+
+#[test]
+fn setting_auto_rec_off_preserves_manual_recording() {
+    let mut recorder = recording_state();
+    recorder.set_record(true).unwrap();
+    recorder.play();
+    assert!(recorder.recording);
+
+    recorder.set_auto_rec(false);
+
+    assert!(recorder.recording);
+    assert!(recorder.record_ready);
+}
+
+#[test]
+fn disarming_tracks_stops_active_capture() {
+    let mut recorder = recording_state();
+    recorder.set_record(true).unwrap();
+    recorder.play();
+    assert!(recorder.recording);
+
+    recorder.set_all_armed(false);
+
+    assert!(!recorder.recording);
+}
+
+#[test]
+fn write_protection_stops_active_capture() {
+    let mut recorder = recording_state();
+    recorder.set_record(true).unwrap();
+    recorder.play();
+    assert!(recorder.recording);
+
+    recorder.set_write_protected(true);
+
+    assert!(!recorder.recording);
+}
+
+#[test]
+fn moving_punch_out_stops_active_auto_rec() {
+    let mut recorder = recording_state();
+    recorder.set_auto_rec(true);
+    recorder.set_punch_in(100);
+    assert!(recorder.set_punch_out(200));
+    recorder.set_record(true).unwrap();
+    recorder.play();
+    recorder.seek(150);
+    assert!(recorder.recording);
+
+    assert!(recorder.set_punch_out(120));
+
+    assert!(!recorder.recording);
+}
+
+#[test]
+fn disabling_punch_stops_active_auto_rec() {
+    let mut recorder = recording_state();
+    recorder.set_auto_rec(true);
+    recorder.set_punch_enabled(true);
+    recorder.set_punch_in(100);
+    assert!(recorder.set_punch_out(200));
+    recorder.set_record(true).unwrap();
+    recorder.play();
+    recorder.seek(150);
+    assert!(recorder.recording);
+
+    recorder.set_punch_enabled(false);
+
+    assert!(!recorder.recording);
+}

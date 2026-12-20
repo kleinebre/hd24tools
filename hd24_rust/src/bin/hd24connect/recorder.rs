@@ -735,7 +735,7 @@ pub fn clear_song() {
     state.set_song_length(0);
     state.seek(0);
     state.stop();
-    state.loop_enabled = false;
+    state.set_loop_enabled(false);
     drop(state);
     *song_display() = SongDisplay::default();
     set_output("recorder_song", "");

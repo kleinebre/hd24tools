@@ -10948,3 +10948,320 @@ fn refresh_edit_menu_sets_leaf_labels() {
     assert!(body.contains("set_label(&undo_item_label)"));
     assert!(body.contains("set_label(&redo_item_label)"));
 }
+
+#[test]
+fn clear_song_clears_loop_auto_flags() {
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        let _window = build_window(&DriveCatalog::empty());
+        recorder::set_loop_enabled(true);
+
+        recorder::clear_song();
+
+        let state = recorder::state();
+        assert!(!state.loop_enabled);
+        assert!(!state.auto_play);
+        assert!(!state.auto_return);
+    });
+}
+
+#[test]
+fn auto_loop_rejects_equal_loop_bounds_and_stays_off() {
+    on_gui_thread(|| {
+        fluid_setup::reset_visual_cache();
+        let _app = app::App::default();
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
+        recorder::set_song("Loop", 48_000, 96_000, 1, 2, false);
+        apply_command(Command::Recorder(RecorderCommand::Loop(false)));
+
+        recorder::set_loop_end(1_000);
+        recorder::set_loop_start(1_000);
+
+        apply_command(Command::Recorder(RecorderCommand::LoopToggle));
+
+        let state = recorder::state();
+        assert!(!state.loop_enabled);
+        assert!(!state.auto_play);
+        assert!(!state.auto_return);
+    });
+}
+
+#[test]
+fn loop_locate_edits_sync_bounds_to_active_renderer() {
+    let path = gui_test_image("loop_bounds_sync");
+    let catalog = DriveCatalog::open(path.path(), OpenMode::ReadOnly).unwrap();
+
+    on_gui_thread(move || {
+        let _app = app::App::default();
+        let _window = build_window(&catalog);
+        apply_command(Command::SelectProject(1));
+        apply_command(Command::SelectSong(1));
+        let renderer = install_input_test_playback(false, false);
+        {
+            let mut renderer = renderer.lock().unwrap();
+            let mut state = renderer.recorder();
+            state.set_loop(100, 200, true).unwrap();
+            renderer.set_recorder_state(state);
+        }
+
+        apply_command(Command::Recorder(RecorderCommand::SetLocate(
+            super::control::SetLocateAction::Hold,
+        )));
+        recorder::seek(1_000);
+        apply_command(Command::Recorder(RecorderCommand::Locate(
+            RecorderLocatePoint::LoopStart,
+        )));
+
+        apply_command(Command::Recorder(RecorderCommand::SetLocate(
+            super::control::SetLocateAction::Hold,
+        )));
+        recorder::seek(2_000);
+        apply_command(Command::Recorder(RecorderCommand::Locate(
+            RecorderLocatePoint::LoopEnd,
+        )));
+
+        let state = renderer.lock().unwrap().recorder();
+        assert_eq!(state.loop_start, 1_000);
+        assert_eq!(state.loop_end, 2_000);
+        stop_input_test_playback(&renderer);
+    });
+}
+
+#[test]
+fn locate_point_refresh_stops_active_playback() {
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        let catalog = gui_test_catalog();
+        let _window = build_window(&catalog);
+        let renderer = install_input_test_playback(false, false);
+        assert!(playback_sessions().is_some());
+
+        let refreshed = refresh_locate_point_ui(&catalog, 0, 1, LOCATE_LOOP_START);
+        let still_active = playback_sessions().is_some();
+        stop_input_test_playback(&renderer);
+
+        assert!(refreshed.is_some());
+        assert!(!still_active, "locate refresh must stop active playback");
+    });
+}
+
+#[test]
+fn drive_safety_radio_callbacks_refresh_recorder_write_availability() {
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        apply_command(Command::DriveSafety(true));
+        let catalog = gui_test_catalog();
+        let mut win = build_window(&catalog);
+        win.show();
+        app::flush();
+        assert!(recorder::state().writable);
+
+        let mut readonly =
+            app::widget_from_id::<button::RoundButton>("drivesafety_readonly").unwrap();
+        readonly.set_value(true);
+        readonly.do_callback();
+
+        let state = recorder::state();
+        assert!(!state.writable);
+        assert_eq!(state.drive_bytes_per_second(), 0);
+    });
+}
+
+#[test]
+fn generate_silence_pushes_undo_layer_without_confirmation() {
+    let source = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/bin/hd24connect.rs"),
+    )
+    .unwrap();
+    let body = function_body(&source, "fn generate_ui(");
+    assert!(body.contains("ensure_undo_stack(&catalog.path)"));
+    assert!(
+        body.contains("push_edit_undo_layer(&catalog.path, \"Generate silence\")")
+            || body.contains("push_edit_undo_layer(&catalog.path, undo_label)")
+    );
+    assert!(body.contains("erase_track_on_source("));
+    assert!(!body.contains("erase_track(&catalog.path"));
+}
+
+#[test]
+fn generate_silence_is_undoable() {
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        let image = gui_test_image("generate_silence_undo");
+        let catalog = DriveCatalog::open(image.path(), OpenMode::ReadOnly).unwrap();
+        let _window = build_window(&catalog);
+        let _restore = RecorderRestoreGuard::new(recorder::state());
+        let clipboard_path = gui_clipboard_file("generate_silence_undo", 1_000);
+        let _clipboard = ClipboardRestoreGuard::set(clipboard_path, 1);
+        enable_drive_write_mode();
+        apply_command(Command::SelectProject(1));
+        apply_command(Command::SelectSong(1));
+
+        let mut state = recorder::state();
+        state.toggle_track_selected(0).unwrap();
+        state.position_wample = 0;
+        recorder::replace_state_without_refresh(state);
+        apply_menu_action(MenuAction::ReplaceClipboard);
+
+        generate_tracks_with_undo(
+            image.path(),
+            GenerateKind::Silence,
+            1,
+            0,
+            &[0],
+            Timecode::default(),
+        )
+        .unwrap();
+
+        assert_eq!(undo_label().as_deref(), Some("Generate silence"));
+        let (audio, _source) = hd24_rust::SongAudio::open(image.path(), 1, 1).unwrap();
+        let sample = |wample| {
+            let mut state = undo_state();
+            let stack = &mut state.as_mut().unwrap().stack;
+            audio.read_track_samples(stack, 0, wample, 1).unwrap()[0]
+        };
+        assert_eq!(sample(500), 0, "silence was not applied");
+
+        apply_menu_action(MenuAction::Undo);
+        assert_eq!(sample(500), 1_000, "silence was not undoable");
+        remove_undo_sidecars(image.path());
+        *undo_state() = None;
+    });
+}
+
+#[test]
+fn unmount_commits_numbered_undo_layers_to_base() {
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        let image = TempPath::new("unmount_commit");
+        create_smart_hd24_image(image.path(), &FormatParams::new(MIN_TOTAL_SECTORS), false)
+            .unwrap();
+        let mut stack = hd24_rust::open_undo_stack(image.path(), OpenMode::ReadWrite).unwrap();
+        stack.push_new_undo_layer(image.path(), "Fade out").unwrap();
+        let data = vec![0xAA; SECTOR_SIZE];
+        stack.write_sectors(2, &data).unwrap();
+        stack.sync().unwrap();
+        *undo_state() = Some(GuiUndoState {
+            path: image.path().to_path_buf(),
+            stack,
+        });
+
+        commit_pending_undo_changes(image.path()).unwrap();
+
+        assert!(undo_state().is_none());
+        let mut plain =
+            hd24_rust::open_sector_source_plain(image.path(), OpenMode::ReadOnly).unwrap();
+        let mut buf = vec![0u8; SECTOR_SIZE];
+        assert_eq!(plain.read_sectors(2, &mut buf).unwrap(), 1);
+        assert!(buf.iter().all(|byte| *byte == 0xAA));
+        assert!(!hd24_rust::overlay_has_pending_changes(image.path()).unwrap());
+    });
+}
+
+#[test]
+fn explicit_unmount_commits_when_writable_and_skips_read_only() {
+    let source = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/bin/hd24connect.rs"),
+    )
+    .unwrap();
+    let body = function_body(&source, "fn deselect_drive()");
+    assert!(body.contains("commit_pending_undo_changes_on_unmount()"));
+    assert!(!body.contains("pending_undo_prompt("));
+    let helper = function_body(&source, "fn commit_pending_undo_changes_on_unmount()");
+    assert!(helper.contains("write_mode_error().is_none()"));
+    assert!(helper.contains("commit_pending_undo_changes("));
+}
+
+#[test]
+fn project_change_commits_pending_undo_without_prompt() {
+    let source = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/bin/hd24connect.rs"),
+    )
+    .unwrap();
+    for signature in [
+        "fn project_choice_changed_ui()",
+        "fn select_project(index: usize)",
+    ] {
+        let body = function_body(&source, signature);
+        assert!(
+            body.contains("commit_pending_undo_changes_on_selection()"),
+            "{signature} does not commit pending undo"
+        );
+        assert!(
+            !body.contains("pending_undo_prompt("),
+            "{signature} still prompts instead of committing"
+        );
+    }
+}
+
+#[test]
+fn song_change_commits_pending_undo_without_prompt() {
+    let source = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/bin/hd24connect.rs"),
+    )
+    .unwrap();
+    for signature in [
+        "fn song_choice_changed_ui()",
+        "fn select_song(index: usize)",
+    ] {
+        let body = function_body(&source, signature);
+        assert!(
+            body.contains("commit_pending_undo_changes_on_selection()"),
+            "{signature} does not commit pending undo"
+        );
+        assert!(
+            !body.contains("pending_undo_prompt("),
+            "{signature} still prompts instead of committing"
+        );
+    }
+}
+
+#[test]
+fn selection_commit_helper_commits_when_writable_and_skips_read_only() {
+    let source = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/bin/hd24connect.rs"),
+    )
+    .unwrap();
+    let body = function_body(&source, "fn commit_pending_undo_changes_on_selection()");
+    assert!(body.contains("write_mode_error().is_none()"));
+    assert!(body.contains("commit_pending_undo_changes("));
+}
+
+#[test]
+fn selection_commit_helper_flattens_numbered_undo_layers_to_base() {
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        apply_command(Command::DriveSafety(false));
+        let image = TempPath::new("selection_commit");
+        create_smart_hd24_image(image.path(), &FormatParams::new(MIN_TOTAL_SECTORS), false)
+            .unwrap();
+        let catalog = DriveCatalog::open(image.path(), OpenMode::ReadWrite).unwrap();
+        store_catalog(catalog);
+        enable_drive_write_mode();
+
+        let mut stack = hd24_rust::open_undo_stack(image.path(), OpenMode::ReadWrite).unwrap();
+        stack.push_new_undo_layer(image.path(), "Fade out").unwrap();
+        let sector = u64::from(MIN_TOTAL_SECTORS / 2);
+        let data = vec![0xAA; SECTOR_SIZE];
+        stack.write_sectors(sector, &data).unwrap();
+        stack.sync().unwrap();
+        *undo_state() = Some(GuiUndoState {
+            path: image.path().to_path_buf(),
+            stack,
+        });
+
+        assert!(commit_pending_undo_changes_on_selection());
+
+        assert!(undo_state().is_none());
+        let mut plain =
+            hd24_rust::open_sector_source_plain(image.path(), OpenMode::ReadOnly).unwrap();
+        let mut buf = vec![0u8; SECTOR_SIZE];
+        assert_eq!(plain.read_sectors(sector, &mut buf).unwrap(), 1);
+        assert!(buf.iter().all(|byte| *byte == 0xAA));
+        store_catalog(DriveCatalog::empty());
+        *undo_state() = None;
+        remove_undo_sidecars(image.path());
+        apply_command(Command::DriveSafety(false));
+    });
+}

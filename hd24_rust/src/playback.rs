@@ -663,12 +663,24 @@ impl PlaybackRenderer {
         let (producer, consumer) = ring.split();
         let source = std::mem::replace(&mut self.source, Box::new(SilentWampleSource));
         let start = self.recorder.position_wample;
-        let prefetcher = crate::realtime::PlaybackPrefetcher::spawn(
-            source,
-            producer,
-            start,
-            self.playback_generation,
-        );
+        let prefetcher =
+            if self.recorder.loop_enabled && self.recorder.loop_start < self.recorder.loop_end {
+                crate::realtime::PlaybackPrefetcher::spawn_looping(
+                    source,
+                    producer,
+                    start,
+                    self.playback_generation,
+                    self.recorder.loop_start,
+                    self.recorder.loop_end,
+                )
+            } else {
+                crate::realtime::PlaybackPrefetcher::spawn(
+                    source,
+                    producer,
+                    start,
+                    self.playback_generation,
+                )
+            };
         self.playback_ring = Some(consumer);
         self.playback_prefetcher = Some(prefetcher);
     }
@@ -878,7 +890,10 @@ impl PlaybackRenderer {
             && !state.recording
             && state.transport != crate::recorder::TransportState::Playing;
         let seeked = state.position_wample != self.recorder.position_wample
-            || state.transport != self.recorder.transport;
+            || state.transport != self.recorder.transport
+            || state.loop_enabled != self.recorder.loop_enabled
+            || state.loop_start != self.recorder.loop_start
+            || state.loop_end != self.recorder.loop_end;
         self.recorder = state;
         if seeked {
             self.playback_generation = self.playback_generation.wrapping_add(1);
@@ -886,7 +901,16 @@ impl PlaybackRenderer {
                 ring.clear();
             }
             if let Some(prefetcher) = &self.playback_prefetcher {
-                prefetcher.seek(self.recorder.position_wample, self.playback_generation);
+                if self.recorder.loop_enabled && self.recorder.loop_start < self.recorder.loop_end {
+                    prefetcher.seek_looping(
+                        self.recorder.position_wample,
+                        self.playback_generation,
+                        self.recorder.loop_start,
+                        self.recorder.loop_end,
+                    );
+                } else {
+                    prefetcher.seek(self.recorder.position_wample, self.playback_generation);
+                }
             }
         }
         if take_ended {
@@ -1170,6 +1194,7 @@ impl PlaybackRenderer {
     }
 
     fn read_frame_from_ring(&mut self, position: u32) -> bool {
+        self.frame_samples.resize(self.tracks, 0.0);
         let Some(ring) = &mut self.playback_ring else {
             return false;
         };
@@ -1399,7 +1424,9 @@ impl AudioSource for PlaybackRenderer {
             return 0;
         }
         self.recorder.play();
-        self.recorder.seek(request.transport_frame);
+        if !(self.recorder.loop_enabled && self.recorder.loop_start < self.recorder.loop_end) {
+            self.recorder.seek(request.transport_frame);
+        }
         let capture = jack_capture_frames(request, frames);
         let rendered = self.render_capture_frames(
             frames,

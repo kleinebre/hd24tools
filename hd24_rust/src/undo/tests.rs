@@ -879,3 +879,26 @@ fn discarded_redo_overlays_do_not_leave_files_behind() {
     assert!(!overlay_b.path().exists());
     assert!(!overlay_c.path().exists());
 }
+
+#[test]
+fn fresh_reopen_ignores_numbered_edit_layers_and_pending_check() {
+    let (base_path, _base) = make_base_image("fresh_reopen_numbered", 16);
+    let mut undo = crate::open_undo_stack(base_path.path(), crate::OpenMode::ReadWrite).unwrap();
+    undo.push_new_undo_layer(base_path.path(), "Fade out")
+        .unwrap();
+    undo.write_sectors(2, &pattern(2, 0xAA)).unwrap();
+    undo.sync().unwrap();
+    assert!(undo.has_pending_changes());
+    assert!(undo.overlay_path(1).unwrap().exists());
+    drop(undo);
+
+    let mut reopened =
+        crate::open_undo_stack(base_path.path(), crate::OpenMode::ReadWrite).unwrap();
+    let mut buf = [0u8; SECTOR_SIZE];
+    reopened.read_sectors(2, &mut buf).unwrap();
+    assert_eq!(buf[0], 2);
+    assert!(!reopened.has_pending_changes());
+    assert!(!reopened.can_undo());
+
+    assert!(!crate::undo::overlay_has_pending_changes(base_path.path()).unwrap());
+}

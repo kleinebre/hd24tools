@@ -2040,3 +2040,48 @@ fn scrub_direction_can_be_changed_without_restarting() {
     let backward = renderer.recorder().position_wample;
     assert!(backward < forward, "reverse scrub should move back");
 }
+
+#[cfg(jack)]
+#[test]
+fn render_jack_keeps_loop_wrapped_position() {
+    let (mut renderer, _sink) = capture_renderer(2, 8, |recorder| {
+        recorder.set_loop(1, 4, true).unwrap();
+        recorder.seek(3);
+        recorder.play();
+    });
+    let silence = [0.0_f32; 4];
+    let inputs = [silence.as_slice(), silence.as_slice()];
+    let request = JackRenderRequest {
+        frames: 4,
+        transport_frame: 100,
+        playing: true,
+        all_input: false,
+        inputs: &inputs,
+    };
+    let mut buffers = vec![vec![0.0_f32; 4]; JACK_TRACK_PORTS + 2];
+    let mut outputs: Vec<&mut [f32]> = buffers
+        .iter_mut()
+        .map(|buffer| buffer.as_mut_slice())
+        .collect();
+
+    renderer.render_jack(&request, &mut outputs);
+
+    assert_eq!(renderer.recorder().position_wample, 1);
+}
+
+#[test]
+fn looped_playback_with_prefetch_wraps_without_stalling() {
+    let mut renderer = renderer(vec![4_194_304, -4_194_304, 0], 1);
+    let mut recorder = renderer.recorder();
+    recorder.set_loop(0, 2, true).unwrap();
+    renderer.set_recorder_state(recorder);
+    renderer.enable_playback_prefetch(16);
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let mut output = vec![0.0; 12];
+
+    let rendered = renderer.render(6, &mut output);
+
+    assert_eq!(rendered, 6);
+    assert!(renderer.take_playback_error().is_none());
+    assert_eq!(renderer.recorder().position_wample, 0);
+}

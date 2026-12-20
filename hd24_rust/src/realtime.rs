@@ -258,9 +258,47 @@ impl Drop for CaptureWriter {
 mod tests;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PlaybackPrefetchLoop {
+    start: u32,
+    end: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PlaybackPrefetchCommand {
-    Run { start: u32, generation: u64 },
+    Run {
+        start: u32,
+        generation: u64,
+        loop_bounds: Option<PlaybackPrefetchLoop>,
+    },
     Stop,
+}
+
+fn prefetch_loop_bounds(loop_start: u32, loop_end: u32) -> Option<PlaybackPrefetchLoop> {
+    (loop_start < loop_end).then_some(PlaybackPrefetchLoop {
+        start: loop_start,
+        end: loop_end,
+    })
+}
+
+fn normalized_prefetch_wample(wample: u32, loop_bounds: Option<PlaybackPrefetchLoop>) -> u32 {
+    let Some(bounds) = loop_bounds else {
+        return wample;
+    };
+    if bounds.end <= bounds.start || wample < bounds.end {
+        return wample;
+    }
+    bounds.start + ((wample - bounds.start) % (bounds.end - bounds.start))
+}
+
+fn next_prefetch_wample(wample: u32, loop_bounds: Option<PlaybackPrefetchLoop>) -> u32 {
+    let Some(bounds) = loop_bounds else {
+        return wample.saturating_add(1);
+    };
+    if bounds.end <= bounds.start || wample < bounds.start {
+        return wample.saturating_add(1);
+    }
+    let span = bounds.end - bounds.start;
+    bounds.start + (((wample - bounds.start).saturating_add(1)) % span)
 }
 
 pub struct PlaybackPrefetcher {
@@ -271,14 +309,42 @@ pub struct PlaybackPrefetcher {
 
 impl PlaybackPrefetcher {
     pub fn spawn(
+        source: Box<dyn crate::playback::WampleSource>,
+        producer: crate::audio_frame_ring::AudioFrameProducer,
+        start_wample: u32,
+        generation: u64,
+    ) -> Self {
+        Self::spawn_inner(source, producer, start_wample, generation, None)
+    }
+
+    pub fn spawn_looping(
+        source: Box<dyn crate::playback::WampleSource>,
+        producer: crate::audio_frame_ring::AudioFrameProducer,
+        start_wample: u32,
+        generation: u64,
+        loop_start: u32,
+        loop_end: u32,
+    ) -> Self {
+        Self::spawn_inner(
+            source,
+            producer,
+            start_wample,
+            generation,
+            prefetch_loop_bounds(loop_start, loop_end),
+        )
+    }
+
+    fn spawn_inner(
         mut source: Box<dyn crate::playback::WampleSource>,
         mut producer: crate::audio_frame_ring::AudioFrameProducer,
         start_wample: u32,
         generation: u64,
+        loop_bounds: Option<PlaybackPrefetchLoop>,
     ) -> Self {
         let command = Arc::new(Mutex::new(PlaybackPrefetchCommand::Run {
             start: start_wample,
             generation,
+            loop_bounds,
         }));
         let command_clone = Arc::clone(&command);
         let error = Arc::new(Mutex::new(None));
@@ -289,24 +355,34 @@ impl PlaybackPrefetcher {
             let scale = 2f32.powi(i32::from(bits) - 1);
             let mut pos = start_wample;
             let mut generation = generation;
+            let mut active_loop = loop_bounds;
+            let mut last_command = PlaybackPrefetchCommand::Run {
+                start: start_wample,
+                generation,
+                loop_bounds,
+            };
             let mut frame = vec![0.0f32; tracks];
             loop {
                 let cmd = command_clone
                     .lock()
                     .map(|g| *g)
                     .unwrap_or(PlaybackPrefetchCommand::Stop);
-                match cmd {
-                    PlaybackPrefetchCommand::Stop => break,
-                    PlaybackPrefetchCommand::Run {
-                        start,
-                        generation: cmd_generation,
-                    } => {
-                        if cmd_generation != generation || start != pos {
+                if cmd != last_command {
+                    match cmd {
+                        PlaybackPrefetchCommand::Stop => break,
+                        PlaybackPrefetchCommand::Run {
+                            start,
+                            generation: cmd_generation,
+                            loop_bounds: cmd_loop,
+                        } => {
                             generation = cmd_generation;
                             pos = start;
+                            active_loop = cmd_loop;
                         }
                     }
+                    last_command = cmd;
                 }
+                pos = normalized_prefetch_wample(pos, active_loop);
                 if pos >= source.wamples() {
                     thread::sleep(Duration::from_millis(2));
                     continue;
@@ -319,7 +395,7 @@ impl PlaybackPrefetcher {
                     continue;
                 }
                 if producer.try_push_frame(pos, generation, &frame) {
-                    pos = pos.saturating_add(1);
+                    pos = next_prefetch_wample(pos, active_loop);
                 } else {
                     thread::sleep(Duration::from_millis(1));
                 }
@@ -333,10 +409,28 @@ impl PlaybackPrefetcher {
     }
 
     pub fn seek(&self, start_wample: u32, generation: u64) {
+        self.set_run(start_wample, generation, None);
+    }
+
+    pub fn seek_looping(&self, start_wample: u32, generation: u64, loop_start: u32, loop_end: u32) {
+        self.set_run(
+            start_wample,
+            generation,
+            prefetch_loop_bounds(loop_start, loop_end),
+        );
+    }
+
+    fn set_run(
+        &self,
+        start_wample: u32,
+        generation: u64,
+        loop_bounds: Option<PlaybackPrefetchLoop>,
+    ) {
         if let Ok(mut guard) = self.command.lock() {
             *guard = PlaybackPrefetchCommand::Run {
                 start: start_wample,
                 generation,
+                loop_bounds,
             };
         }
     }

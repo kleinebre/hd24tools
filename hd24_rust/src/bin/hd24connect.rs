@@ -28,17 +28,19 @@ use hd24_rust::{
     LOCATE_LOOP_END, LOCATE_LOOP_START, LOCATE_POINT_COUNT, LOCATE_PUNCH_IN, LOCATE_PUNCH_OUT,
     LOCATE_SONG_START, MAX_TRACKS, OpenMode, ReplaceError, ReplaceRequest, SPLIT_SIZES,
     SectorSource, SongCopyError, SongCopyRequest, Timecode, TransferController, TransferError,
-    TransferProgress, UndoStackSource, copy_song, copy_to_pc_with_progress as transfer_copy_to_pc,
-    create_project, create_song, delete_project, delete_song, erase_track,
-    fade_edit_range_on_source, find_orphan_clusters, format_image,
-    import_track_list_with_progress_and_warnings, import_wav_to_track_with_warnings,
-    normalize_directory_path, open_undo_stack, plan_copy, read_pcm_input_file, read_track_list,
-    recover_orphan_clusters, recover_song_from_power_failure,
+    TransferProgress, UndoStackSource, WordSwapSource, copy_song,
+    copy_to_pc_with_progress as transfer_copy_to_pc, create_project, create_song, delete_project,
+    delete_song, erase_track, erase_track_on_source, fade_edit_range_on_source,
+    find_orphan_clusters, format_image, import_track_list_with_progress_and_warnings,
+    import_wav_to_track_with_warnings, normalize_directory_path, open_undo_stack, plan_copy,
+    read_pcm_input_file, read_track_list, recover_orphan_clusters, recover_song_from_power_failure,
     replace_clipboard_on_source_with_progress, reverse_edit_range_on_source, save_drive_image,
     save_header_file, set_last_project, set_last_song, set_project_name, set_song_length,
     set_song_name, set_song_sample_rate, set_song_track_slip, set_song_write_protected,
-    set_volume_name, sort_project_songs, stripe_smpte_track, stripe_smpte_track_with_timecode,
+    set_volume_name, sort_project_songs, stripe_smpte_track,
+    stripe_smpte_track_with_timecode_on_source,
 };
+
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::env;
@@ -1729,7 +1731,7 @@ fn persist_song_selection() {
 }
 
 fn project_choice_changed_ui() {
-    if pending_undo_prompt("changing projects") {
+    if commit_pending_undo_changes_on_selection() {
         if let Some(catalog) = stored_catalog() {
             populate_project_choice(&catalog);
         }
@@ -1740,7 +1742,7 @@ fn project_choice_changed_ui() {
 }
 
 fn song_choice_changed_ui() {
-    if pending_undo_prompt("changing songs") {
+    if commit_pending_undo_changes_on_selection() {
         refresh_song_choice();
         return;
     }
@@ -3715,6 +3717,7 @@ fn refresh_locate_point_ui(
     song_index: usize,
     locate_index: usize,
 ) -> Option<SongCatalog> {
+    let _ = playback_stop();
     let song = catalog
         .projects
         .get(project_index)?
@@ -4767,25 +4770,50 @@ fn generate_ui(kind: GenerateKind) {
         .copied()
         .unwrap_or(0);
     let start = smpte_start_timecode(offset_wamples, song.sample_rate);
+    let undo_label = generate_undo_label(kind);
+    if let Err(error) = ensure_undo_stack(&catalog.path) {
+        show_action_error(&format!("Cannot prepare undo for Generate: {error}"));
+        return;
+    }
+    if let Err(error) = push_edit_undo_layer(&catalog.path, undo_label) {
+        show_action_error(&format!("Cannot prepare undo for Generate: {error}"));
+        return;
+    }
     let mut completed = 0usize;
     let mut errors = Vec::new();
-    for track in tracks {
-        let result = match kind {
-            GenerateKind::Smpte => stripe_smpte_track_with_timecode(
-                &catalog.path,
-                project_index + 1,
-                song_index,
-                track,
-                start,
-            ),
-            GenerateKind::Silence => {
-                erase_track(&catalog.path, project_index + 1, song_index, track)
-            }
+    let mut sync_error = None;
+    {
+        let mut state = undo_state();
+        let Some(entry) = state.as_mut() else {
+            show_action_error("Cannot prepare undo for Generate");
+            return;
         };
-        match result {
-            Ok(()) => completed += 1,
-            Err(error) => errors.push(format!("track {}: {error}", track + 1)),
+        let mut fst = WordSwapSource::new(&mut entry.stack);
+        for track in tracks {
+            let result = match kind {
+                GenerateKind::Smpte => stripe_smpte_track_with_timecode_on_source(
+                    &mut fst,
+                    project_index + 1,
+                    song_index,
+                    track,
+                    start,
+                ),
+                GenerateKind::Silence => {
+                    erase_track_on_source(&mut fst, project_index + 1, song_index, track)
+                }
+            };
+            match result {
+                Ok(()) => completed += 1,
+                Err(error) => errors.push(format!("track {}: {error}", track + 1)),
+            }
         }
+        if let Err(error) = fst.sync() {
+            sync_error = Some(error.to_string());
+        }
+    }
+    if let Some(error) = sync_error {
+        show_action_error(&format!("Cannot save undo state: {error}"));
+        return;
     }
     let label = match kind {
         GenerateKind::Smpte => "SMPTE",
@@ -4804,7 +4832,57 @@ fn generate_ui(kind: GenerateKind) {
         );
         show_action_error(&message);
     }
+    refresh_edit_menu();
     update_snapshot();
+}
+
+fn generate_undo_label(kind: GenerateKind) -> &'static str {
+    match kind {
+        GenerateKind::Smpte => "Generate SMPTE",
+        GenerateKind::Silence => "Generate silence",
+    }
+}
+
+#[cfg(test)]
+fn generate_tracks_with_undo(
+    path: &Path,
+    kind: GenerateKind,
+    project_index: usize,
+    song_index: usize,
+    tracks: &[u32],
+    start: Timecode,
+) -> Result<(usize, Vec<String>), String> {
+    if project_index == 0 {
+        return Err("project index starts at 1".to_owned());
+    }
+    let project = project_index;
+    let song = song_index.saturating_add(1);
+    let undo_label = generate_undo_label(kind);
+    ensure_undo_stack(path)?;
+    push_edit_undo_layer(path, undo_label)?;
+    let mut completed = 0usize;
+    let mut errors = Vec::new();
+    {
+        let mut state = undo_state();
+        let Some(entry) = state.as_mut() else {
+            return Err("Cannot prepare undo".to_owned());
+        };
+        let mut fst = WordSwapSource::new(&mut entry.stack);
+        for &track in tracks {
+            let result = match kind {
+                GenerateKind::Smpte => stripe_smpte_track_with_timecode_on_source(
+                    &mut fst, project, song, track, start,
+                ),
+                GenerateKind::Silence => erase_track_on_source(&mut fst, project, song, track),
+            };
+            match result {
+                Ok(()) => completed += 1,
+                Err(error) => errors.push(format!("track {}: {error}", track + 1)),
+            }
+        }
+        fst.sync().map_err(|error| error.to_string())?;
+    }
+    Ok((completed, errors))
 }
 
 fn copy_edit_range_ui() {
@@ -5609,23 +5687,29 @@ fn pending_undo_prompt(action: &str) -> bool {
     }
 }
 
-fn save_pending_undo_changes(path: &Path) -> bool {
+fn commit_pending_undo_changes(path: &Path) -> Result<(), String> {
     let mut state = undo_state();
     if let Some(entry) = state.as_mut()
         && entry.path == path
-        && let Err(error) = entry.stack.sync()
     {
-        dialog::alert_default(&format!("Cannot save changes: {error}"));
-        return false;
+        if let Err(error) = entry.stack.sync() {
+            return Err(error.to_string());
+        }
+        if let Err(error) = hd24_rust::flatten_to_base(&mut entry.stack, path) {
+            return Err(error.to_string());
+        }
+        *state = None;
+        return Ok(());
     }
-    *state = None;
     drop(state);
-    match open_undo_stack(path, OpenMode::ReadWrite) {
-        Ok(mut stack) => {
-            if let Err(error) = hd24_rust::flatten_to_base(&mut stack, path) {
-                dialog::alert_default(&format!("Cannot save changes: {error}"));
-                return false;
-            }
+    let mut stack =
+        open_undo_stack(path, OpenMode::ReadWrite).map_err(|error| error.to_string())?;
+    hd24_rust::flatten_to_base(&mut stack, path).map_err(|error| error.to_string())
+}
+
+fn report_pending_undo_commit(result: Result<(), String>) -> bool {
+    match result {
+        Ok(()) => {
             set_output("status_message", "Pending changes saved.");
             refresh_edit_menu();
             true
@@ -5635,6 +5719,32 @@ fn save_pending_undo_changes(path: &Path) -> bool {
             false
         }
     }
+}
+
+fn commit_pending_undo_changes_on_unmount() -> bool {
+    let Some(path) = active_catalog_path() else {
+        return true;
+    };
+    let writable = write_mode_error().is_none();
+    if !writable || !has_pending_undo_changes(&path) {
+        return true;
+    }
+    report_pending_undo_commit(commit_pending_undo_changes(&path))
+}
+
+fn commit_pending_undo_changes_on_selection() -> bool {
+    let Some(path) = active_catalog_path() else {
+        return true;
+    };
+    let writable = write_mode_error().is_none();
+    if !writable || !has_pending_undo_changes(&path) {
+        return true;
+    }
+    report_pending_undo_commit(commit_pending_undo_changes(&path))
+}
+
+fn save_pending_undo_changes(path: &Path) -> bool {
+    report_pending_undo_commit(commit_pending_undo_changes(path))
 }
 
 fn discard_pending_undo_changes(path: &Path) -> bool {
@@ -7762,7 +7872,7 @@ fn apply_input_monitoring(setter: fn(bool), enabled: bool) {
 
 fn apply_loop_enabled(enabled: bool) {
     let state = recorder::state();
-    if enabled && state.loop_start > state.loop_end {
+    if enabled && state.loop_start >= state.loop_end {
         fluid_setup::lcd_show_loop_range_error();
         recorder::set_loop_enabled(false);
         return;
@@ -7931,8 +8041,14 @@ fn apply_recorder_locate_point(point: RecorderLocatePoint) {
     }
     recorder::set_locate_point(index, position);
     match point {
-        RecorderLocatePoint::LoopStart => recorder::set_loop_start(position),
-        RecorderLocatePoint::LoopEnd => recorder::set_loop_end(position),
+        RecorderLocatePoint::LoopStart => {
+            recorder::set_loop_start(position);
+            playback_sync_recorder();
+        }
+        RecorderLocatePoint::LoopEnd => {
+            recorder::set_loop_end(position);
+            playback_sync_recorder();
+        }
         RecorderLocatePoint::PunchIn => {
             recorder::set_punch_in(position);
             playback_sync_recorder();
@@ -7982,7 +8098,7 @@ fn select_tab(tab: Tab) {
 }
 
 fn select_project(index: usize) {
-    if !pending_undo_prompt("changing projects") {
+    if !commit_pending_undo_changes_on_selection() {
         if let Some(catalog) = stored_catalog() {
             populate_project_choice(&catalog);
         }
@@ -7998,7 +8114,7 @@ fn select_project(index: usize) {
 }
 
 fn select_song(index: usize) {
-    if !pending_undo_prompt("changing songs") {
+    if !commit_pending_undo_changes_on_selection() {
         refresh_song_choice();
         return;
     }
@@ -8333,7 +8449,7 @@ fn select_drive(index: usize) {
 }
 
 fn deselect_drive() {
-    if !pending_undo_prompt("deselecting the drive") {
+    if !commit_pending_undo_changes_on_unmount() {
         refresh_drive_buttons();
         return;
     }
