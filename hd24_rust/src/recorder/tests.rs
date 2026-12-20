@@ -72,6 +72,24 @@ fn loop_wraps_position_within_loop_bounds() {
 }
 
 #[test]
+fn play_before_loop_start_continues_from_playhead() {
+    let mut recorder = RecorderState::new(2, 48_000);
+    recorder.set_song_length(1_000);
+    recorder.set_loop(400, 800, true).unwrap();
+    recorder.seek(100);
+
+    recorder.play();
+    recorder.advance(10);
+
+    assert_eq!(recorder.position_wample, 110);
+    assert_eq!(recorder.transport, TransportState::Playing);
+
+    recorder.advance(690);
+
+    assert_eq!(recorder.position_wample, 400);
+}
+
+#[test]
 fn set_loop_validates_bounds() {
     let mut recorder = RecorderState::new(2, 48_000);
 

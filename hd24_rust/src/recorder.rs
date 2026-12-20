@@ -812,12 +812,16 @@ impl RecorderState {
     fn advance_looping(&mut self, wamples: u32) {
         let span = self.loop_end - self.loop_start;
         let current = self.position_wample;
-        let base = if (self.loop_start..self.loop_end).contains(&current) {
-            current
-        } else {
+        let base = if current >= self.loop_end {
             self.loop_start
+        } else {
+            current
         };
         let target = base.saturating_add(wamples);
+        if target < self.loop_start {
+            self.position_wample = target;
+            return;
+        }
         self.position_wample = self.loop_start + ((target - self.loop_start) % span);
     }
 }
