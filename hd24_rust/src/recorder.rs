@@ -335,7 +335,7 @@ impl RecorderState {
         }
         self.loop_start = start;
         self.loop_end = end;
-        self.loop_enabled = enabled;
+        self.set_loop_enabled(enabled);
         Ok(())
     }
 

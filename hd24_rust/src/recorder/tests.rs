@@ -111,6 +111,24 @@ fn set_loop_validates_bounds() {
 }
 
 #[test]
+fn set_loop_syncs_auto_play_and_return() {
+    let mut recorder = RecorderState::new(2, 48_000);
+    recorder.set_loop_enabled(true);
+
+    recorder.set_loop(100, 200, false).unwrap();
+
+    assert!(!recorder.loop_enabled);
+    assert!(!recorder.auto_play);
+    assert!(!recorder.auto_return);
+
+    recorder.set_loop(100, 200, true).unwrap();
+
+    assert!(recorder.loop_enabled);
+    assert!(recorder.auto_play);
+    assert!(recorder.auto_return);
+}
+
+#[test]
 fn arm_toggles_track_and_rejects_invalid_index() {
     let mut recorder = RecorderState::new(2, 48_000);
 

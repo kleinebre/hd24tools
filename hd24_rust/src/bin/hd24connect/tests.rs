@@ -5899,6 +5899,24 @@ fn loading_song_uses_stored_loop_points_for_auto_loop() {
 }
 
 #[test]
+fn loading_song_clears_auto_play_and_return_when_loop_is_disabled() {
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        let _window = build_window(&DriveCatalog::empty());
+        recorder::set_loop_enabled(true);
+        assert!(recorder::state().auto_play);
+        assert!(recorder::state().auto_return);
+
+        recorder::set_song_with_locate_points("Loop", 48_000, 10_000, 1, 24, false, &[]);
+
+        let state = recorder::state();
+        assert!(!state.loop_enabled);
+        assert!(!state.auto_play);
+        assert!(!state.auto_return);
+    });
+}
+
+#[test]
 fn recorder_rewind_and_fast_forward_seek_five_seconds_like_cpp() {
     on_gui_thread(|| {
         let _app = app::App::default();
