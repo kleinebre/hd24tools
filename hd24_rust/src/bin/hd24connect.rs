@@ -185,6 +185,9 @@ static ACTIVE_TRANSFER: OnceLock<Mutex<Option<TransferController>>> = OnceLock::
 static PLAYBACK: OnceLock<Mutex<Option<PlaybackSession>>> = OnceLock::new();
 static RECORDING_CAPTURE: OnceLock<Mutex<Arc<Mutex<Option<RecordingCapture>>>>> = OnceLock::new();
 static PENDING_TRACK_SLIPS: OnceLock<Mutex<HashMap<PendingSlipKey, i32>>> = OnceLock::new();
+static QUIT_REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static QUIT_PROMPT_ACTIVE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 static AUDIO_BACKEND_KIND: OnceLock<AudioBackendKind> = OnceLock::new();
 static UNDO_STATE: OnceLock<Mutex<Option<GuiUndoState>>> = OnceLock::new();
 
@@ -1511,6 +1514,8 @@ fn run() -> Result<(), String> {
         )?),
         None => None,
     };
+    install_sigint_handler();
+    app::add_timeout3(0.1, poll_quit_request);
     if no_drive {
         dialog::alert_default(
             "No valid HD24 drive is connected to the system.\n\
@@ -1518,6 +1523,9 @@ fn run() -> Result<(), String> {
         );
     }
     while application.wait() {
+        if QUIT_REQUESTED.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            request_quit();
+        }
         if let Some(command) = receiver.recv() {
             apply_command(command);
         }
@@ -2077,6 +2085,9 @@ fn build_window(catalog: &DriveCatalog) -> window::Window {
 
     add_status_bar();
     main_window.end();
+    main_window.set_callback(move |_| {
+        request_quit();
+    });
     main_window.handle({
         let menu_bar_handle = menu_bar.clone();
         move |_, event| {
@@ -5748,6 +5759,66 @@ fn report_pending_undo_commit(result: Result<(), String>) -> bool {
     }
 }
 
+fn commit_pending_undo_changes_for_quit() -> bool {
+    let Some(path) = active_catalog_path() else {
+        return true;
+    };
+    let writable = write_mode_error().is_none();
+    if !writable || !has_pending_undo_changes(&path) {
+        return true;
+    }
+    let index = active_drive().unwrap_or(0);
+    let label = dismount_label(index);
+    let mut progress = |percent| report_dismount_progress(&label, percent);
+    match commit_pending_undo_changes_with_progress(&path, &mut progress) {
+        Ok(()) => {
+            refresh_edit_menu();
+            true
+        }
+        Err(error) => {
+            dialog::alert_default(&format!("Cannot save changes: {error}"));
+            false
+        }
+    }
+}
+
+fn finish_quit() {
+    let _ = playback_stop();
+    recorder::stop();
+    app::quit();
+}
+
+fn request_quit() {
+    if QUIT_PROMPT_ACTIVE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let Some(path) = active_catalog_path() else {
+        finish_quit();
+        QUIT_PROMPT_ACTIVE.store(false, std::sync::atomic::Ordering::Relaxed);
+        return;
+    };
+    if !has_pending_undo_changes(&path) {
+        finish_quit();
+        QUIT_PROMPT_ACTIVE.store(false, std::sync::atomic::Ordering::Relaxed);
+        return;
+    }
+    if settings::auto_save_pending_changes() {
+        if commit_pending_undo_changes_for_quit() {
+            finish_quit();
+        }
+        QUIT_PROMPT_ACTIVE.store(false, std::sync::atomic::Ordering::Relaxed);
+        return;
+    }
+    let prompt = "There are pending undo changes. Save changes before quitting?";
+    let choice = dialog::choice2_default(prompt, "&Save", "&Discard", "&Cancel");
+    match choice {
+        Some(0) if commit_pending_undo_changes_for_quit() => finish_quit(),
+        Some(1) if discard_pending_undo_changes(&path) => finish_quit(),
+        _ => {}
+    }
+    QUIT_PROMPT_ACTIVE.store(false, std::sync::atomic::Ordering::Relaxed);
+}
+
 fn commit_pending_undo_changes_on_unmount(label: &str) -> bool {
     let Some(path) = active_catalog_path() else {
         return true;
@@ -5990,9 +6061,7 @@ fn apply_menu_action(action: MenuAction) {
         MenuAction::RecoverPowerFailure => recover_song_dialog(),
         MenuAction::Wavefix => show_unavailable("Wavefix"),
         MenuAction::Exit => {
-            if pending_undo_prompt("quitting") {
-                app::quit();
-            }
+            request_quit();
         }
         MenuAction::Undo => undo_action_ui(),
         MenuAction::Redo => redo_action_ui(),
@@ -7898,7 +7967,7 @@ fn apply_command(command: Command) {
         Command::Recorder(command) => apply_recorder_command(command),
         Command::Mixer(command) => apply_mixer_command(command),
         Command::State => {}
-        Command::Quit => app::quit(),
+        Command::Quit => request_quit(),
     }
 }
 
@@ -8450,6 +8519,32 @@ fn drive_button_clicked(index: usize) {
         return;
     }
     select_drive(index);
+}
+
+#[cfg(unix)]
+extern "C" fn on_sigint(_: i32) {
+    QUIT_REQUESTED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(unix)]
+fn install_sigint_handler() {
+    unsafe extern "C" {
+        fn signal(sig: i32, handler: extern "C" fn(i32)) -> usize;
+    }
+    unsafe {
+        let _ = signal(2, on_sigint);
+        let _ = signal(15, on_sigint);
+    }
+}
+
+#[cfg(not(unix))]
+fn install_sigint_handler() {}
+
+fn poll_quit_request(_handle: app::TimeoutHandle) {
+    if QUIT_REQUESTED.swap(false, std::sync::atomic::Ordering::Relaxed) {
+        request_quit();
+    }
+    app::add_timeout3(0.1, poll_quit_request);
 }
 
 fn select_drive(index: usize) {
