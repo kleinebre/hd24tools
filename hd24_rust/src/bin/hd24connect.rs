@@ -811,6 +811,23 @@ fn report_transfer_progress(progress: &TransferProgress) {
     app::check();
 }
 
+fn dismount_label(index: usize) -> String {
+    format!("Dismount HD {}", index.saturating_add(1))
+}
+
+fn report_dismount_progress(label: &str, percent: u8) {
+    set_output("status_message", &format!("{label}: {percent}%"));
+    fluid_setup::lcd_show_progress(label, percent);
+    update_snapshot();
+    app::flush();
+}
+
+fn report_dismount_ready() {
+    set_output("status_message", "Ready");
+    fluid_setup::lcd_restore_song_info();
+    update_snapshot();
+}
+
 fn request_transfer_cancel() {
     let controller = active_transfer_controller().clone();
     if let Some(controller) = controller {
@@ -1614,7 +1631,7 @@ fn refresh_mount_speed(catalog: &DriveCatalog, options: &CatalogOpenOptions) {
         return;
     }
     let label = mount_speed_label(catalog);
-    fluid_setup::lcd_show_mount_progress(label, 0);
+    fluid_setup::lcd_show_progress(label, 0);
     app::check();
     let result = run_mount_speed_probe(catalog, label);
     fluid_setup::lcd_restore_song_info();
@@ -1668,7 +1685,7 @@ fn run_mount_speed_probe(
     loop {
         match receiver.try_recv() {
             Ok(result) => {
-                fluid_setup::lcd_show_mount_progress(label, 100);
+                fluid_setup::lcd_show_progress(label, 100);
                 return result.map_err(|error| format!("Mount speed test failed: {error}"));
             }
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
@@ -1679,7 +1696,7 @@ fn run_mount_speed_probe(
         let percent = hd24_rust::mount_progress_percent(started.elapsed(), window);
         if percent != reported_percent {
             reported_percent = percent;
-            fluid_setup::lcd_show_mount_progress(label, percent.saturating_add(1));
+            fluid_setup::lcd_show_progress(label, percent.saturating_add(1));
         }
         app::check();
         std::thread::sleep(std::time::Duration::from_millis(15));
@@ -4895,10 +4912,10 @@ fn copy_edit_range_ui() {
     let Some(request) = clipboard_request(&tracks, "copy regions") else {
         return;
     };
-    fluid_setup::lcd_show_mount_progress("Copy Region(s)", 0);
+    fluid_setup::lcd_show_progress("Copy Region(s)", 0);
     let progress = |value: &TransferProgress| {
         let percent = u8::try_from(value.percent().min(100)).unwrap_or(100);
-        fluid_setup::lcd_show_mount_progress("Copy Region(s)", percent);
+        fluid_setup::lcd_show_progress("Copy Region(s)", percent);
         app::check();
     };
     let result = clipboard::copy_region_to_clipboard(&request, Some(&progress));
@@ -4928,10 +4945,10 @@ fn copy_mix_edit_range_ui() {
         return;
     };
     let mixer = mixer::state();
-    fluid_setup::lcd_show_mount_progress("Copy Mix", 0);
+    fluid_setup::lcd_show_progress("Copy Mix", 0);
     let progress = |value: &TransferProgress| {
         let percent = u8::try_from(value.percent().min(100)).unwrap_or(100);
-        fluid_setup::lcd_show_mount_progress("Copy Mix", percent);
+        fluid_setup::lcd_show_progress("Copy Mix", percent);
         app::check();
     };
     let result = clipboard::copy_mix_to_clipboard(&request, &mixer, Some(&progress));
@@ -5055,10 +5072,10 @@ fn replace_audio_ui() {
         clipboard_channels: clipboard.channels,
         crossfade: true,
     };
-    fluid_setup::lcd_show_mount_progress("  Track Paste   ", 0);
+    fluid_setup::lcd_show_progress("  Track Paste   ", 0);
     let progress = |value: &TransferProgress| {
         let percent = u8::try_from(value.percent().min(100)).unwrap_or(100);
-        fluid_setup::lcd_show_mount_progress("  Track Paste   ", percent);
+        fluid_setup::lcd_show_progress("  Track Paste   ", percent);
         app::check();
     };
     let result: Result<usize, ReplaceError>;
@@ -5688,6 +5705,13 @@ fn pending_undo_prompt(action: &str) -> bool {
 }
 
 fn commit_pending_undo_changes(path: &Path) -> Result<(), String> {
+    commit_pending_undo_changes_with_progress(path, &mut |_percent| {})
+}
+
+fn commit_pending_undo_changes_with_progress(
+    path: &Path,
+    progress: &mut dyn FnMut(u8),
+) -> Result<(), String> {
     let mut state = undo_state();
     if let Some(entry) = state.as_mut()
         && entry.path == path
@@ -5695,7 +5719,9 @@ fn commit_pending_undo_changes(path: &Path) -> Result<(), String> {
         if let Err(error) = entry.stack.sync() {
             return Err(error.to_string());
         }
-        if let Err(error) = hd24_rust::flatten_to_base(&mut entry.stack, path) {
+        if let Err(error) =
+            hd24_rust::flatten_to_base_with_progress(&mut entry.stack, path, progress)
+        {
             return Err(error.to_string());
         }
         *state = None;
@@ -5704,7 +5730,8 @@ fn commit_pending_undo_changes(path: &Path) -> Result<(), String> {
     drop(state);
     let mut stack =
         open_undo_stack(path, OpenMode::ReadWrite).map_err(|error| error.to_string())?;
-    hd24_rust::flatten_to_base(&mut stack, path).map_err(|error| error.to_string())
+    hd24_rust::flatten_to_base_with_progress(&mut stack, path, progress)
+        .map_err(|error| error.to_string())
 }
 
 fn report_pending_undo_commit(result: Result<(), String>) -> bool {
@@ -5721,7 +5748,7 @@ fn report_pending_undo_commit(result: Result<(), String>) -> bool {
     }
 }
 
-fn commit_pending_undo_changes_on_unmount() -> bool {
+fn commit_pending_undo_changes_on_unmount(label: &str) -> bool {
     let Some(path) = active_catalog_path() else {
         return true;
     };
@@ -5729,7 +5756,17 @@ fn commit_pending_undo_changes_on_unmount() -> bool {
     if !writable || !has_pending_undo_changes(&path) {
         return true;
     }
-    report_pending_undo_commit(commit_pending_undo_changes(&path))
+    let mut progress = |percent| report_dismount_progress(label, percent);
+    match commit_pending_undo_changes_with_progress(&path, &mut progress) {
+        Ok(()) => {
+            refresh_edit_menu();
+            true
+        }
+        Err(error) => {
+            dialog::alert_default(&format!("Cannot save changes: {error}"));
+            false
+        }
+    }
 }
 
 fn commit_pending_undo_changes_on_selection() -> bool {
@@ -8449,16 +8486,24 @@ fn select_drive(index: usize) {
 }
 
 fn deselect_drive() {
-    if !commit_pending_undo_changes_on_unmount() {
+    let Some(index) = active_drive() else {
+        return;
+    };
+    let label = dismount_label(index);
+    report_dismount_progress(&label, 0);
+    if !commit_pending_undo_changes_on_unmount(&label) {
+        report_dismount_ready();
         refresh_drive_buttons();
         return;
     }
+    report_dismount_progress(&label, 100);
     let _ = playback_stop();
     recorder::stop();
     recorder::clear_track_selection();
     set_active_drive(None);
     settings::remember_last_active_drive(settings::LastActiveDrive::None);
     update_widgets(&DriveCatalog::empty());
+    report_dismount_ready();
 }
 
 fn store_catalog(catalog: DriveCatalog) {

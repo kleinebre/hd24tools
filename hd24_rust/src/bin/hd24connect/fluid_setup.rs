@@ -1545,7 +1545,7 @@ fn setup_recorder_lcd(layout: &mut fluid_ui::RecorderLayout) {
             return false;
         }
         let showing_message =
-            lcd_state().countdown > 0 || MOUNT_PROGRESS_ACTIVE.load(Ordering::Relaxed);
+            lcd_state().countdown > 0 || LCD_PROGRESS_ACTIVE.load(Ordering::Relaxed);
         if showing_message {
             return true;
         }
@@ -1685,7 +1685,7 @@ pub fn lcd_show_drive_too_slow() {
 
 pub(crate) const LCD_PROGRESS_CELLS: usize = 10;
 
-static MOUNT_PROGRESS_ACTIVE: AtomicBool = AtomicBool::new(false);
+static LCD_PROGRESS_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 fn lcd_line16(text: &str) -> [u8; 16] {
     let mut line = [b' '; 16];
@@ -1715,8 +1715,8 @@ pub(crate) fn lcd_progress_bar(percent: u8) -> ([u8; LCD_PROGRESS_CELLS], String
     (cells, format!("{text:>6}"))
 }
 
-pub fn lcd_show_mount_progress(label: &str, percent: u8) {
-    MOUNT_PROGRESS_ACTIVE.store(true, Ordering::Relaxed);
+pub fn lcd_show_progress(label: &str, percent: u8) {
+    LCD_PROGRESS_ACTIVE.store(true, Ordering::Relaxed);
     dash_7seg_chars();
     let (cells, text) = lcd_progress_bar(percent);
     lcd_write_raw(1, &lcd_line16(label), false);
@@ -1731,7 +1731,7 @@ pub fn lcd_show_mount_progress(label: &str, percent: u8) {
 }
 
 pub fn lcd_restore_song_info() {
-    MOUNT_PROGRESS_ACTIVE.store(false, Ordering::Relaxed);
+    LCD_PROGRESS_ACTIVE.store(false, Ordering::Relaxed);
     sync_timecode_segments();
     sync_recorder_freespace();
     lcd_write_song_info();
@@ -1744,7 +1744,7 @@ fn recorder_tab_active() -> bool {
 }
 
 fn lcd_tick() {
-    if MOUNT_PROGRESS_ACTIVE.load(Ordering::Relaxed) {
+    if LCD_PROGRESS_ACTIVE.load(Ordering::Relaxed) {
         return;
     }
     if !recorder_tab_active() {
@@ -1764,7 +1764,7 @@ fn lcd_tick() {
 }
 
 fn sync_recorder_freespace() {
-    if MOUNT_PROGRESS_ACTIVE.load(Ordering::Relaxed) || !recorder::song_present() {
+    if LCD_PROGRESS_ACTIVE.load(Ordering::Relaxed) || !recorder::song_present() {
         return;
     }
     let Some(catalog) = super::stored_catalog() else {
@@ -1794,7 +1794,7 @@ fn sync_recorder_freespace() {
 }
 
 fn sync_timecode_segments() {
-    if MOUNT_PROGRESS_ACTIVE.load(Ordering::Relaxed) || !recorder::song_present() {
+    if LCD_PROGRESS_ACTIVE.load(Ordering::Relaxed) || !recorder::song_present() {
         dash_7seg_chars();
         return;
     }
@@ -1808,7 +1808,7 @@ fn sync_timecode_segments() {
 
 fn sync_recorder_lcd() {
     sync_timecode_segments();
-    if MOUNT_PROGRESS_ACTIVE.load(Ordering::Relaxed) {
+    if LCD_PROGRESS_ACTIVE.load(Ordering::Relaxed) {
         return;
     }
     if lcd_state().countdown > 0 {

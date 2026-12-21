@@ -613,6 +613,15 @@ pub fn flatten_to_base(
     undo: &mut UndoStackSource<Box<dyn crate::sector::SectorSource>>,
     path: impl AsRef<Path>,
 ) -> Result<(), SectorError> {
+    flatten_to_base_with_progress(undo, path, &mut |_percent| {})
+}
+
+/// Flatten the undo stack into the base image, reporting 0-100 percent progress.
+pub fn flatten_to_base_with_progress(
+    undo: &mut UndoStackSource<Box<dyn crate::sector::SectorSource>>,
+    path: impl AsRef<Path>,
+    progress: &mut dyn FnMut(u8),
+) -> Result<(), SectorError> {
     let path = path.as_ref();
     if undo.has_pending_changes() {
         let mut base = open_base_read_write(path)?;
@@ -628,8 +637,11 @@ pub fn flatten_to_base(
             }
         }
         touched.sort_unstable();
+        let divisor = touched.len().max(1);
         let mut buf = vec![0u8; cluster_bytes(undo.cluster_sectors)];
-        for cluster in touched {
+        for (index, cluster) in touched.into_iter().enumerate() {
+            let percent = u8::try_from(index.saturating_mul(100) / divisor).unwrap_or(100);
+            progress(percent.min(100));
             let cluster_usize = cluster as usize;
             let start = cluster as u64 * undo.cluster_sectors as u64;
             let bytes = undo.cluster_io_bytes(cluster_usize);
@@ -645,6 +657,7 @@ pub fn flatten_to_base(
     }
     remove_all_overlay_files(path);
     undo.clear_history();
+    progress(100);
     Ok(())
 }
 

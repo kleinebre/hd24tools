@@ -600,6 +600,73 @@ fn drive_buttons_select_and_deselect_drives() {
 }
 
 #[test]
+fn dismount_label_names_drives_from_one() {
+    assert_eq!(dismount_label(0), "Dismount HD 1");
+    assert_eq!(dismount_label(1), "Dismount HD 2");
+}
+
+#[test]
+fn report_dismount_progress_updates_status_bar_and_song_info_progress_bar() {
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        let _window = build_window(&DriveCatalog::empty());
+        let _restore = LcdRestoreGuard;
+
+        report_dismount_progress("Dismount HD 2", 50);
+
+        assert_eq!(output_value("status_message"), "Dismount HD 2: 50%");
+        for column in 0..5 {
+            let id = format!("recorder_visual_lcd_l2c{column:x}");
+            assert_eq!(
+                fluid_setup::visual_gif(&id).as_deref(),
+                Some("HD24_matrix_progress_5.gif")
+            );
+        }
+        for column in 5..fluid_setup::LCD_PROGRESS_CELLS {
+            let id = format!("recorder_visual_lcd_l2c{column:x}");
+            assert_eq!(
+                fluid_setup::visual_gif(&id).as_deref(),
+                Some("HD24_matrix_32.gif")
+            );
+        }
+        assert_eq!(
+            fluid_setup::visual_gif("recorder_visual_lcd_l1c0"),
+            Some(fluid_setup::lcd_gif_name(b'D'))
+        );
+    });
+}
+
+#[test]
+fn deselect_drive_reports_dismount_then_ready() {
+    on_gui_thread(|| {
+        let _app = app::App::default();
+        let _window = build_window(&DriveCatalog::empty());
+        let _restore = LcdRestoreGuard;
+        let image = TempPath::new("dismount_status");
+        create_smart_hd24_image(image.path(), &FormatParams::new(MIN_TOTAL_SECTORS), false)
+            .unwrap();
+        let catalog = DriveCatalog::open(image.path(), OpenMode::ReadOnly).unwrap();
+        set_drive_source(0, None);
+        set_drive_source(
+            1,
+            Some(DriveSource {
+                path: image.path().to_path_buf(),
+                header_path: None,
+                force: true,
+            }),
+        );
+        set_active_drive(Some(1));
+        update_widgets(&catalog);
+
+        deselect_drive();
+
+        assert_eq!(active_drive(), None);
+        assert_eq!(output_value("status_message"), "Ready");
+        assert_eq!(recorder_lcd_text(), " No Disk Drive     Selected     ");
+    });
+}
+
+#[test]
 fn no_drive_lcd_message_persists_until_an_image_is_mounted() {
     on_gui_thread(|| {
         let _app = app::App::default();
@@ -2962,7 +3029,7 @@ fn seven_segment_displays_dash_without_song_or_during_speed_test() {
         );
 
         recorder::set_song("Speed", 48_000, 96_000, 1, 2, false);
-        fluid_setup::lcd_show_mount_progress("SPEED TEST", 50);
+        fluid_setup::lcd_show_progress("SPEED TEST", 50);
         assert_eq!(
             fluid_setup::visual_gif("recorder_visual_ho1").as_deref(),
             Some("7seg_-.gif")
@@ -6904,7 +6971,7 @@ fn mount_progress_renders_label_bar_and_percentage_on_the_lcd() {
         let _window = build_window(&DriveCatalog::empty());
         let _restore = LcdRestoreGuard;
 
-        fluid_setup::lcd_show_mount_progress("Selecting Image ", 50);
+        fluid_setup::lcd_show_progress("Selecting Image ", 50);
 
         for column in 0..5 {
             let id = format!("recorder_visual_lcd_l2c{column:x}");
@@ -7527,7 +7594,7 @@ fn replace_region_uses_track_paste_progress_bar() {
     let body = function_body(&source, "fn replace_audio_ui(");
 
     assert!(body.contains("\"  Track Paste   \""));
-    assert!(body.contains("lcd_show_mount_progress"));
+    assert!(body.contains("lcd_show_progress"));
     assert!(body.contains("lcd_restore_song_info"));
 }
 
@@ -10677,7 +10744,7 @@ fn copy_region_uses_the_song_info_progress_bar() {
     let copy = function_body(&source, "fn copy_edit_range_ui(");
 
     assert!(copy.contains("\"Copy Region(s)\""));
-    assert!(copy.contains("lcd_show_mount_progress"));
+    assert!(copy.contains("lcd_show_progress"));
     assert!(copy.contains("lcd_restore_song_info"));
     assert!(copy.contains("copy_region_to_clipboard"));
     assert!(copy.contains("No tracks selected for Copy"));
@@ -11166,11 +11233,21 @@ fn explicit_unmount_commits_when_writable_and_skips_read_only() {
     )
     .unwrap();
     let body = function_body(&source, "fn deselect_drive()");
-    assert!(body.contains("commit_pending_undo_changes_on_unmount()"));
+    assert!(body.contains("dismount_label("));
+    assert!(body.contains("report_dismount_progress("));
+    assert!(body.contains("commit_pending_undo_changes_on_unmount("));
+    assert!(body.contains("report_dismount_ready()"));
     assert!(!body.contains("pending_undo_prompt("));
-    let helper = function_body(&source, "fn commit_pending_undo_changes_on_unmount()");
+    let helper = function_body(
+        &source,
+        "fn commit_pending_undo_changes_on_unmount(label: &str)",
+    );
     assert!(helper.contains("write_mode_error().is_none()"));
-    assert!(helper.contains("commit_pending_undo_changes("));
+    assert!(helper.contains("commit_pending_undo_changes_with_progress("));
+    assert!(helper.contains("report_dismount_progress("));
+    let ready = function_body(&source, "fn report_dismount_ready()");
+    assert!(ready.contains("\"Ready\""));
+    assert!(ready.contains("lcd_restore_song_info"));
 }
 
 #[test]

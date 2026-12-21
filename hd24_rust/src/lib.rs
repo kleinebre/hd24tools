@@ -189,8 +189,8 @@ pub use transfer::{
 };
 pub use undo::{
     UndoStackSource, default_overlay_path, default_undo_layer_path, discard_overlay,
-    flatten_to_base, fork_undo_stack, open_undo_sector_source, open_undo_stack,
-    overlay_has_pending_changes, reopen_undo_stack,
+    flatten_to_base, flatten_to_base_with_progress, fork_undo_stack, open_undo_sector_source,
+    open_undo_stack, overlay_has_pending_changes, reopen_undo_stack,
 };
 pub use wav::{WAV_HEADER_BYTES, WavError, WavPcm, WavWriter, read_pcm_wav, read_pcm_wav_file};
 

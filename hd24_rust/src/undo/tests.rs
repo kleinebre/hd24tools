@@ -569,6 +569,27 @@ fn flatten_writes_visible_state_to_base_and_clears_pending() {
 }
 
 #[test]
+fn flatten_reports_progress_through_a_callback() {
+    let (base_path, _base) = make_base_image("flatten_progress", 16);
+    let mut undo = crate::open_undo_stack(base_path.path(), crate::OpenMode::ReadWrite).unwrap();
+    undo.write_sectors(2, &pattern(2, 0xCC)).unwrap();
+    undo.write_sectors(6, &pattern(6, 0xDD)).unwrap();
+    undo.sync().unwrap();
+
+    let mut reported = Vec::new();
+    crate::undo::flatten_to_base_with_progress(&mut undo, base_path.path(), &mut |percent| {
+        reported.push(percent)
+    })
+    .unwrap();
+
+    assert!(!reported.is_empty());
+    assert!(reported.iter().all(|percent| *percent <= 100));
+    assert!(reported.windows(2).all(|pair| pair[0] <= pair[1]));
+    assert!(reported.iter().any(|percent| *percent < 100));
+    assert_eq!(reported.last().copied(), Some(100));
+}
+
+#[test]
 fn flatten_removes_numbered_overlay_files() {
     let (base_path, _base) = make_base_image("flatten_numbered", 16);
     let mut undo = crate::open_undo_stack(base_path.path(), crate::OpenMode::ReadWrite).unwrap();
