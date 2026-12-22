@@ -17,6 +17,15 @@ pressed button.
 
 The last active drive is remembered across sessions.
 
+### Dismount feedback
+
+Clicking the active drive dismounts it. The status line shows `Dismount HD 1`
+or `Dismount HD 2` for the drive being dropped, followed by the commit
+percentage while pending undo changes are flushed to the base image. The
+recorder LCD shows the same label with a bar and percentage in place of the
+song info. Once the dismount completes, the status line shows `Ready` and the
+LCD returns to its normal song or no-drive display.
+
 ## Startup
 
 On startup HD24connect loads the remembered source for each drive and the

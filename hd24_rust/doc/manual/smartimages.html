@@ -1,0 +1,24 @@
+<html><head>
+<link rel=stylesheet href="style.css" type="text/css">
+<title>HD24tools manual</title></head><body class="page">
+<h2>Sparse ("smart") drive images</h2>
+<p>HD24connect 2.0.0 adds sparse drive images, called <b>smart images</b>. A smart image represents a complete HD24 drive, including its full addressable capacity, but only stores the data that has actually been used. Unlike a raw drive image, a newly created smart image is only a few megabytes in size and grows as you record or edit audio into it. No compression is applied: the stored sectors are byte-for-byte identical to the sectors of a raw image or physical drive and, in principle, playable directly from the storage medium it is on.</p>
+<p>Version 1.0 only creates full-size raw drive images.</p>
+<h3>Creating a new smart image</h3>
+<p>On the <b>Drive Info</b> tab, click <b>New Image...</b> (tooltip: "Create and open a new smart drive image."). HD24connect asks for a file name (filtered to <i>*.h24</i>), then prompts for:</p>
+<p><img src="drive_tab_smart.png"/></p>
+<ul><li><b>New image size</b> - the represented drive capacity, defaulting to <i>40G</i>. A decimal number may be followed by a unit suffix: b, k, kb, kib, m, mb, mib, g, gb, gib, t, tb or tib (case-insensitive). The size is rounded up to whole 512-byte sectors and is limited to 2 TiB. For comparison, a 40 GB drive is roughly the capacity of a standard Alesis HD24 drive.</li>
+<li><b>Drive Name</b> - the volume label of the new drive.</li>
+<li><b>Proj Name</b> - the name of the initial project created on the new drive.</li></ul>
+<p>Both names must be non-empty. If the chosen file already exists, HD24connect asks for confirmation before replacing it. The new image is formatted immediately with valid HD24 ADAT FST metadata and opened as the active drive, so it appears in the catalog just like a real HD24 drive. Because only metadata sectors are written during formatting, the file stays small until audio is recorded into it.</p>
+<h3>How smart images are stored</h3>
+<p>A smart image begins with a sector carrying the <b>SMARTIMG</b> signature, a UUID, the cluster size in 512-byte sectors, the last allowed sector of the virtual drive, and the start sector of the virtual drive within the file. This is followed by a cluster allocation table of 8192 sectors (4 MiB), with one 32-bit entry per cluster giving the sector number where that cluster is stored in the file. An entry of 0 means the cluster is not allocated (cluster 0 is always allocated). The recommended cluster size is 2 MiB (4096 sectors), and the maximum virtual drive size is 2 TiB.</p>
+<p>Reading an unallocated cluster returns silence (zeros). Writing to an unallocated cluster appends a new zeroed cluster at the end of the file and records its position in the allocation table. The file therefore <b>grows only when needed and never shrinks</b>, even if songs or projects are later deleted. There is no compaction of smart images.</p>
+<h3>Opening smart images</h3>
+<p>Smart images are detected automatically from their signature and opened transparently through the same sector interface as physical HD24 drives and raw drive images. Use <b>File -&gt; Open drive image...</b> (chooser filter <i>*.{img,bin,h24,hd24}</i>), pass a path with <b>--dev=&lt;path&gt;</b>, or select a remembered drive from the <b>Drive 1</b> / <b>Drive 2</b> buttons. Smart images use the <i>.h24</i> extension by convention; there is no special <i>.smartimg</i> extension.</p>
+<p>Any sector-reading operation works on smart images without conversion: playback, recording, Copy to PC, Copy to HD24, HD24 to HD24 transfer, formatting and recovery.</p>
+<h3>Saving a full raw image</h3>
+<p>To produce a conventional full-size drive image (for example to burn to DVD or to exchange with version 1.0), use <b>File -&gt; Save drive image...</b> and choose an output name filtered to <i>*.{h24,img,bin}</i>. HD24connect copies <b>every sector</b> of the active drive into a new raw image file, so the resulting file has the full capacity of the drive regardless of whether the source was a smart image, a raw image or a physical drive. This is the only image-saving operation; smart images cannot be "compacted" into a smaller smart image through the menu.</p>
+<h3>Undo overlay sidecar</h3>
+<p>When a writable smart image or raw image is opened in the current version, edits are normally written to a companion smart-image overlay file named <i>&lt;image&gt;.undo.h24</i> rather than directly to the base image. This makes edits undoable and leaves the original image untouched until <b>File -&gt; Save changes</b> flattens the overlay into the base. See <a target="main" href="effects.html#undo">Undo, redo and pending changes</a> for details.</p>
+</body></html>

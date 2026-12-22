@@ -1,0 +1,28 @@
+<html><head>
+<link rel=stylesheet href="style.css" type="text/css">
+<title>HD24tools manual</title></head><body class="page">
+<h2>HD24 to HD24 transfer</h2>
+<p>The <b>HD24 to HD24</b> tab (labeled <b>HD24-&gt;HD24</b>) in the current version copies whole songs directly from one HD24 drive to another, including between the two simultaneously mounted drives and between a physical drive and a drive image. The audio blocks are copied verbatim sector by sector, without decoding or re-encoding, so the audio data is bit-for-bit identical. This feature is not present in version 1.0.</p>
+<p><img src="hd24tohd24_tab.png"/></p>
+<h3>Source selection</h3>
+<p>The <b>Source</b> side is read-only and derived from the current main selection of HD24connect:</p>
+<ul><li><b>Drive</b> - the active drive (Drive 1 or Drive 2), or "(No drive selected)".</li>
+<li><b>Project</b> - the selected project, or "(No project selected)".</li>
+<li><b>Song</b> - the selected song in that project. Choosing <b>-- All songs --</b> in the Project/Song song dropdown copies every song of the project.</li></ul>
+<p>Select the source drive, project and song on the Drive Info and Project/Song tabs before starting the transfer.</p>
+<h3>Target selection</h3>
+<p>The <b>Target</b> side consists of three dropdowns:</p>
+<ul><li><b>Drive</b> - lists the known and mounted drive slots (Drive 1 / Drive 2). The target drive must be different from the source drive.</li>
+<li><b>Project</b> - a project on the target drive.</li>
+<li><b>Song</b> - an existing target song, or <b>-- Create new song --</b>. When copying all songs, new songs are always created on the target drive.</li></ul>
+<p>Drive Safety must allow writing to the target drive. If a specific song is copied onto an existing target song, HD24connect asks "Reset target song '&lt;name&gt;' and overwrite it?" before proceeding. Newly created songs inherit the source song's name, sample rate and logical channel count.</p>
+<h3>Transfer rules and constraints</h3>
+<ul><li>Source and target drives must differ; otherwise HD24connect reports "Source and target drives must differ for HD24 to HD24 copy".</li>
+<li>The source song's audio must be complete (all required audio blocks available). Incomplete songs cannot be copied.</li>
+<li>Source and target songs must have compatible geometry: logical and physical channel counts, channel multiplier, bits per sample, block size, wamples per block and sample rate.</li>
+<li>HD24connect checks the free space on the target drive before transferring and reports "Not enough free space on target drive" if there is not enough room for all selected songs.</li>
+<li><b>Locate points are not copied</b>; the target song keeps its own locate points.</li>
+<li>Preparing the target song resets its allocation to the length of the source song, replacing any existing audio in that song.</li></ul>
+<h3>Running the transfer</h3>
+<p>Click <b>Transfer</b> to start. Progress is reported in bytes and can be interrupted with <b>Cancel</b> (status: "Transfer cancelled"). When transferring multiple songs, a failure in one song is reported in the final summary while the remaining songs continue. After the transfer, the target catalog and the transfer dropdowns are refreshed.</p>
+</body></html>

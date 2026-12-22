@@ -1,0 +1,43 @@
+<html><head>
+<link rel=stylesheet href="style.css" type="text/css">
+<title>HD24tools manual</title></head>
+<body class="page">
+<a name="whatsnew"></a><h3>What's new in this version?</h3>
+<p>In addition to the features of version 1.0 listed below, HD24connect adds the following:</p>
+<ul><li><b>Sparse ("smart") drive images</b> - create full-capacity HD24 drive images (default 40G, up to 2 TiB) that only allocate space as audio is written. Opened transparently alongside physical drives and raw images; <b>File -&gt; Save drive image...</b> still produces a full raw image. <a target="main" href="smartimages.html">Details</a></li>
+<li><b>Dual drive support</b> - <b>Drive 1</b> and <b>Drive 2</b> buttons with a separate remembered source per slot, active-drive selection, automatic drive detection and persistent <b>Drive Safety</b> (Read only / Read/write). Unlike version 1.0, which remembers only the last image directory, HD24connect remembers the exact sources for both drives. <a target="main" href="dualdrives.html">Details</a></li>
+<li><b>HD24 to HD24 transfer</b> - a seventh tab copies whole songs verbatim between two different drives or images, with free-space, geometry and completeness checks. <a target="main" href="hd24tohd24.html">Details</a></li>
+<li><b>Recorder hold and locate workflow</b> - right-click to hold (latch) SET LOC, REC, PLAY or STOP; SET LOC captures the playhead into Loop start/end and Punch in/out locate points and saves them in the song metadata. <a target="main" href="recorder.html#hold">Details</a></li>
+<li><b>Scrubbing and jog</b> - hold STOP and REW/FFWD for audible variable-speed scrubbing with pitch change through the normal mixer; the jog wheel below the transport seeks without audition. <a target="main" href="recorder.html#scrub">Details</a></li>
+<li><b>Realtime recording and punch in/out</b> - HD24connect now has realtime recording capability, making it a useful piece of multi-track recording software regardless whether you own an HD24 recorder or not. Record armed tracks with JACK or PortAudio input, manual or AUTO REC punch windows, REHEARSE audition, input monitoring and routing, and a drive-speed precheck before capture. <a target="main" href="recorder.html#record">Details</a></li>
+<li><b>Track arming and selection</b> - single-click arm toggle, 2-second hold to arm or clear a range of tracks, arm-all dot, and click-to-select tracks for editing on the Recorder tab.</li>
+<li><b>Track selection, effects and clipboard</b> - Generate SMPTE, Silence and Click track..., Reverse audio, Fade in/out, Set Edit Start/End, Copy, Copy Mix and Replace. <a target="main" href="effects.html">Details</a></li>
+<li><b>Undo, redo and pending changes</b> - multi-level named undo/redo stored in smart-image overlay sidecars, with File -&gt; Save changes / Revert changes and prompts on drive switches and exit. <a target="main" href="effects.html#undo">Details</a></li>
+<li><b>Track slip</b> - Controls on the Project/Song tab. <a target="main" href="project_song.html">Details</a></li>
+<li><b>Other differences</b> - Recorder Solo/Mute shares state with the Mixer tab; control socket (<b>--control-socket</b>) exposes commands and a <b>state</b> snapshot; <b>--audio-backend</b> selects the audio backend; <b>&lt;time&gt;</b> filename tokens use UTC rather than local time.</li></ul>
+<h3>What's new in 1.0</h3>
+<p>New features in 1.0:</p>
+<ul><li>Improved write support:
+<ul><li>Now permits renaming drives, projects and songs</li>
+    <li>Locate points can now be set and saved from within HD24connect</li>
+    <li>Permits creating empty drive images in files</li>
+    <li>Permits formatting drives and drive image files</li>
+    <li>Allows song creation with alternative track counts</li>
+    <li>Allows write protecting/write enabling songs</li>
+    <li>Allows pre-recording silence into songs by specifying a song length on song creation; this can prevent the need for recovery when a recording suffers a power failure*</li>
+    <li>Automatic song lengthening as required, if space allows*</li>
+    </ul></li>
+<li>Improved recovery features:
+<ul><li>Improved drive detection algorithm works around accidentally initializing drives in some cases</li>
+<li>Certain classes of 'unexpected end of song' can now be repaired automatically</li>
+<li>Improved do-it-yourself live crash recovery: now only requires you to specify the approximate song length of the lost recording</li><li>Integrated wavefix audio restauration for damaged audio on Invalid Superblock disaster scenario</li></ul></li>
+<li>User interface enhancements:
+<ul><li>Recorder tab now displays song information</li>
+<li>Improved catalog functionality now displays longer filenames and write protect status of songs</li>
+<li>HD24connect now permits sorting the catalog, allowing you to change the order of the songs within a project</li>
+<li>Mixer tab allows creating a fast mixdown of a song, saving and restoring mixer settings and saving mixdowns to file</li>
+<li>Locate points are now simpler to enter (using keyboard rather than mouse)</li>
+</ul></li></ul>
+<i class="footnote">* These functions should still be considered <b>unsafe</b> in the 1.0.0 alpha versions.</i>
+
+</body></html>

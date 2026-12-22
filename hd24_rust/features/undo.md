@@ -136,6 +136,7 @@ Cost: 2 MiB read + 2 MiB write per newly-touched cluster (once). Sequential reco
 - Use case: group edits by merging a newer edit layer into the layer below it (e.g. merge "set punch out" into "set punch in", then merge "do punch" into that same layer => one undo step).
 - After merge, layer names/order remain coherent; active/redo pointer is adjusted.
 - `flatten()` = discard redo layers above active point, then repeated `merge_down(0)` until no active layers remain (simple/fool-proof; can be optimized later).
+- `flatten_to_base_with_progress()` reports 0-100 percent as touched clusters are written to the base image. Dismounting a drive uses it to show `Dismount HD 1` or `Dismount HD 2` with a percentage in the status line and recorder LCD, then returns to `Ready`.
 
 ### Intended usage
 - Wrap opened source in `UndoStackSource` (base may be read-only; writes go to overlay).

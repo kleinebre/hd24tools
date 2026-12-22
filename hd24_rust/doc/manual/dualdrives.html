@@ -1,0 +1,21 @@
+<html><head>
+<link rel=stylesheet href="style.css" type="text/css">
+<title>HD24tools manual</title></head><body class="page">
+<h2>Dual drive support</h2>
+<p>The current version of HD24connect can keep <b>two drives open at the same time</b>, named <b>Drive 1</b> and <b>Drive 2</b>. Each slot remembers its own source (a physical HD24 drive, a raw drive image or a sparse smart image), and one of the two is the <b>active drive</b> on which drive-based operations such as playback, editing, formatting and catalog display act. This makes it possible to work with two HD24 drives without restarting the program, and to copy songs directly from one drive to the other (see <a target="main" href="hd24tohd24.html">HD24 to HD24 transfer</a>).</p>
+<p>In version 1.0, only one drive is active at a time and HD24connect remembers only the last drive image <i>directory</i>, not the exact images of two drive slots.</p>
+<h3>Selecting a drive</h3>
+<p>The <b>Drive 1</b> and <b>Drive 2</b> buttons are located at the right side of the <b>Drive Info</b> tab. The button for the active drive is shown pressed.</p>
+<p><img src="drive_dual.png"/></p>
+<p>Clicking the other button switches to that drive; clicking the already active button deselects it so that no drive is active. Drive operations act on the active drive; if no drive is selected, the catalog and drive widgets show an empty catalog.</p>
+<p>Before switching or deselecting drives, HD24connect prompts you to save or discard any pending undo changes (or saves them automatically if the corresponding option is enabled in <b>Tools -&gt; Options...</b>). Switching also stops playback and clears the track selection on the Recorder tab. If the chosen slot has no remembered source, the catalog is shown empty until you open an image with <b>File -&gt; Open drive image...</b> or select a device with <b>File -&gt; Recovery -&gt; Select device...</b>.</p>
+<h3>Startup behavior and drive detection</h3>
+<p>When started with a path (for example <b>--dev=&lt;path&gt;</b>), HD24connect assigns that path to the last active drive slot, or to Drive 1 if no drive was previously active.</p>
+<p>When started with no path, HD24connect restores the remembered sources for Drive 1 and Drive 2 together with the last active drive. It opens the last active drive first and, if that source is unavailable, tries the other slot. If neither source can be opened, or if the last active drive was explicitly deselected, HD24connect starts with no drive selected and you can open an image or detect drives from the File menu.</p>
+<p>On first use, HD24connect auto-detects attached HD24 drives: whole block devices under <i>/sys/class/block</i> on Linux, <i>/dev/diskN</i> on macOS, and <i>\\.\PhysicalDriveN</i> on Windows. Under Windows, reading a physical drive requires running as Administrator. <b>File -&gt; Detect HD24 drives</b> repeats the detection later.</p>
+<h3>Drive Safety</h3>
+<p>The <b>Drive Safety</b> radio buttons on the Drive tab select <b>Read only</b> (the default) or <b>Read/write</b>, and the choice is remembered between sessions. Read/write is required for any operation that modifies a drive, including realtime recording, effects, song/locate edits, formatting and HD24-to-HD24 transfer to a target drive. If opening a physical device read/write fails, HD24connect retries read-only.</p>
+<p>Images or devices that are force-opened as invalid images, or opened with a header file overlay for recovery (<b>--force</b> and <b>--header=&lt;path&gt;</b> on the command line, or the corresponding Recovery menu items), are <b>read-only recovery views</b> even when Drive Safety is set to Read/write.</p>
+<h3>Other Drive Info operations</h3>
+<p>In addition to the drive buttons, the Drive Info tab provides <b>New Image...</b> for creating sparse smart images (see <a target="main" href="smartimages.html">Sparse ("smart") drive images</a>), <b>Format...</b> for quick-formatting a writable drive or image, <b>Rename...</b> for changing the volume label, and Save changes / Revert changes via the File menu. Drive images can also be saved as full raw images with <b>File -&gt; Save drive image...</b>.</p>
+</body></html>
