@@ -73,6 +73,9 @@ fn build_windows_icon(out_dir: &Path) {
         match status {
             Ok(status) if status.success() => {
                 println!("cargo:rustc-link-arg-bin=hd24connect={}", output.display());
+                if target_env == "msvc" {
+                    println!("cargo:rustc-link-arg-bin=hd24connect=/SUBSYSTEM:CONSOLE");
+                }
                 return;
             }
             Ok(_) => {}
@@ -85,7 +88,15 @@ fn build_windows_icon(out_dir: &Path) {
 
 fn resource_compilers(target_env: &str, target_arch: &str) -> Vec<String> {
     if target_env == "msvc" {
-        return vec!["rc.exe".to_string()];
+        let mut tools = Vec::new();
+        if let Ok(tool) = env::var("WINDRES")
+            && !tool.is_empty()
+        {
+            tools.push(tool);
+        }
+        tools.push("llvm-rc".to_string());
+        tools.push("rc.exe".to_string());
+        return tools;
     }
     if let Ok(tool) = env::var("WINDRES")
         && !tool.is_empty()
